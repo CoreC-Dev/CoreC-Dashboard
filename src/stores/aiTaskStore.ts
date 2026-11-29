@@ -7,7 +7,12 @@
  * contexts/AiTaskContext, injected by App.
  */
 import { create } from 'zustand'
-import { type AiTaskRecord, type AiTaskRequest, MAX_FOLLOW_UPS } from '@/types/aiTask'
+import {
+  type AiTaskAnswer,
+  type AiTaskRecord,
+  type AiTaskRequest,
+  MAX_FOLLOW_UPS,
+} from '@/types/aiTask'
 
 interface AiTaskStoreState {
   tasks: Record<string, AiTaskRecord>
@@ -19,6 +24,8 @@ interface AiTaskStoreState {
   markStale: (taskId: string) => void
   /** Spends one follow-up; false when the budget is exhausted or the task is not done. */
   spendFollowUp: (taskId: string) => boolean
+  /** Stores one answered follow-up on a finished task. */
+  appendAnswer: (taskId: string, answer: AiTaskAnswer) => void
   remove: (taskId: string) => void
   reset: () => void
 }
@@ -46,7 +53,7 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
   finish: (taskId, result) => {
     const task = get().tasks[taskId]
     // A cancelled task stays cancelled: a late answer must not resurrect it.
-    if (!task || task.state !== 'running') return
+    if (task?.state !== 'running') return
     set((s) => ({
       tasks: {
         ...s.tasks,
@@ -57,7 +64,7 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
 
   fail: (taskId, error) => {
     const task = get().tasks[taskId]
-    if (!task || task.state !== 'running') return
+    if (task?.state !== 'running') return
     set((s) => ({
       tasks: {
         ...s.tasks,
@@ -68,7 +75,7 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
 
   cancel: (taskId) => {
     const task = get().tasks[taskId]
-    if (!task || task.state !== 'running') return
+    if (task?.state !== 'running') return
     set((s) => ({
       tasks: {
         ...s.tasks,
@@ -79,7 +86,7 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
 
   markStale: (taskId) => {
     const task = get().tasks[taskId]
-    if (!task || (task.state !== 'done' && task.state !== 'error')) return
+    if (task?.state !== 'done' && task?.state !== 'error') return
     set((s) => ({
       tasks: {
         ...s.tasks,
@@ -90,7 +97,7 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
 
   spendFollowUp: (taskId) => {
     const task = get().tasks[taskId]
-    if (!task || task.state !== 'done' || task.followUps >= MAX_FOLLOW_UPS) return false
+    if (task?.state !== 'done' || task.followUps >= MAX_FOLLOW_UPS) return false
     set((s) => ({
       tasks: {
         ...s.tasks,
@@ -98,6 +105,17 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
       },
     }))
     return true
+  },
+
+  appendAnswer: (taskId, answer) => {
+    const task = get().tasks[taskId]
+    if (task?.state !== 'done') return
+    set((s) => ({
+      tasks: {
+        ...s.tasks,
+        [taskId]: { ...task, answers: [...(task.answers ?? []), answer] },
+      },
+    }))
   },
 
   remove: (taskId) =>

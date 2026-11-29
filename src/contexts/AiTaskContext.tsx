@@ -12,18 +12,27 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef } fr
 import { useLocation } from 'react-router-dom'
 import { getActiveConnection } from '@/api/activeConnection'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
-import { type AiTaskRequest, aiTaskRequestSchema } from '@/types/aiTask'
+import { type AiTaskRecord, type AiTaskRequest, aiTaskRequestSchema } from '@/types/aiTask'
 
 export type AiTaskRunner = (
   request: AiTaskRequest,
   options: { signal: AbortSignal },
 ) => Promise<unknown>
 
+/** Answers one follow-up about a finished task; bounded to that task's snapshot. */
+export type AiTaskFollower = (
+  task: AiTaskRecord,
+  question: string,
+  options: { signal: AbortSignal },
+) => Promise<string>
+
 interface AiTaskContextValue {
   /** Validates, pins the instance and connection, then runs the injected runner. */
   start: (request: AiTaskRequest) => Promise<void>
   /** Aborts the request and marks the task cancelled. */
   cancel: (taskId: string) => void
+  /** Asks one follow-up; refuses past the budget or on a non-done task. */
+  ask: (taskId: string, question: string) => Promise<void>
 }
 
 const AiTaskContext = createContext<AiTaskContextValue | null>(null)
@@ -36,9 +45,11 @@ export function useAiTask(): AiTaskContextValue {
 
 export function AiTaskProvider({
   runner,
+  followUp,
   children,
 }: {
   runner: AiTaskRunner
+  followUp: AiTaskFollower
   children: React.ReactNode
 }) {
   const controllers = useRef(new Map<string, AbortController>())
@@ -49,6 +60,33 @@ export function AiTaskProvider({
     controllers.current.delete(taskId)
     useAiTaskStore.getState().cancel(taskId)
   }, [])
+
+  const ask = useCallback(
+    async (taskId: string, question: string) => {
+      const store = useAiTaskStore.getState()
+      const task = store.tasks[taskId]
+      const trimmed = question.trim()
+      if (!task || !trimmed) return
+      // spendFollowUp enforces both the budget and the done-state requirement.
+      if (!store.spendFollowUp(taskId)) return
+
+      const controller = new AbortController()
+      controllers.current.set(`ask:${taskId}`, controller)
+      try {
+        const answer = await followUp(task, trimmed, { signal: controller.signal })
+        if (!controller.signal.aborted) {
+          useAiTaskStore.getState().appendAnswer(taskId, {
+            question: trimmed,
+            answer,
+            askedAt: new Date().toISOString(),
+          })
+        }
+      } finally {
+        controllers.current.delete(`ask:${taskId}`)
+      }
+    },
+    [followUp],
+  )
 
   const start = useCallback(
     async (request: AiTaskRequest) => {
@@ -110,6 +148,6 @@ export function AiTaskProvider({
     }
   }, [])
 
-  const value = useMemo(() => ({ start, cancel }), [start, cancel])
+  const value = useMemo(() => ({ start, cancel, ask }), [start, cancel, ask])
   return <AiTaskContext.Provider value={value}>{children}</AiTaskContext.Provider>
 }

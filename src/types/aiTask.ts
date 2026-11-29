@@ -53,11 +53,20 @@ export type AiTaskWindow = z.infer<typeof aiTaskWindowSchema>
  */
 export type AiTaskState = 'running' | 'done' | 'error' | 'cancelled' | 'stale'
 
+/** One answered follow-up: the question asked and the model's bounded answer. */
+export interface AiTaskAnswer {
+  question: string
+  answer: string
+  askedAt: string
+}
+
 export interface AiTaskRecord {
   request: AiTaskRequest
   state: AiTaskState
   /** Follow-ups spent; the panel allows MAX_FOLLOW_UPS per task. */
   followUps: number
+  /** Answers in the order they were asked. */
+  answers?: AiTaskAnswer[]
   result?: unknown
   error?: string
   startedAt: string

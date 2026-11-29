@@ -1456,5 +1456,40 @@
       "allowWrite": "允许写操作",
       "allowWriteHelp": "默认关闭。打开后模型可调用 write_tag、暂停/恢复与 ack_alert；每一次写入仍需你确认，引擎自身的写保护仍可能拒绝它。"
     }
+  },
+  "aiTask": {
+    "description": "带证据引用的有界调查，不是聊天。",
+    "panelTitle": "诊断 {{name}}",
+    "diagnoseDriver": "这台驱动为什么采不到数据？",
+    "noProvider": "尚未配置模型服务，请先在设置里添加。",
+    "running": "正在收集证据并请求模型…",
+    "cancelled": "已取消。",
+    "stale": "该结果属于你已经离开的实例。请重新发起诊断。",
+    "facts": "已确认事实",
+    "hypotheses": "可能原因",
+    "supporting": "支持证据",
+    "contradicting": "反对证据",
+    "missingEvidence": "仍未知",
+    "nextSteps": "下一步检查",
+    "unsupportedFacts": "有 {{count}} 条结论因没有证据编号被丢弃。",
+    "capturedAt": "证据采集于 {{at}}",
+    "window": "窗口 {{since}} → {{until}}",
+    "truncated": "证据已裁剪，请缩小目标或时间窗口。",
+    "unavailable": "未能收集：{{kinds}}",
+    "evidenceCount": "{{count}} 条证据",
+    "followUps": "追问",
+    "followUpPlaceholder": "就这个结果继续提问…",
+    "followUpExhausted": "追问次数已用完，请重新发起诊断。",
+    "followUpLeft": "还可追问 {{count}} 次",
+    "egressNote": "回答来自",
+    "egressTitle": "要把证据发送到外部模型吗？",
+    "egressBody": "该服务（{{host}}）不在本地网络内。请求包含驱动/传输状态、点位值、告警、死信与写入历史，不含任何凭据。是否继续？",
+    "egressAllow": "发送并记住该地址",
+    "egressCancel": "取消",
+    "confidence": {
+      "low": "置信度低",
+      "medium": "置信度中",
+      "high": "置信度高"
+    }
   }
 }

@@ -6,8 +6,10 @@ import { AppShell } from '@/components/layout/AppShell'
 import { ConnectionGate } from '@/components/layout/ConnectionGate'
 import { Toaster } from '@/components/layout/Toaster'
 import { Skeleton } from '@/components/ui/skeleton'
+import { AiTaskProvider } from '@/contexts/AiTaskContext'
 import { ConnectionProvider } from '@/contexts/ConnectionContext'
 import { AssistantPanel } from '@/features/assistant/AssistantPanel'
+import { answerAiTaskFollowUp, runAiTask } from '@/features/assistant/tasks/runner'
 import i18n from '@/i18n'
 import { registerRouteLoaders } from '@/lib/routePrefetch'
 import { useInstanceStore } from '@/stores/instanceStore'
@@ -115,156 +117,158 @@ export const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <HashRouter>
-        <Routes>
-          {/* Homepage — instance management panel */}
-          <Route
-            path="/"
-            element={
-              <RouteErrorBoundary>
-                <InstancePanel />
-              </RouteErrorBoundary>
-            }
-          />
+        <AiTaskProvider runner={runAiTask} followUp={answerAiTaskFollowUp}>
+          <Routes>
+            {/* Homepage — instance management panel */}
+            <Route
+              path="/"
+              element={
+                <RouteErrorBoundary>
+                  <InstancePanel />
+                </RouteErrorBoundary>
+              }
+            />
 
-          {/* Global settings */}
-          <Route
-            path="/settings"
-            element={
-              <RouteErrorBoundary>
-                <GlobalSettingsPage />
-              </RouteErrorBoundary>
-            }
-          />
+            {/* Global settings */}
+            <Route
+              path="/settings"
+              element={
+                <RouteErrorBoundary>
+                  <GlobalSettingsPage />
+                </RouteErrorBoundary>
+              }
+            />
 
-          {/* Instance-scoped Monitor space */}
-          <Route
-            path="/corec/:id/monitor"
-            element={
-              <InstanceGuard>
-                <ConnectionGate>
-                  <AppShell />
-                  <AssistantPanel />
-                </ConnectionGate>
-              </InstanceGuard>
-            }
-          >
-            <Route index element={<Navigate to="dashboard" replace />} />
+            {/* Instance-scoped Monitor space */}
             <Route
-              path="dashboard"
+              path="/corec/:id/monitor"
               element={
-                <RouteErrorBoundary>
-                  <DashboardPage />
-                </RouteErrorBoundary>
+                <InstanceGuard>
+                  <ConnectionGate>
+                    <AppShell />
+                    <AssistantPanel />
+                  </ConnectionGate>
+                </InstanceGuard>
               }
-            />
-            <Route
-              path="tags"
-              element={
-                <RouteErrorBoundary>
-                  <TagExplorerPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="alerts"
-              element={
-                <RouteErrorBoundary>
-                  <AlertsPage />
-                </RouteErrorBoundary>
-              }
-            />
-          </Route>
+            >
+              <Route index element={<Navigate to="dashboard" replace />} />
+              <Route
+                path="dashboard"
+                element={
+                  <RouteErrorBoundary>
+                    <DashboardPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="tags"
+                element={
+                  <RouteErrorBoundary>
+                    <TagExplorerPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="alerts"
+                element={
+                  <RouteErrorBoundary>
+                    <AlertsPage />
+                  </RouteErrorBoundary>
+                }
+              />
+            </Route>
 
-          {/* Instance-scoped Admin space */}
-          <Route
-            path="/corec/:id/admin"
-            element={
-              <InstanceGuard>
-                <ConnectionGate>
-                  <AppShell />
-                  <AssistantPanel />
-                </ConnectionGate>
-              </InstanceGuard>
-            }
-          >
-            <Route index element={<Navigate to="drivers" replace />} />
+            {/* Instance-scoped Admin space */}
             <Route
-              path="drivers"
+              path="/corec/:id/admin"
               element={
-                <RouteErrorBoundary>
-                  <DriversPage />
-                </RouteErrorBoundary>
+                <InstanceGuard>
+                  <ConnectionGate>
+                    <AppShell />
+                    <AssistantPanel />
+                  </ConnectionGate>
+                </InstanceGuard>
               }
-            />
-            <Route
-              path="drivers/:name"
-              element={
-                <RouteErrorBoundary>
-                  <DriverDetailPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="transports"
-              element={
-                <RouteErrorBoundary>
-                  <TransportsPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="transports/:name"
-              element={
-                <RouteErrorBoundary>
-                  <TransportDetailPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="rules"
-              element={
-                <RouteErrorBoundary>
-                  <RulesPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="write"
-              element={
-                <RouteErrorBoundary>
-                  <WriteControlPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="config"
-              element={
-                <RouteErrorBoundary>
-                  <ConfigCenterPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="topology"
-              element={
-                <RouteErrorBoundary>
-                  <TopologyPage />
-                </RouteErrorBoundary>
-              }
-            />
-            <Route
-              path="diagnostics"
-              element={
-                <RouteErrorBoundary>
-                  <DiagnosticsPage />
-                </RouteErrorBoundary>
-              }
-            />
-          </Route>
+            >
+              <Route index element={<Navigate to="drivers" replace />} />
+              <Route
+                path="drivers"
+                element={
+                  <RouteErrorBoundary>
+                    <DriversPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="drivers/:name"
+                element={
+                  <RouteErrorBoundary>
+                    <DriverDetailPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="transports"
+                element={
+                  <RouteErrorBoundary>
+                    <TransportsPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="transports/:name"
+                element={
+                  <RouteErrorBoundary>
+                    <TransportDetailPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="rules"
+                element={
+                  <RouteErrorBoundary>
+                    <RulesPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="write"
+                element={
+                  <RouteErrorBoundary>
+                    <WriteControlPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="config"
+                element={
+                  <RouteErrorBoundary>
+                    <ConfigCenterPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="topology"
+                element={
+                  <RouteErrorBoundary>
+                    <TopologyPage />
+                  </RouteErrorBoundary>
+                }
+              />
+              <Route
+                path="diagnostics"
+                element={
+                  <RouteErrorBoundary>
+                    <DiagnosticsPage />
+                  </RouteErrorBoundary>
+                }
+              />
+            </Route>
 
-          {/* Fallback */}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+            {/* Fallback */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </AiTaskProvider>
       </HashRouter>
       <Toaster />
     </ErrorBoundary>

@@ -4,9 +4,15 @@ import { useEffect } from 'react'
 import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
-import { AiTaskProvider, type AiTaskRunner, useAiTask } from '@/contexts/AiTaskContext'
+import {
+  type AiTaskFollower,
+  AiTaskProvider,
+  type AiTaskRunner,
+  useAiTask,
+} from '@/contexts/AiTaskContext'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import type { AiTaskRequest } from '@/types/aiTask'
+import { MAX_FOLLOW_UPS } from '@/types/aiTask'
 
 function request(overrides: Partial<AiTaskRequest> = {}): AiTaskRequest {
   return {
@@ -47,10 +53,14 @@ function Nav() {
   )
 }
 
-function renderProvider(runner: AiTaskRunner, path = '/corec/inst-a/monitor') {
+function renderProvider(
+  runner: AiTaskRunner,
+  followUp: AiTaskFollower = async () => 'answer',
+  path = '/corec/inst-a/monitor',
+) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <AiTaskProvider runner={runner}>
+      <AiTaskProvider runner={runner} followUp={followUp}>
         <Harness />
         <Nav />
       </AiTaskProvider>
@@ -179,5 +189,46 @@ describe('AiTaskProvider', () => {
     fireEvent.click(screen.getByRole('button', { name: 'go' }))
 
     expect(useAiTaskStore.getState().tasks['task-1']?.state).toBe('cancelled')
+  })
+
+  it('answers a follow-up and records it on the task', async () => {
+    const followUp = vi.fn(async () => 'the switch port is down')
+    renderProvider(async () => ({ ok: true }), followUp)
+
+    await act(async () => {
+      await api?.start(request())
+    })
+    await act(async () => {
+      await api?.ask('task-1', 'is the cable the problem?')
+    })
+
+    const task = useAiTaskStore.getState().tasks['task-1']
+    expect(followUp).toHaveBeenCalledTimes(1)
+    expect(task?.followUps).toBe(1)
+    expect(task?.answers?.[0]).toMatchObject({
+      question: 'is the cable the problem?',
+      answer: 'the switch port is down',
+    })
+  })
+
+  it('refuses a follow-up past the budget and on a task that is not done', async () => {
+    const followUp = vi.fn(async () => 'answer')
+    renderProvider(async () => ({ ok: true }), followUp)
+
+    // Not started: nothing to follow up on.
+    await act(async () => {
+      await api?.ask('missing', 'hello?')
+    })
+    expect(followUp).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await api?.start(request())
+    })
+    for (let i = 0; i < MAX_FOLLOW_UPS + 1; i++) {
+      await act(async () => {
+        await api?.ask('task-1', `question ${i}`)
+      })
+    }
+    expect(followUp).toHaveBeenCalledTimes(MAX_FOLLOW_UPS)
   })
 })

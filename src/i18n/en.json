@@ -1456,5 +1456,40 @@
       "allowWrite": "Allow write actions",
       "allowWriteHelp": "Off by default. When on, the model may call write_tag, pause/resume and ack_alert. Every write still asks you to confirm first, and the engine's own protection can still refuse it."
     }
+  },
+  "aiTask": {
+    "description": "A bounded investigation with cited evidence, not a conversation.",
+    "panelTitle": "Diagnose {{name}}",
+    "diagnoseDriver": "Why is this driver not collecting?",
+    "noProvider": "No model provider is configured. Add one in Settings first.",
+    "running": "Collecting evidence and asking the model…",
+    "cancelled": "Cancelled.",
+    "stale": "This result belongs to an instance you have left. Start a new diagnosis.",
+    "facts": "Confirmed facts",
+    "hypotheses": "Possible causes",
+    "supporting": "For",
+    "contradicting": "Against",
+    "missingEvidence": "Still unknown",
+    "nextSteps": "Next checks",
+    "unsupportedFacts": "{{count}} claim(s) dropped: no evidence id backed them.",
+    "capturedAt": "Evidence captured {{at}}",
+    "window": "window {{since}} → {{until}}",
+    "truncated": "Evidence was capped; narrow the target or window.",
+    "unavailable": "Not collected: {{kinds}}",
+    "evidenceCount": "{{count}} evidence item(s)",
+    "followUps": "Follow-ups",
+    "followUpPlaceholder": "Ask about this result…",
+    "followUpExhausted": "Follow-up limit reached; start a new diagnosis.",
+    "followUpLeft": "{{count}} follow-up(s) left",
+    "egressNote": "Answers came from",
+    "egressTitle": "Send evidence to an external model?",
+    "egressBody": "This provider ({{host}}) is outside your local network. The request carries drive/transport status, point values, alerts, dead letters and write history — no credentials. Continue?",
+    "egressAllow": "Send and remember",
+    "egressCancel": "Cancel",
+    "confidence": {
+      "low": "low confidence",
+      "medium": "medium confidence",
+      "high": "high confidence"
+    }
   }
 }
