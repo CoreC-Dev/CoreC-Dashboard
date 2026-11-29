@@ -7,6 +7,7 @@
  * it. Kinds without a runner fail loudly rather than pretending to work.
  */
 import type { AiTaskFollower, AiTaskRunner } from '@/contexts/AiTaskContext'
+import { runConfigProposal } from '@/features/assistant/tasks/configProposal'
 import { runDiagnosis, runFollowUp } from '@/features/assistant/tasks/diagnosis'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
 import type { DiagnosisResult } from '@/types/diagnosis'
@@ -18,6 +19,8 @@ export const runAiTask: AiTaskRunner = async (request, { signal }) => {
   switch (request.kind) {
     case 'diagnose':
       return runDiagnosis(request, provider, { signal })
+    case 'config-proposal':
+      return runConfigProposal(request, provider, { signal })
     default:
       throw new Error(`task kind "${request.kind}" has no runner`)
   }
