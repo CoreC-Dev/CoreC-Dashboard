@@ -11,6 +11,13 @@ import { assistantTools, filterPoints } from '@/features/assistant/tools'
  * scripts/check-tools-parity.mjs (COREC_DASHBOARD_DIR may point at this repo).
  */
 describe('assistantTools', () => {
+  it('keeps the server-side dry run available without write permission', () => {
+    // validate_configs is a read-class verb; hiding it behind the write switch
+    // would take the safest tool away from the default surface.
+    const names = assistantTools(false).map((t) => t.name)
+    expect(names).toContain('validate_configs')
+  })
+
   it('exposes no write-class tool by default', () => {
     const tools = assistantTools(false)
     expect(tools.length).toBeGreaterThan(0)

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// 单次工具结果硬上限 64 KiB（UTF-8 字节）：超出截断并附英文 notice 报告丢弃字节数
+// 单次工具结果硬上限 64 KiB（UTF-8 字节）：超出截断并附英文 notice 报告丢弃字节数。
+// get_configs 返回的是投影 JSON，所以负载按 JSON 文本计。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/api/client', async (importOriginal) => {
@@ -33,11 +34,24 @@ function spec(name: string) {
 const MAX = 64 * 1024
 const bytes = (s: string) => new TextEncoder().encode(s).length
 
-/** Runs get_configs against a raw-YAML payload of n repeats of unit. */
-async function clipOf(unit: string, n: number): Promise<string> {
-  apiRequestMock.mockResolvedValue(unit.repeat(n))
+/** A valid projection whose single settings value carries `blob`. */
+function projectionWith(blob: string) {
+  return {
+    schema_version: '1',
+    captured_at: '2026-11-29T05:00:00Z',
+    config_digest: 'sha256:x',
+    scope: 'all',
+    redacted: [] as string[],
+    drivers: [{ name: 'plc1', type: 'modbus', settings: { blob } }],
+  }
+}
+
+/** Runs get_configs against a projection padded with n repeats of unit. */
+async function clipOf(unit: string, n: number): Promise<{ out: string; input: string }> {
+  const projection = projectionWith(unit.repeat(n))
+  apiRequestMock.mockResolvedValue(projection)
   const res = await spec('get_configs').execute({})
-  return String(res.content)
+  return { out: String(res.content), input: JSON.stringify(projection) }
 }
 
 describe('tool result byte cap', () => {
@@ -50,14 +64,17 @@ describe('tool result byte cap', () => {
       ['accented', '\u00e9'],
       ['astral', '\u{1F321}'],
     ] as const) {
-      const out = await clipOf(unit, MAX + 1)
+      const { out } = await clipOf(unit, MAX + 1)
       expect(bytes(out), `${label}: ${bytes(out)} bytes`).toBeLessThanOrEqual(MAX)
     }
   })
 
   it('a payload at the cap is passed through untouched', async () => {
-    const exact = 'x'.repeat(MAX)
-    apiRequestMock.mockResolvedValue(exact)
+    const projection = projectionWith('x'.repeat(1024))
+    const exact = JSON.stringify(projection)
+    expect(bytes(exact)).toBeLessThanOrEqual(MAX)
+    apiRequestMock.mockResolvedValue(projection)
+
     const res = await spec('get_configs').execute({})
     expect(res.content).toBe(exact)
     expect(res.content).not.toContain('truncated')
@@ -68,8 +85,7 @@ describe('tool result byte cap', () => {
       ['ascii', 'x'],
       ['cjk', '\u6e29'],
     ] as const) {
-      const input = unit.repeat(MAX + 1)
-      const out = await clipOf(unit, MAX + 1)
+      const { out, input } = await clipOf(unit, MAX + 1)
       expect(bytes(out), label).toBeLessThanOrEqual(MAX)
 
       const m = /truncated (\d+) bytes/.exec(out)
@@ -87,9 +103,7 @@ describe('tool result byte cap', () => {
     // Astral glyphs are 4 UTF-8 bytes = 2 UTF-16 code units. An odd cut point
     // ends between them, producing a lone high surrogate that JSON encodes as
     // \ud83c and a model reads as a broken character.
-    apiRequestMock.mockResolvedValue('\u{1F321}'.repeat(MAX + 3))
-    const res = await spec('get_configs').execute({})
-    const out = String(res.content)
+    const { out } = await clipOf('\u{1F321}', MAX + 3)
     const last = out.charCodeAt(out.length - 1)
     expect(last >= 0xd800 && last <= 0xdbff, 'result ends on a lone high surrogate').toBe(false)
   })

@@ -17,10 +17,12 @@
     "structure:lint": "node scripts/structure-lint.mjs",
     "custom:lint": "node scripts/custom-lint.mjs",
     "any:ratchet": "node scripts/any-ratchet.mjs",
-    "lint:all": "biome check src && npm run docs:lint && npm run structure:lint && npm run custom:lint && npm run any:ratchet",
+    "lint:all": "biome check src && npm run docs:lint && npm run structure:lint && npm run custom:lint && npm run any:ratchet && npm run contract:check",
     "preview": "vite preview",
     "prepare": "husky",
-    "test:server": "node --test scripts/server-smoke.test.mjs"
+    "test:server": "node --test scripts/server-smoke.test.mjs",
+    "contract:check": "node scripts/check-tools-contract.mjs --skip-if-missing",
+    "contract:sync": "node scripts/sync-tools-contract.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.3",

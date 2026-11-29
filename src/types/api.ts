@@ -1,4 +1,10 @@
 import { z } from 'zod'
+
+export {
+  type ConfigProjection,
+  configProjectionSchema,
+} from '@/types/configProjection'
+
 import { DATA_TYPES } from '@/types/config'
 import type {
   DataPoint,

@@ -6,9 +6,11 @@ import {
   type ConfigBackupCreateResult,
   type ConfigBackupRestoreResult,
   type ConfigBackupsResponse,
+  type ConfigProjection,
   type ConfigSummaryResponse,
   configAuditResponseSchema,
   configBackupsResponseSchema,
+  configProjectionSchema,
   createdBackupSchema,
   type DeadLetterResponse,
   type DriversListResponse,
@@ -68,6 +70,21 @@ export const patchConfigs = (data: {
 // validateConfigs performs a server-side dry-run (parse + config validation,
 // no apply) so the operator can see whether a config is acceptable BEFORE
 // committing it. Returns { valid: true } or { valid: false, error: string }.
+// getConfigProjection returns the structure-without-secrets view of the active
+// configuration (GET /configs/projection). This is what the assistant reads;
+// getConfigsRaw stays the Config Center editor's source.
+export const getConfigProjection = async (params?: {
+  scope?: 'all' | 'global' | 'drivers' | 'transports' | 'rules'
+  name?: string
+}): Promise<ConfigProjection> => {
+  const query = new URLSearchParams()
+  if (params?.scope) query.set('scope', params.scope)
+  if (params?.name) query.set('name', params.name)
+  const suffix = query.size > 0 ? `?${query.toString()}` : ''
+  const raw = await apiRequest<unknown>(`/configs/projection${suffix}`)
+  return configProjectionSchema.parse(raw)
+}
+
 export const getConfigsRaw = () =>
   apiRequest<string>('/configs/raw', {
     headers: { Accept: 'application/yaml' },

@@ -92,10 +92,17 @@ describe('tool execution: reads', () => {
     expect(String(body(res).note)).toContain('50')
   })
 
-  it('list_tags under exact reports a miss as empty, never the neighbour', async () => {
+  it('read_tag returns exactly the named point, never the prefix neighbour', async () => {
     apiRequestMock.mockResolvedValue({ tags: { sp: { value: 1 }, sp1: { value: 2 } } })
-    const res = await spec('list_tags').execute({ tag: 'sp', exact: true })
+    const res = await spec('read_tag').execute({ driver: 'plc1', tag: 'sp' })
     expect(Object.keys(body(res).tags as object)).toEqual(['sp'])
+  })
+
+  it('read_tag reports a miss as an empty map, not the neighbour', async () => {
+    apiRequestMock.mockResolvedValue({ tags: { sp1: { value: 2 } } })
+    const res = await spec('read_tag').execute({ driver: 'plc1', tag: 'sp' })
+    expect(body(res).tags).toEqual({})
+    expect(String(res.summary)).toContain('no such point')
   })
 
   it('list_tags reports returned == tags.length, and matched == returned under the cap', async () => {
@@ -207,19 +214,37 @@ describe('tool execution: reads', () => {
     expect(unfiltered.total_active).toBe(3)
   })
 
-  it('get_configs returns the YAML verbatim, not a quoted blob', async () => {
-    apiRequestMock.mockResolvedValue('global:\n  engine:\n    workers: 4\n')
-    const res = await spec('get_configs').execute({})
-    expect(res.content).toContain('workers: 4')
-    expect(res.content.startsWith('"')).toBe(false)
-  })
-
-  it('get_configs counts lines on real newlines, not a literal backslash-n', async () => {
-    // 3 newlines → 4 split parts; the literal '\n' bug always counted 1.
-    apiRequestMock.mockResolvedValue('global:\n  engine:\n    workers: 4\n')
+  it('get_configs reads the secret-free projection, never the raw endpoint', async () => {
+    apiRequestMock.mockResolvedValue({
+      schema_version: '1',
+      captured_at: '2026-11-29T05:00:00Z',
+      config_digest: 'sha256:x',
+      scope: 'all',
+      redacted: ['global.api.secret'],
+      drivers: [{ name: 'plc1', type: 'modbus', settings: { password: '<secret:set>' } }],
+    })
     const res = await spec('get_configs').execute({})
     expect(res.failed).toBeUndefined()
-    expect(res.summary).toBe('4 line(s) of YAML')
+    expect(String(apiRequestMock.mock.calls[0][0])).toBe('/configs/projection')
+    expect(res.content).toContain('<secret:set>')
+    expect(String(res.summary)).toContain('1 driver(s)')
+    expect(String(res.summary)).toContain('1 redacted field(s)')
+  })
+
+  it('get_configs forwards scope and name to narrow the projection', async () => {
+    apiRequestMock.mockResolvedValue({
+      schema_version: '1',
+      captured_at: '2026-11-29T05:00:00Z',
+      config_digest: 'sha256:x',
+      scope: 'drivers',
+      redacted: [],
+      drivers: [],
+    })
+    const res = await spec('get_configs').execute({ scope: 'drivers', name: 'plc 1' })
+    expect(res.failed).toBeUndefined()
+    const path = String(apiRequestMock.mock.calls[0][0])
+    expect(path).toContain('scope=drivers')
+    expect(path).toContain('name=plc+1')
   })
 
   it('validate_configs refuses an empty payload without asking the server', async () => {
@@ -335,9 +360,16 @@ describe('tool execution: refusals reach the model intact', () => {
   })
 
   it('a huge payload is clipped and says so', async () => {
-    // get_configs hands back the raw YAML string; a padded comment is exactly
-    // the shape a real large config has.
-    apiRequestMock.mockResolvedValue(`# ${'x'.repeat(70 * 1024)}\nglobal: {}\n`)
+    // get_configs hands back the whole projection as JSON; one bloated settings
+    // map reproduces the shape a real large installation has.
+    apiRequestMock.mockResolvedValue({
+      schema_version: '1',
+      captured_at: '2026-11-29T05:00:00Z',
+      config_digest: 'sha256:x',
+      scope: 'all',
+      redacted: [],
+      drivers: [{ name: 'plc1', type: 'modbus', settings: { blob: 'x'.repeat(70 * 1024) } }],
+    })
     const res = await spec('get_configs').execute({})
     // "Clipped" means: shorter than the input, and no longer than the cap
     // once the notice is counted.
