@@ -22,11 +22,17 @@ import {
   ackAlert,
   getAlerts,
   getConfigProjection,
+  getDeadLetters,
+  getDiagnosticsSnapshot,
   getDriver,
   getDrivers,
   getDriverTags,
   getPausedDrivers,
+  getRules,
+  getStats,
   getTags,
+  getTransport,
+  getTransports,
   pauseDriver,
   resumeDriver,
   validateConfigs,
@@ -186,6 +192,96 @@ const executors: Record<string, Executor> = {
       return {
         content: JSON.stringify({ tags }),
         summary: found === undefined ? `${driver}/${tag}: no such point` : `${driver}/${tag}`,
+      }
+    }),
+
+  list_transports: () =>
+    run(async () => {
+      const res = await getTransports()
+      const transports = (res.transports ?? []).map((t) => ({
+        name: t.name,
+        type: t.type,
+        state: t.state,
+        published: t.published,
+        failed: t.failed,
+        queue_size: t.queue_size,
+        dropped_commands: t.dropped_commands,
+        last_publish: t.last_publish,
+        endpoint: t.endpoint,
+      }))
+      return {
+        content: JSON.stringify({ transports }),
+        summary: `${transports.length} transport(s)`,
+      }
+    }),
+
+  transport_status: (args) =>
+    run(async () => {
+      const name = argStr(args, 'name')
+      if (!name.trim()) throw new Error('transport_status requires a non-empty name')
+      const t = await getTransport(name)
+      return { content: JSON.stringify(t), summary: `${name}: state ${t.state}` }
+    }),
+
+  get_stats: () =>
+    run(async () => {
+      const stats = await getStats()
+      return { content: JSON.stringify(stats), summary: `engine ${stats.status}` }
+    }),
+
+  list_rules: () =>
+    run(async () => {
+      const res = await getRules()
+      const rules = (res.rules ?? []).map((r) => ({
+        name: r.name,
+        match: r.match,
+        action: r.action,
+        target: r.target,
+        priority: r.priority,
+        disabled: r.disabled,
+        hit_count: r.hit_count,
+        miss_count: r.miss_count,
+        eval_errors: r.eval_errors,
+      }))
+      return { content: JSON.stringify({ rules }), summary: `${rules.length} rule(s)` }
+    }),
+
+  failed_writes: (args) =>
+    run(async () => {
+      const source = argStr(args, 'source') === 'ingress' ? 'ingress' : undefined
+      const driver = argStr(args, 'driver')
+      const tag = argStr(args, 'tag')
+      const res = await getDeadLetters(source)
+      const entries = (res.failed_writes ?? []).filter(
+        (e) => (!driver || e.command.driver === driver) && (!tag || e.command.tag === tag),
+      )
+      return {
+        content: JSON.stringify({ failed_writes: entries, count: entries.length }),
+        summary: `${entries.length} failed write(s)`,
+      }
+    }),
+
+  diagnostics_snapshot: (args) =>
+    run(async () => {
+      const include = argStr(args, 'include')
+      const limit = typeof args.limit === 'number' ? args.limit : undefined
+      const snapshot = await getDiagnosticsSnapshot({
+        driver: argStr(args, 'driver') || undefined,
+        transport: argStr(args, 'transport') || undefined,
+        tag: argStr(args, 'tag') || undefined,
+        since: argStr(args, 'since') || undefined,
+        until: argStr(args, 'until') || undefined,
+        include: include
+          ? include
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined,
+        limit,
+      })
+      return {
+        content: JSON.stringify(snapshot),
+        summary: `${snapshot.evidence.length} evidence item(s), ${snapshot.unavailable.length} gap(s)`,
       }
     }),
 

@@ -261,6 +261,113 @@ describe('tool execution: reads', () => {
   })
 })
 
+describe('tool execution: evidence reads', () => {
+  it('list_transports maps the REST shape and counts the result', async () => {
+    apiRequestMock.mockResolvedValue({
+      transports: [
+        {
+          name: 'mqtt1',
+          type: 'mqtt',
+          state: 2,
+          published: 10,
+          failed: 1,
+          received: 0,
+          last_publish: 't',
+          queue_size: 3,
+          dropped_commands: 0,
+          endpoint: 'ssl://broker:8883',
+        },
+      ],
+    })
+    const res = await spec('list_transports').execute({})
+    expect(res.failed).toBeUndefined()
+    expect(body(res).transports).toHaveLength(1)
+    expect(String(apiRequestMock.mock.calls[0][0])).toBe('/transports')
+    expect(String(res.summary)).toContain('1 transport(s)')
+  })
+
+  it('transport_status refuses an empty name without asking the server', async () => {
+    const res = await spec('transport_status').execute({ name: '  ' })
+    expect(res.failed).toBe(true)
+    expect(apiRequestMock).not.toHaveBeenCalled()
+  })
+
+  it('failed_writes filters by driver and tag and forwards the source', async () => {
+    apiRequestMock.mockResolvedValue({
+      failed_writes: [
+        {
+          command: { driver: 'plc1', tag: 'temp', type: 'float32', value: 1 },
+          error: 'e',
+          failed_at: 't',
+          attempts: 3,
+        },
+        {
+          command: { driver: 'plc2', tag: 'temp', type: 'float32', value: 1 },
+          error: 'e',
+          failed_at: 't',
+          attempts: 3,
+        },
+      ],
+      count: 2,
+    })
+    const res = await spec('failed_writes').execute({
+      driver: 'plc1',
+      tag: 'temp',
+      source: 'ingress',
+    })
+    expect(String(apiRequestMock.mock.calls[0][0])).toBe('/write/failed?source=ingress')
+    expect(body(res).count).toBe(1)
+  })
+
+  it('diagnostics_snapshot forwards the window and include list', async () => {
+    apiRequestMock.mockResolvedValue({
+      schema_version: '1',
+      captured_at: '2026-11-29T05:00:00Z',
+      subjects: [],
+      evidence: [],
+      unavailable: [{ kind: 'alerts', reason: 'not implemented' }],
+      truncated: false,
+    })
+    const res = await spec('diagnostics_snapshot').execute({
+      driver: 'plc2',
+      include: 'driver_status,alerts',
+      limit: 5,
+    })
+    expect(res.failed).toBeUndefined()
+    const path = String(apiRequestMock.mock.calls[0][0])
+    expect(path).toContain('/diagnostics/snapshot?')
+    expect(path).toContain('driver=plc2')
+    expect(path).toContain('include=driver_status%2Calerts')
+    expect(path).toContain('limit=5')
+    expect(String(res.summary)).toContain('1 gap(s)')
+  })
+
+  it('get_stats and list_rules pass the engine counters through', async () => {
+    apiRequestMock.mockResolvedValueOnce({ status: 'running', drivers: 2 })
+    const stats = await spec('get_stats').execute({})
+    expect(body(stats).status).toBe('running')
+
+    apiRequestMock.mockResolvedValueOnce({
+      rules: [
+        {
+          name: 'r1',
+          match: 'x > 1',
+          action: 'alert',
+          target: 't',
+          priority: 1,
+          disabled: false,
+          hit_count: 2,
+          miss_count: 7,
+          eval_errors: 0,
+        },
+      ],
+    })
+    const rules = await spec('list_rules').execute({})
+    expect(body(rules).rules).toHaveLength(1)
+    expect(String(rules.summary)).toContain('1 rule(s)')
+  })
+})
+
 describe('tool execution: writes', () => {
   it('write_tag posts the command verbatim, with method POST', async () => {
     apiRequestMock.mockResolvedValue({ ok: true })

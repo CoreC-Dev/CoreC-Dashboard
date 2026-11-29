@@ -37,6 +37,7 @@ import {
   type WriteResponse,
   writeHistoryResponseSchema,
 } from '@/types/api'
+import { type DiagnosticsSnapshot, diagnosticsSnapshotSchema } from '@/types/diagnostics'
 import type { DriverStatus, TransportStatus, WriteCommand } from '@/types/models'
 
 // Public endpoints
@@ -293,6 +294,36 @@ export const toggleRule = (name: string, disabled: boolean) =>
   })
 
 export const getStats = () => apiRequest<StatsResponse>('/stats')
+
+/** Query for GET /diagnostics/snapshot; omitted fields are left to the server. */
+export interface DiagnosticsSnapshotParams {
+  driver?: string
+  transport?: string
+  tag?: string
+  since?: string
+  until?: string
+  include?: readonly string[]
+  limit?: number
+}
+
+// getDiagnosticsSnapshot collects the bounded evidence bundle a diagnosis is
+// built from. The response is parsed here so a backend shape change fails at
+// the boundary instead of reaching a model as partial evidence.
+export const getDiagnosticsSnapshot = async (
+  params: DiagnosticsSnapshotParams = {},
+): Promise<DiagnosticsSnapshot> => {
+  const query = new URLSearchParams()
+  if (params.driver) query.set('driver', params.driver)
+  if (params.transport) query.set('transport', params.transport)
+  if (params.tag) query.set('tag', params.tag)
+  if (params.since) query.set('since', params.since)
+  if (params.until) query.set('until', params.until)
+  if (params.include && params.include.length > 0) query.set('include', params.include.join(','))
+  if (params.limit) query.set('limit', String(params.limit))
+  const suffix = query.size > 0 ? `?${query.toString()}` : ''
+  const raw = await apiRequest<unknown>(`/diagnostics/snapshot${suffix}`)
+  return diagnosticsSnapshotSchema.parse(raw)
+}
 export const getMetricsText = () => apiRequest<string>('/metrics')
 
 // /version and /healthz/* are PUBLIC CoreC routes (registered outside the
