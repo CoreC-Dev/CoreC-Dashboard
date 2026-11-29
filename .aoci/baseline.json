@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:30Z",
-  "updated_at": "2026-11-21T08:15:54Z",
+  "updated_at": "2026-11-29T03:21:24Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -155,15 +155,15 @@
     },
     "package-lock.json": {
       "role": "observe",
-      "sha256": "f4a28b6090db1ad289fd2f183c23607911464dc3789ccd8d67bd0628e49fad31",
-      "size": 184655,
-      "normalized_sha256": "f4a28b6090db1ad289fd2f183c23607911464dc3789ccd8d67bd0628e49fad31"
+      "sha256": "2577753c7fdfcbf8f30f1c8b4b43846e2ad8742ffb75b66fafe575f1ca82ac57",
+      "size": 175660,
+      "normalized_sha256": "2577753c7fdfcbf8f30f1c8b4b43846e2ad8742ffb75b66fafe575f1ca82ac57"
     },
     "package.json": {
       "role": "index",
-      "sha256": "5ab31538c6a4e48be51d6d911100faa2559fc8e0197cca06691946911686ba21",
+      "sha256": "0f0bb1e2b0f745d1bb835ab43814bdfa8339c5da16c389b49aaaad38ae7c4701",
       "size": 2738,
-      "normalized_sha256": "5ab31538c6a4e48be51d6d911100faa2559fc8e0197cca06691946911686ba21"
+      "normalized_sha256": "0f0bb1e2b0f745d1bb835ab43814bdfa8339c5da16c389b49aaaad38ae7c4701"
     },
     "public/CNAME": {
       "role": "index",
