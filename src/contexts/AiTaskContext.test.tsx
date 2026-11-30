@@ -12,14 +12,36 @@ import {
 } from '@/contexts/AiTaskContext'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import type { AiTaskRequest } from '@/types/aiTask'
-import { MAX_FOLLOW_UPS } from '@/types/aiTask'
+import { MAX_FOLLOW_UPS, SNAPSHOT_MAX_AGE_MS } from '@/types/aiTask'
+import type { AssistantProvider } from '@/types/assistant'
+
+function diagnosisResult(age = 0) {
+  return {
+    diagnosis: {
+      summary: 'observed error',
+      facts: [],
+      hypotheses: [],
+      missing_evidence: [],
+      next_steps: [],
+    },
+    snapshot: {
+      captured_at: new Date(Date.now() - age).toISOString(),
+      schema_version: '1',
+      subjects: [],
+      evidence: [],
+      unavailable: [],
+      truncated: false,
+    },
+    unsupportedFacts: 0,
+  }
+}
 
 function request(overrides: Partial<AiTaskRequest> = {}): AiTaskRequest {
   return {
     taskId: 'task-1',
     kind: 'diagnose',
     instanceId: 'inst-a',
-    connectionId: 'conn-1',
+    connectionId: 'http://127.0.0.1:8080',
     target: { kind: 'driver', name: 'plc-1' },
     createdAt: '2026-11-29T05:00:00Z',
     ...overrides,
@@ -78,6 +100,7 @@ afterEach(() => {
   cleanup()
   setActiveConnection(null)
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('AiTaskProvider', () => {
@@ -90,7 +113,9 @@ describe('AiTaskProvider', () => {
 
   it('refuses a request pinned to a different instance than the active one', async () => {
     renderProvider(async () => ({ ok: true }))
-    await expect(api?.start(request({ instanceId: 'inst-b' }))).rejects.toThrow(/inst-b/)
+    await expect(api?.start(request({ instanceId: 'inst-b' }))).rejects.toThrow(
+      /connection changed/,
+    )
     expect(useAiTaskStore.getState().tasks['task-1']).toBeUndefined()
   })
 
@@ -156,6 +181,33 @@ describe('AiTaskProvider', () => {
     expect(useAiTaskStore.getState().tasks['task-1']?.state).toBe('cancelled')
   })
 
+  it('does not let an aborted old runner cancel a replacement run with the same task id', async () => {
+    let calls = 0
+    const runner: AiTaskRunner = async (_request, { signal }) => {
+      calls++
+      if (calls === 1)
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('cancelled', 'AbortError')),
+            { once: true },
+          ),
+        )
+      await Promise.resolve()
+      return diagnosisResult()
+    }
+    renderProvider(runner)
+    let first: Promise<void> | undefined
+    act(() => {
+      first = api?.start(request())
+    })
+    await act(async () => {
+      await api?.start(request())
+      await first
+    })
+    expect(useAiTaskStore.getState().tasks['task-1']?.state).toBe('done')
+  })
+
   it('marks a finished result stale after the operator leaves its instance', async () => {
     renderProvider(async () => ({ ok: true }))
 
@@ -193,7 +245,7 @@ describe('AiTaskProvider', () => {
 
   it('answers a follow-up and records it on the task', async () => {
     const followUp = vi.fn(async () => 'the switch port is down')
-    renderProvider(async () => ({ ok: true }), followUp)
+    renderProvider(async () => diagnosisResult(), followUp)
 
     await act(async () => {
       await api?.start(request())
@@ -213,7 +265,7 @@ describe('AiTaskProvider', () => {
 
   it('refuses a follow-up past the budget and on a task that is not done', async () => {
     const followUp = vi.fn(async () => 'answer')
-    renderProvider(async () => ({ ok: true }), followUp)
+    renderProvider(async () => diagnosisResult(), followUp)
 
     // Not started: nothing to follow up on.
     await act(async () => {
@@ -230,5 +282,118 @@ describe('AiTaskProvider', () => {
       })
     }
     expect(followUp).toHaveBeenCalledTimes(MAX_FOLLOW_UPS)
+  })
+
+  it('requires an explicit old-snapshot choice before spending or sending a follow-up', async () => {
+    const followUp = vi.fn(async () => 'answer')
+    renderProvider(async () => diagnosisResult(SNAPSHOT_MAX_AGE_MS + 1), followUp)
+    await act(async () => {
+      await api?.start(request())
+    })
+    await act(async () => {
+      expect(await api?.ask('task-1', 'why?')).toBe('snapshot-expired')
+    })
+    expect(followUp).not.toHaveBeenCalled()
+    expect(useAiTaskStore.getState().tasks['task-1']?.followUps).toBe(0)
+    await act(async () => {
+      await api?.ask('task-1', 'why?', { allowExpiredSnapshot: true })
+    })
+    expect(followUp).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks snapshot age after an asynchronous send authorization', async () => {
+    vi.useFakeTimers()
+    const sent = vi.fn()
+    const followUp: AiTaskFollower = async (_task, _question, options) => {
+      await options.beforeSend?.({ host: 'model.test', external: true, requestBytes: 123 })
+      sent()
+      return 'answer'
+    }
+    renderProvider(async () => diagnosisResult(), followUp)
+    await act(async () => {
+      await api?.start(request(), undefined, async () => {
+        vi.setSystemTime(Date.now() + SNAPSHOT_MAX_AGE_MS + 1)
+      })
+      expect(await api?.ask('task-1', 'why?')).toBe('snapshot-expired')
+    })
+    expect(sent).not.toHaveBeenCalled()
+  })
+
+  it('pins the provider and clones headers for the original task and its follow-up', async () => {
+    const provider: AssistantProvider = {
+      name: 'original',
+      baseUrl: 'http://127.0.0.1/v1',
+      model: 'original',
+      headers: { 'X-Test': 'original' },
+    }
+    const runner = vi.fn<AiTaskRunner>(async () => diagnosisResult())
+    const followUp = vi.fn<AiTaskFollower>(async () => 'answer')
+    renderProvider(runner, followUp)
+    await act(async () => {
+      await api?.start(request(), provider)
+    })
+    provider.baseUrl = 'https://different.test/v1'
+    provider.headers!['X-Test'] = 'changed'
+    await act(async () => {
+      await api?.ask('task-1', 'why?')
+    })
+    expect(runner.mock.calls[0]?.[1]).toMatchObject({
+      provider: { baseUrl: 'http://127.0.0.1/v1', headers: { 'X-Test': 'original' } },
+    })
+    expect(followUp.mock.calls[0]?.[2]).toMatchObject({
+      provider: { baseUrl: 'http://127.0.0.1/v1', headers: { 'X-Test': 'original' } },
+    })
+  })
+
+  it('aborts a pending follow-up on cancel, instance switch, and provider unmount', async () => {
+    let signal: AbortSignal | undefined
+    const followUp: AiTaskFollower = async (_task, _question, options) => {
+      signal = options.signal
+      return new Promise((_resolve, reject) =>
+        options.signal.addEventListener(
+          'abort',
+          () => reject(new DOMException('cancelled', 'AbortError')),
+          { once: true },
+        ),
+      )
+    }
+    const view = renderProvider(async () => diagnosisResult(), followUp)
+    await act(async () => {
+      await api?.start(request())
+    })
+    let pending: Promise<unknown> | undefined
+    act(() => {
+      pending = api?.ask('task-1', 'why?')
+    })
+    act(() => {
+      api?.cancel('task-1')
+    })
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      await pending
+    })
+    act(() => {
+      pending = api?.ask('task-1', 'why again?')
+    })
+    setConnection('inst-b')
+    fireEvent.click(screen.getByRole('button', { name: 'go' }))
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      await pending
+    })
+    expect(useAiTaskStore.getState().tasks['task-1']?.answers).toBeUndefined()
+    expect(useAiTaskStore.getState().tasks['task-1']?.state).toBe('stale')
+    setConnection('inst-b')
+    await act(async () => {
+      await api?.start(request({ instanceId: 'inst-b', taskId: 'task-2' }))
+    })
+    act(() => {
+      pending = api?.ask('task-2', 'why?')
+    })
+    view.unmount()
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      await pending
+    })
   })
 })

@@ -14,6 +14,24 @@ export interface ImpactedEntity {
   why: string
 }
 
+type NamedEntity = { name: string }
+
+function entityName(
+  path: string,
+  collection: string,
+  entities?: NamedEntity[],
+): string | undefined {
+  const match = path.match(new RegExp(`^${collection}(?:\\.([^.\\[]+)|\\[(\\d+)\\])(?=\\.|\\[|$)`))
+  if (!match) return undefined
+  const candidate = match[1]
+  if (candidate !== undefined) {
+    if (entities?.some((entity) => entity.name === candidate)) return candidate
+    if (/^(0|[1-9]\d*)$/.test(candidate)) return entities?.[Number(candidate)]?.name
+    return candidate
+  }
+  return entities?.[Number(match[2])]?.name
+}
+
 /**
  * computeImpact lists the entities a proposal touches, derived from the change
  * paths themselves (drivers[a].… → driver a) plus the projection's references:
@@ -32,45 +50,64 @@ export function computeImpact(
   }
 
   for (const change of proposal.changes) {
-    const driver = change.path.match(/^drivers\.([^.[]+)/)
-    if (driver) add('driver', driver[1], 'driver settings or tags change')
-    const transport = change.path.match(/^transports\.([^.[]+)/)
-    if (transport) add('transport', transport[1], 'transport settings change')
-    const rule = change.path.match(/^rules\.([^.[]+)/)
-    if (rule) add('rule', rule[1], 'rule definition change')
+    const driver = entityName(change.path, 'drivers', projection?.drivers)
+    if (driver) add('driver', driver, 'driver settings or tags change')
+    const transport = entityName(change.path, 'transports', projection?.transports)
+    if (transport) add('transport', transport, 'transport settings change')
+    const rule = entityName(change.path, 'rules', projection?.rules)
+    if (rule) add('rule', rule, 'rule definition change')
     if (change.path.startsWith('global.')) add('global', 'global', 'global settings change')
   }
 
   // Cross-references from the projection, not from the model's word.
-  const changedTags = proposal.changes
-    .map((c) => c.path.match(/^drivers\.([^.[]+)\.tags/))
-    .filter(Boolean) as RegExpMatchArray[]
+  const changedDrivers = proposal.changes
+    .map((change) => entityName(change.path, 'drivers', projection?.drivers))
+    .filter((name): name is string => name !== undefined)
   if (projection) {
-    for (const match of changedTags) {
-      const driver = match[1]
+    for (const driver of new Set(changedDrivers)) {
       const tagNames = new Set(
         (projection.drivers ?? []).find((d) => d.name === driver)?.tags?.map((t) => t.name) ?? [],
       )
       for (const rule of projection.rules ?? []) {
         const matchExpr = rule.match ?? ''
-        const referenced = [...tagNames].some((tag) => matchExpr.includes(tag))
-        const targetsDriver = (rule.targets ?? []).some((t) => t.includes(driver))
+        const referenced =
+          matchExpr.includes(driver) || [...tagNames].some((tag) => matchExpr.includes(tag))
+        const targetsDriver = [rule.target ?? '', ...(rule.targets ?? [])].some((t) =>
+          t.includes(driver),
+        )
         if (referenced || targetsDriver) {
-          add('rule', rule.name, `references tags or targets of driver ${driver}`)
+          add(
+            'rule',
+            rule.name,
+            `may reference driver ${driver}, its tags or targets; not a production simulation`,
+          )
         }
       }
     }
     const changedTransports = new Set(
       proposal.changes
-        .map((c) => c.path.match(/^transports\.([^.[]+)/)?.[1])
-        .filter(Boolean) as string[],
+        .map((change) => entityName(change.path, 'transports', projection.transports))
+        .filter((name): name is string => name !== undefined),
     )
     if (changedTransports.size > 0) {
       // Drivers do not name transports directly; the fallback chain on the
       // transport side is the projection-level hint about affected traffic.
-      for (const transport of projection.transports ?? []) {
-        if (changedTransports.has(transport.name) && transport.fallback) {
-          add('transport', transport.fallback, `receives fallback traffic from ${transport.name}`)
+      const transportsByName = new Map(
+        (projection.transports ?? []).map((item) => [item.name, item]),
+      )
+      for (const changedName of changedTransports) {
+        for (const rule of projection.rules ?? []) {
+          if ([rule.target ?? '', ...(rule.targets ?? [])].includes(changedName)) {
+            add('rule', rule.name, `targets transport ${changedName}`)
+          }
+        }
+        const seen = new Set([changedName])
+        let current = transportsByName.get(changedName)
+        while (current?.fallback && !seen.has(current.fallback)) {
+          const fallback = current.fallback
+          seen.add(fallback)
+          add('transport', fallback, `receives fallback traffic from ${changedName}`)
+          current = transportsByName.get(fallback)
         }
       }
     }

@@ -10,6 +10,7 @@ vi.mock('@/api/endpoints', () => ({
 
 vi.mock('@/features/assistant/provider', () => ({
   streamChat: vi.fn(),
+  estimateChatRequestBytes: vi.fn(() => 100),
 }))
 
 const provider: AssistantProvider = {
@@ -65,7 +66,7 @@ const validDiagnosis = {
       cause: 'network interruption',
       supporting: ['error state with reconnect attempts'],
       contradicting: [],
-      confidence: 'medium',
+      confidence: 'medium' as const,
     },
   ],
   missing_evidence: [
@@ -82,8 +83,7 @@ beforeEach(async () => {
 })
 
 async function load() {
-  const { runDiagnosis } = await import('@/features/assistant/tasks/diagnosis')
-  return runDiagnosis
+  return import('@/features/assistant/tasks/diagnosis')
 }
 
 describe('runDiagnosis', () => {
@@ -93,11 +93,11 @@ describe('runDiagnosis', () => {
       content: JSON.stringify(validDiagnosis),
       toolCalls: [],
     })
-    const runDiagnosis = await load()
+    const { runDiagnosis } = await load()
 
     const result = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
 
-    expect(result.diagnosis.facts).toHaveLength(2)
+    expect(result.diagnosis?.facts).toHaveLength(2)
     expect(result.unsupportedFacts).toBe(1)
     expect(result.snapshot.evidence).toHaveLength(2)
   })
@@ -107,22 +107,97 @@ describe('runDiagnosis', () => {
     vi.mocked(streamChat)
       .mockResolvedValueOnce({ content: 'not json at all', toolCalls: [] })
       .mockResolvedValueOnce({ content: JSON.stringify(validDiagnosis), toolCalls: [] })
-    const runDiagnosis = await load()
+    const { runDiagnosis } = await load()
 
     const result = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
 
     expect(streamChat).toHaveBeenCalledTimes(2)
-    expect(result.diagnosis.summary).toContain('plc2')
+    expect(result.diagnosis?.summary).toContain('plc2')
   })
 
-  it('fails when the repair is also unusable', async () => {
+  it('retains the bounded snapshot when the repair is also unusable', async () => {
     const { streamChat } = await import('@/features/assistant/provider')
     vi.mocked(streamChat).mockResolvedValue({ content: '{"summary": 42}', toolCalls: [] })
-    const runDiagnosis = await load()
+    const { runDiagnosis } = await load()
 
+    const result = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
+    expect(result.diagnosis).toBeNull()
+    expect(result.failure).toBe('invalid_model_output')
+    expect(result.snapshot.evidence).toHaveLength(2)
+  })
+
+  it('keeps the captured evidence when the model request fails, but propagates cancellation', async () => {
+    const { streamChat } = await import('@/features/assistant/provider')
+    vi.mocked(streamChat).mockRejectedValue(new Error('model offline'))
+    const { runDiagnosis } = await load()
+    const result = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
+
+    expect(result).toMatchObject({ diagnosis: null, failure: 'model_request_failed' })
+    expect(result.snapshot.evidence).toHaveLength(2)
+
+    const controller = new AbortController()
+    controller.abort()
+    await expect(
+      runDiagnosis(request(), provider, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    vi.mocked(streamChat).mockRejectedValue(new DOMException('cancelled', 'AbortError'))
     await expect(
       runDiagnosis(request(), provider, { signal: new AbortController().signal }),
-    ).rejects.toThrow(/unusable diagnosis/)
+    ).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('keeps target-status evidence ahead of unknown evidence when the prompt must be trimmed', async () => {
+    const endpoints = await import('@/api/endpoints')
+    vi.mocked(endpoints.getDiagnosticsSnapshot).mockResolvedValue({
+      ...snapshot,
+      evidence: [
+        {
+          id: 'ev-log',
+          kind: 'logs',
+          subject: 'plc2',
+          captured_at: 't',
+          values: { text: 'x'.repeat(100_000) },
+        },
+        ...snapshot.evidence,
+      ],
+    })
+    const { streamChat } = await import('@/features/assistant/provider')
+    vi.mocked(streamChat).mockResolvedValue({ content: 'not json', toolCalls: [] })
+    const { runDiagnosis } = await load()
+    await runDiagnosis(request(), provider, { signal: new AbortController().signal })
+
+    const prompt = vi.mocked(streamChat).mock.calls[0][1][1].content
+    expect(prompt).toContain('ev-1')
+    expect(prompt).not.toContain('ev-log')
+  })
+
+  it('keeps only follow-up sentences citing known evidence ids and sends two prior answers', async () => {
+    const { streamChat } = await import('@/features/assistant/provider')
+    vi.mocked(streamChat).mockResolvedValue({
+      content: 'Known ev-1 is relevant. Unknown ev-99 should be removed.',
+      toolCalls: [],
+    })
+    const { runFollowUp } = await load()
+    const result = await runFollowUp(
+      {
+        request: request(),
+        result: { diagnosis: validDiagnosis, snapshot, unsupportedFacts: 0 },
+        answers: [
+          { question: 'old', answer: 'old answer' },
+          { question: 'recent one', answer: 'recent answer' },
+          { question: 'recent two', answer: 'second recent answer' },
+        ],
+      },
+      'why?',
+      provider,
+      { signal: new AbortController().signal },
+    )
+    expect(result).toBe('Known ev-1 is relevant.')
+    const sent = vi.mocked(streamChat).mock.calls[0][1][1].content
+    expect(sent).toContain('recent one')
+    expect(sent).toContain('recent two')
+    expect(sent).not.toContain('old answer')
   })
 
   it('records where the request went, never its content', async () => {
@@ -131,7 +206,7 @@ describe('runDiagnosis', () => {
       content: JSON.stringify(validDiagnosis),
       toolCalls: [],
     })
-    const runDiagnosis = await load()
+    const { runDiagnosis } = await load()
 
     await runDiagnosis(request(), provider, { signal: new AbortController().signal })
 

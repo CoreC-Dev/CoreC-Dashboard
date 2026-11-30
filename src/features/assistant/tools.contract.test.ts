@@ -11,9 +11,13 @@ import contract from '@/features/assistant/tools.contract.json'
 
 interface ContractTool {
   name: string
+  title: string
+  class: 'read' | 'write'
   write: boolean
   description: string
   input_schema: Record<string, unknown>
+  danger: 'none' | 'medium' | 'high'
+  rest: { method: 'GET' | 'POST'; path: string }
 }
 
 const tools = contract.tools as ContractTool[]
@@ -30,11 +34,17 @@ describe('tool contract', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
-  it('declares an object argument schema with a properties map for every tool', () => {
+  it('declares object schemas and complete safety metadata for every tool', () => {
     for (const t of tools) {
+      expect(t.title.length, `${t.name} title`).toBeGreaterThan(0)
       expect(t.input_schema.type, `${t.name} type`).toBe('object')
       expect(typeof t.input_schema.properties, `${t.name} properties`).toBe('object')
       expect(t.description.length, `${t.name} description`).toBeGreaterThan(0)
+      expect(t.class, `${t.name} class`).toBe(t.write ? 'write' : 'read')
+      expect(['none', 'medium', 'high']).toContain(t.danger)
+      expect(['GET', 'POST']).toContain(t.rest.method)
+      expect(t.rest.path.startsWith('/')).toBe(true)
+      expect(t.rest.path).not.toContain('?')
     }
   })
 
@@ -45,14 +55,33 @@ describe('tool contract', () => {
     expect(registered).toEqual(tools.map((t) => t.name).sort())
   })
 
-  it('takes class, description and schema from the contract, not from local copies', () => {
+  it('consumes title, class, danger, REST mapping, description and schema from the contract', () => {
     for (const spec of assistantTools(true)) {
       const entry = tools.find((t) => t.name === spec.name)
       expect(entry, `${spec.name} in contract`).toBeDefined()
-      expect(spec.toolClass).toBe(entry?.write ? 'write' : 'read')
+      expect(spec.toolClass).toBe(entry?.class)
+      expect(spec.title).toBe(entry?.title)
+      expect(spec.danger).toBe(entry?.danger)
+      expect(spec.rest).toEqual(entry?.rest)
       expect(spec.description).toBe(entry?.description)
       expect(spec.schema).toEqual(entry?.input_schema)
     }
+  })
+
+  it('keeps REST method separate from model-side read/write classification', () => {
+    const validation = tools.find((tool) => tool.name === 'validate_configs')
+    expect(validation).toMatchObject({
+      class: 'read',
+      write: false,
+      danger: 'none',
+      rest: { method: 'POST', path: '/configs/validate' },
+    })
+    expect(tools.find((tool) => tool.name === 'write_tag')).toMatchObject({
+      class: 'write',
+      write: true,
+      danger: 'high',
+      rest: { method: 'POST', path: '/write' },
+    })
   })
 
   it('hides every write tool when writes are off', () => {

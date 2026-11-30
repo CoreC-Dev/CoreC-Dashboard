@@ -12,12 +12,20 @@
  *  - Write confirmation. Every write-class tool asks before it runs. A refusal
  *    is reported to the model truthfully ("the operator declined").
  */
-import { type ChatTurn, type OutboundTool, streamChat } from '@/features/assistant/provider'
+import { getActiveConnection } from '@/api/activeConnection'
+import {
+  type ChatTurn,
+  estimateChatRequestBytes,
+  type OutboundTool,
+  streamChat,
+} from '@/features/assistant/provider'
 import type {
   AssistantMessage,
   AssistantProvider,
   AssistantToolSpec,
 } from '@/features/assistant/types'
+import type { ProviderSendInfo } from '@/lib/aiEgress'
+import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
 
 /** Tool-calling rounds per user turn before the runtime stops asking. */
 const MAX_STEPS = 8
@@ -35,6 +43,7 @@ export interface TurnCallbacks {
    * Must not resolve without an explicit answer.
    */
   confirm: (req: ConfirmRequest) => Promise<boolean>
+  beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
 }
 
 /** Result of running a turn. */
@@ -87,18 +96,48 @@ export async function runTurn(
   // appended; `appended` is what the UI keeps.
   const working: AssistantMessage[] = [...history]
   const defs = outbound(tools)
+  const connection = getActiveConnection()
+  const checkConnection = () => {
+    if (!connection) return
+    const current = getActiveConnection()
+    if (current?.instanceId !== connection.instanceId || current.baseUrl !== connection.baseUrl) {
+      throw new DOMException('The active instance changed', 'AbortError')
+    }
+  }
 
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) break
 
     let turn: ChatTurn
+    const { host } = classifyEndpoint(provider.baseUrl)
+    const requestBytes = estimateChatRequestBytes(provider, working, defs)
     try {
-      turn = await streamChat(provider, working, defs, cb.onDelta, signal)
+      checkConnection()
+      turn = await streamChat(provider, working, defs, cb.onDelta, signal, {
+        beforeSend: cb.beforeSend,
+      })
+      recordEgress({
+        at: new Date().toISOString(),
+        host,
+        kind: 'assistant-chat',
+        bytes: requestBytes,
+        evidenceIds: [],
+        status: 'sent',
+      })
     } catch (err) {
+      recordEgress({
+        at: new Date().toISOString(),
+        host,
+        kind: 'assistant-chat',
+        bytes: requestBytes,
+        evidenceIds: [],
+        status: 'failed',
+      })
       if (signal.aborted) break
       throw err
     }
 
+    if (signal.aborted) break
     const assistantMsg: AssistantMessage = {
       role: 'assistant',
       content: turn.content,
@@ -112,6 +151,8 @@ export async function runTurn(
     }
 
     for (const call of turn.toolCalls) {
+      if (signal.aborted) break
+      checkConnection()
       const spec = tools.find((t) => t.name === call.name)
       const args = parseArgs(call.arguments)
 
@@ -124,6 +165,8 @@ export async function runTurn(
         }
       } else if (spec.toolClass === 'write') {
         const approved = await cb.confirm({ tool: spec, args })
+        if (signal.aborted) break
+        checkConnection()
         if (!approved) {
           result = {
             content: JSON.stringify({ refused: true, reason: 'the operator declined this write' }),

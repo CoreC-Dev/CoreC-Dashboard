@@ -15,8 +15,8 @@ function flatKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   )
 }
 
-/** The 12 keys referenced only via defaultValue. */
-const DEFAULT_VALUE_ONLY_KEYS = [
+/** Main-path labels and defaultValue fallbacks must exist in both packs. */
+const REQUIRED_UI_KEYS = [
   'dashboard.realtimeMonitor',
   'tags.explorerDesc',
   'alerts.filterPlaceholder',
@@ -29,13 +29,22 @@ const DEFAULT_VALUE_ONLY_KEYS = [
   'topology.queueSize',
   'topology.droppedCmds',
   'topology.failed',
+  'assistant.settings.allowedHosts',
+  'assistant.settings.allowedHostsHelp',
+  'assistant.settings.hostInput',
+  'assistant.settings.addHost',
+  'assistant.settings.noAllowedHosts',
+  'assistant.settings.removeHost',
+  'assistant.settings.revokeHost',
+  'aiTask.proposalSelectChange',
+  'aiTask.proposalNoSelection',
 ] as const
 
 describe('i18n packs — defaultValue-only keys', () => {
-  it('every defaultValue-only key resolves in both language packs', () => {
+  it('every required UI key resolves in both language packs', () => {
     const zh = new Set(flatKeys(zhCN))
     const enKeys = new Set(flatKeys(en))
-    for (const key of DEFAULT_VALUE_ONLY_KEYS) {
+    for (const key of REQUIRED_UI_KEYS) {
       expect(zh.has(key), `zh-CN.json missing "${key}"`).toBe(true)
       expect(enKeys.has(key), `en.json missing "${key}"`).toBe(true)
     }

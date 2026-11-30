@@ -6,23 +6,34 @@
  * The egress step runs before the request: an external model endpoint is only
  * used after the operator has seen which host will receive what.
  */
-import { AlertTriangle, Loader2, Send, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Loader2, ShieldAlert } from 'lucide-react'
 import type React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { EvidenceCard } from '@/components/ai/EvidenceCard'
-import { Badge } from '@/components/ui/badge'
+import { getActiveConnection } from '@/api/activeConnection'
+import { getConfigProjection } from '@/api/endpoints'
+import {
+  type ConfigProposalResult,
+  DiagnosisBody,
+  ProposalBody,
+  RuleCasesBody,
+} from '@/components/ai/AiTaskResultBodies'
+import { BriefingBody } from '@/components/ai/BriefingBody'
+import { DiagnosisFollowUp } from '@/components/ai/DiagnosisFollowUp'
+import { ExternalConfirm } from '@/components/ai/ExternalConfirm'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import type { AiTaskEgressRequest } from '@/contexts/AiTaskContext'
 import { useAiTask } from '@/contexts/AiTaskContext'
-import { allowHost, classifyEndpoint, isHostAllowed, loadEgressLog } from '@/lib/aiEgress'
+import { allowHost, isHostAllowed, taskDataCategories } from '@/lib/aiEgress'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
+import { useConfigStore } from '@/stores/configStore'
 import type { AiTaskRequest } from '@/types/aiTask'
-import { MAX_FOLLOW_UPS } from '@/types/aiTask'
+import type { BriefingResult } from '@/types/briefing'
 import type { DiagnosisResult } from '@/types/diagnosis'
+import type { RuleCasesOutcome } from '@/types/ruleCases'
 
 interface AiTaskPanelProps {
   open: boolean
@@ -30,54 +41,161 @@ interface AiTaskPanelProps {
   request: AiTaskRequest
   title: string
 }
-
 export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, request, title }) => {
   const { t } = useTranslation()
-  const { start, ask } = useAiTask()
+  const { start, cancel } = useAiTask()
   const record = useAiTaskStore((s) => s.tasks[request.taskId])
-  const [question, setQuestion] = useState('')
-  const [pendingHost, setPendingHost] = useState<string | null>(null)
+  const [pendingEgress, setPendingEgress] = useState<{
+    host: string
+    bytes: number
+    kind: string
+    resolve: () => void
+    reject: (error: Error) => void
+  } | null>(null)
   const [startError, setStartError] = useState<string | null>(null)
+  const [stageMessage, setStageMessage] = useState<string | null>(null)
 
-  const provider = useMemo(() => loadSelectedProvider(), [])
   const startedFor = useRef<string | null>(null)
 
-  // Start once per opening. The external-endpoint confirmation holds the task
-  // back until the operator has approved the destination.
-  useEffect(() => {
-    if (!open) return
-    if (startedFor.current === request.taskId) return
-    if (record) return
+  const authorizeEgress = useCallback(async (info: AiTaskEgressRequest, signal: AbortSignal) => {
+    if (!info.external || isHostAllowed(info.host)) return
+    signal.throwIfAborted()
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        setPendingEgress(null)
+        reject(new DOMException('External request cancelled', 'AbortError'))
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      setPendingEgress({
+        host: info.host,
+        bytes: info.requestBytes,
+        kind: info.kind,
+        resolve: () => {
+          signal.removeEventListener('abort', abort)
+          resolve()
+        },
+        reject: (error) => {
+          signal.removeEventListener('abort', abort)
+          reject(error)
+        },
+      })
+    })
+  }, [])
+
+  const begin = useCallback(() => {
+    const provider = loadSelectedProvider()
     if (!provider) {
       setStartError(t('aiTask.noProvider'))
       return
     }
-    const { host, external } = classifyEndpoint(provider.baseUrl)
-    if (external && !isHostAllowed(host)) {
-      setPendingHost(host)
-      return
-    }
     startedFor.current = request.taskId
     setStartError(null)
-    void start(request).catch((err: unknown) => {
-      setStartError(err instanceof Error ? err.message : String(err))
+    void start(request, provider, authorizeEgress).catch((err: unknown) => {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setStartError(err instanceof Error ? err.message : String(err))
+      }
     })
-  }, [open, request, record, provider, start, t])
+  }, [request, start, authorizeEgress, t])
+
+  useEffect(() => {
+    if (!open || record || startedFor.current === request.taskId) return
+    begin()
+  }, [open, request.taskId, record, begin])
+
+  useEffect(() => {
+    if (!open) return
+    return () => cancel(request.taskId)
+  }, [open, request.taskId, cancel])
 
   const approveHost = useCallback(() => {
-    if (pendingHost) allowHost(pendingHost)
-    setPendingHost(null)
-    startedFor.current = request.taskId
-    void start(request).catch((err: unknown) => {
-      setStartError(err instanceof Error ? err.message : String(err))
-    })
-  }, [pendingHost, request, start])
+    if (!pendingEgress) return
+    try {
+      allowHost(pendingEgress.host)
+      pendingEgress.resolve()
+    } catch (error) {
+      pendingEgress.reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    setPendingEgress(null)
+  }, [pendingEgress])
 
-  const result = record?.state === 'done' ? (record.result as DiagnosisResult) : null
-  const followUpsLeft = MAX_FOLLOW_UPS - (record?.followUps ?? 0)
+  const cancelEgress = useCallback(() => {
+    pendingEgress?.reject(new DOMException('External request cancelled', 'AbortError'))
+    setPendingEgress(null)
+    cancel(request.taskId)
+    onOpenChange(false)
+  }, [pendingEgress, cancel, request.taskId, onOpenChange])
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        pendingEgress?.reject(new DOMException('Panel closed', 'AbortError'))
+        setPendingEgress(null)
+        cancel(request.taskId)
+      }
+      onOpenChange(nextOpen)
+    },
+    [pendingEgress, cancel, request.taskId, onOpenChange],
+  )
+
+  const result = record?.state === 'done' ? record.result : null
+
+  const stageProposal = useCallback(
+    async (
+      value: ConfigProposalResult,
+      selectedChanges: ConfigProposalResult['proposal']['changes'],
+    ) => {
+      setStageMessage(null)
+      try {
+        const scope =
+          request.target.kind === 'driver'
+            ? 'drivers'
+            : request.target.kind === 'transport'
+              ? 'transports'
+              : request.target.kind === 'rule'
+                ? 'rules'
+                : 'global'
+        const current = await getConfigProjection({
+          scope,
+          ...(request.target.kind === 'driver' ? { name: request.target.name } : {}),
+        })
+        if (current.config_digest !== value.projection.config_digest) {
+          throw new Error(t('aiTask.proposalStale'))
+        }
+        const active = getActiveConnection()
+        const latest = useAiTaskStore.getState().tasks[request.taskId]
+        if (
+          active?.instanceId !== request.instanceId ||
+          active.baseUrl !== request.connectionId ||
+          latest?.state !== 'done' ||
+          latest.result !== value
+        ) {
+          throw new Error(t('aiTask.stale'))
+        }
+        const kind = request.target.kind
+        if (kind !== 'driver' && kind !== 'transport' && kind !== 'rule' && kind !== 'config') {
+          throw new Error(t('aiTask.proposalNotStaged'))
+        }
+        const expectedTarget =
+          kind === 'config'
+            ? { kind: 'global' as const, name: 'global' }
+            : { kind, name: request.target.name }
+        if (selectedChanges.length === 0) throw new Error(t('aiTask.proposalNoSelection'))
+        const outcome = useConfigStore
+          .getState()
+          .stageProposal({ ...value.proposal, changes: selectedChanges }, expectedTarget)
+        if (!outcome) throw new Error(t('aiTask.proposalNotStaged'))
+        setStageMessage(
+          t('aiTask.proposalStaged', { count: outcome.applied, skipped: outcome.skipped.length }),
+        )
+      } catch (error) {
+        setStageMessage(error instanceof Error ? error.message : String(error))
+      }
+    },
+    [request, t],
+  )
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetContent side="right" className="w-full sm:w-[32rem] p-0 flex flex-col">
         <div className="px-4 py-3 border-b">
           <SheetTitle className="text-base">{title}</SheetTitle>
@@ -86,242 +204,72 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
 
         <ScrollArea className="flex-1 min-h-0">
           <div className="p-4 space-y-4">
-            {pendingHost ? (
+            {pendingEgress ? (
               <ExternalConfirm
-                host={pendingHost}
+                host={pendingEgress.host}
+                bytes={pendingEgress.bytes}
+                categories={taskDataCategories(pendingEgress.kind)}
                 onApprove={approveHost}
-                onCancel={() => onOpenChange(false)}
+                onCancel={cancelEgress}
               />
             ) : null}
-
             {startError ? (
               <div className="flex items-start gap-2 text-sm text-destructive">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{startError}</span>
               </div>
             ) : null}
-
             {record?.state === 'running' ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {t('aiTask.running')}
+                <Button size="sm" variant="outline" onClick={() => cancel(request.taskId)}>
+                  {t('common.cancel')}
+                </Button>
               </div>
             ) : null}
-
             {record?.state === 'error' ? (
               <div className="flex items-start gap-2 text-sm text-destructive">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{record.error}</span>
               </div>
             ) : null}
-
             {record?.state === 'cancelled' ? (
               <p className="text-sm text-muted-foreground">{t('aiTask.cancelled')}</p>
             ) : null}
-
             {record?.state === 'stale' ? (
               <div className="flex items-start gap-2 text-sm text-amber-600">
                 <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{t('aiTask.stale')}</span>
               </div>
             ) : null}
-
-            {result ? <DiagnosisBody result={result} answers={record?.answers ?? []} /> : null}
+            {result && request.kind === 'diagnose' ? (
+              <DiagnosisBody result={result as DiagnosisResult} answers={record?.answers ?? []} />
+            ) : null}
+            {result && request.kind === 'config-proposal' ? (
+              <ProposalBody
+                key={request.taskId}
+                result={result as ConfigProposalResult}
+                onStage={(selected) => void stageProposal(result as ConfigProposalResult, selected)}
+                stageMessage={stageMessage}
+              />
+            ) : null}
+            {result && request.kind === 'rule-cases' ? (
+              <RuleCasesBody result={result as RuleCasesOutcome} />
+            ) : null}
+            {result && request.kind === 'briefing' ? (
+              <BriefingBody result={result as BriefingResult} />
+            ) : null}
           </div>
         </ScrollArea>
 
-        {result && record?.state === 'done' ? (
-          <div className="border-t p-3 space-y-2">
-            <div className="flex gap-2">
-              <Input
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                placeholder={
-                  followUpsLeft > 0
-                    ? t('aiTask.followUpPlaceholder')
-                    : t('aiTask.followUpExhausted')
-                }
-                disabled={followUpsLeft <= 0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && followUpsLeft > 0 && question.trim()) {
-                    void ask(request.taskId, question)
-                    setQuestion('')
-                  }
-                }}
-              />
-              <Button
-                size="sm"
-                disabled={followUpsLeft <= 0 || !question.trim()}
-                onClick={() => {
-                  void ask(request.taskId, question)
-                  setQuestion('')
-                }}
-              >
-                <Send className="w-4 h-4" />
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t('aiTask.followUpLeft', { count: followUpsLeft })}
-            </p>
-            {record?.answers && record.answers.length > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                {t('aiTask.egressNote')} · {loadEgressLog()[0]?.host ?? ''}
-              </p>
-            ) : null}
-          </div>
+        {result &&
+        request.kind === 'diagnose' &&
+        (result as DiagnosisResult).diagnosis &&
+        record?.state === 'done' ? (
+          <DiagnosisFollowUp record={record} onRefresh={begin} />
         ) : null}
       </SheetContent>
     </Sheet>
-  )
-}
-
-/** The confirmation that stands between an external endpoint and the evidence. */
-const ExternalConfirm: React.FC<{
-  host: string
-  onApprove: () => void
-  onCancel: () => void
-}> = ({ host, onApprove, onCancel }) => {
-  const { t } = useTranslation()
-  return (
-    <div className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2 text-sm">
-      <div className="flex items-center gap-2 font-medium text-amber-900">
-        <ShieldAlert className="w-4 h-4" />
-        {t('aiTask.egressTitle')}
-      </div>
-      <p className="text-amber-900/90">{t('aiTask.egressBody', { host })}</p>
-      <div className="flex gap-2">
-        <Button size="sm" onClick={onApprove}>
-          {t('aiTask.egressAllow')}
-        </Button>
-        <Button size="sm" variant="outline" onClick={onCancel}>
-          {t('aiTask.egressCancel')}
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-const DiagnosisBody: React.FC<{
-  result: DiagnosisResult
-  answers: { question: string; answer: string }[]
-}> = ({ result, answers }) => {
-  const { t } = useTranslation()
-  const { diagnosis, snapshot, unsupportedFacts } = result
-  const evidenceById = new Map(snapshot.evidence.map((e) => [e.id, e]))
-
-  return (
-    <div className="space-y-5 text-sm">
-      <p className="font-medium leading-relaxed">{diagnosis.summary}</p>
-
-      {unsupportedFacts > 0 ? (
-        <p className="text-xs text-amber-700">
-          {t('aiTask.unsupportedFacts', { count: unsupportedFacts })}
-        </p>
-      ) : null}
-
-      <section className="space-y-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t('aiTask.facts')}
-        </h3>
-        <ul className="space-y-2">
-          {diagnosis.facts.map((fact) => (
-            <li key={fact.statement} className="rounded-md border p-2">
-              <p>{fact.statement}</p>
-              <div className="mt-1 flex flex-wrap gap-1">
-                {fact.evidence_ids.map((id) => {
-                  const ev = evidenceById.get(id)
-                  return ev ? <EvidenceCard key={id} evidence={ev} /> : null
-                })}
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="space-y-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t('aiTask.hypotheses')}
-        </h3>
-        <ul className="space-y-2">
-          {diagnosis.hypotheses.map((h) => (
-            <li key={h.cause} className="rounded-md border p-2">
-              <div className="flex items-center gap-2">
-                <span>{h.cause}</span>
-                <Badge variant={h.confidence === 'high' ? 'default' : 'secondary'}>
-                  {t(`aiTask.confidence.${h.confidence}`)}
-                </Badge>
-              </div>
-              {h.supporting.length > 0 ? (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {t('aiTask.supporting')}: {h.supporting.join(' ')}
-                </p>
-              ) : null}
-              {h.contradicting.length > 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('aiTask.contradicting')}: {h.contradicting.join(' ')}
-                </p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="space-y-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t('aiTask.missingEvidence')}
-        </h3>
-        <ul className="space-y-1">
-          {diagnosis.missing_evidence.map((m) => (
-            <li key={m.what} className="text-xs">
-              <span className="font-medium">{m.what}</span> — {m.why_needed}{' '}
-              <span className="text-muted-foreground">({m.how_to_get})</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="space-y-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t('aiTask.nextSteps')}
-        </h3>
-        <ol className="list-decimal list-inside space-y-1">
-          {diagnosis.next_steps.map((s) => (
-            <li key={s.action}>
-              {s.action} <span className="text-muted-foreground">({s.where})</span>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section className="space-y-1 text-xs text-muted-foreground border-t pt-2">
-        <div>
-          {t('aiTask.capturedAt', { at: snapshot.captured_at })}
-          {snapshot.window
-            ? ` · ${t('aiTask.window', { since: snapshot.window.since ?? '—', until: snapshot.window.until ?? '—' })}`
-            : ''}
-        </div>
-        {snapshot.truncated ? <div>{snapshot.truncated_note ?? t('aiTask.truncated')}</div> : null}
-        {snapshot.unavailable.length > 0 ? (
-          <div>
-            {t('aiTask.unavailable', { kinds: snapshot.unavailable.map((u) => u.kind).join(', ') })}
-          </div>
-        ) : null}
-        <div>{t('aiTask.evidenceCount', { count: snapshot.evidence.length })}</div>
-      </section>
-
-      {answers.length > 0 ? (
-        <section className="space-y-2 border-t pt-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            {t('aiTask.followUps')}
-          </h3>
-          {answers.map((a) => (
-            <div key={a.question} className="text-xs">
-              <p className="font-medium">{a.question}</p>
-              <p className="text-muted-foreground">{a.answer}</p>
-            </div>
-          ))}
-        </section>
-      ) : null}
-    </div>
   )
 }

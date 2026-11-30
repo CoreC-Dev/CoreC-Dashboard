@@ -19,6 +19,7 @@ async function importRuntime(
   vi.resetModules()
   vi.doMock('@/features/assistant/provider', () => ({
     streamChat: vi.fn(async () => turnFactory()),
+    estimateChatRequestBytes: vi.fn(() => 100),
   }))
   return import('@/features/assistant/runtime')
 }
@@ -169,5 +170,45 @@ describe('runTurn', () => {
     const msg = res.messages.find((m) => m.role === 'tool')
     expect(msg?.toolError).toContain('unknown tool')
     expect(res.text).toBe('done')
+  })
+
+  it('checks cancellation between tools and after write approval', async () => {
+    const controller = new AbortController()
+    const { runTurn } = await importRuntime(() => ({
+      content: '',
+      toolCalls: [
+        { id: 'first', name: 'list_drivers', arguments: '{}' },
+        { id: 'second', name: 'write_tag', arguments: '{}' },
+      ],
+    }))
+    const tools = [tool('list_drivers'), tool('write_tag')]
+    vi.mocked(tools[0].execute).mockImplementationOnce(async () => {
+      controller.abort()
+      return { content: '{}' }
+    })
+    const confirm = vi.fn(async () => true)
+    await runTurn(provider, [], tools, { onDelta: () => {}, confirm }, controller.signal)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(tools[1].execute).not.toHaveBeenCalled()
+
+    const secondController = new AbortController()
+    const { runTurn: runWrite } = await importRuntime(() => ({
+      content: '',
+      toolCalls: [{ id: 'write', name: 'write_tag', arguments: '{}' }],
+    }))
+    await runWrite(
+      provider,
+      [],
+      [tools[1]],
+      {
+        onDelta: () => {},
+        confirm: async () => {
+          secondController.abort()
+          return true
+        },
+      },
+      secondController.signal,
+    )
+    expect(tools[1].execute).not.toHaveBeenCalled()
   })
 })

@@ -14,7 +14,7 @@
  */
 import { create } from 'zustand'
 import { configEqual, setNestedPath } from '@/lib/configHelpers'
-import { applyChanges } from '@/lib/configPatch'
+import { applyProposalChanges } from '@/lib/configPatch'
 import { parseConfigYaml } from '@/lib/configYaml'
 import { createCrudSlice } from '@/stores/slices/configCrudSlice'
 import { createGetterSlice } from '@/stores/slices/configGetterSlice'
@@ -77,7 +77,10 @@ export interface ConfigStoreState {
   loadFromYaml: (yaml: string) => string | null
   /** Apply a model's field-level proposal to the working copy only: secrets
    *  are refused, unmatched paths are reported, savedConfig is untouched. */
-  stageProposal: (proposal: ConfigProposal) => { applied: number; skipped: PatchOutcome[] } | null
+  stageProposal: (
+    proposal: ConfigProposal,
+    expectedTarget: ConfigProposal['target'],
+  ) => { applied: number; skipped: PatchOutcome[] } | null
   /** Seed the store from the live server config (auto-load on admin mount).
    *  If workingConfig is null, seeds both workingConfig and savedConfig.
    *  If workingConfig exists but savedConfig is null (race: resetToEmpty was
@@ -195,14 +198,24 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       }
     },
 
-    stageProposal: (proposal) => {
-      // Boundary check: a proposal that fails its own schema, or a store with
-      // no working copy, changes nothing.
+    stageProposal: (proposal, expectedTarget) => {
+      // Both the proposal and its caller-supplied target binding must validate;
+      // otherwise a model could redirect a draft to a different entity.
       const parsed = configProposalSchema.safeParse(proposal)
       const working = get().workingConfig
-      if (!parsed.success || !working) return null
+      if (
+        !parsed.success ||
+        !working ||
+        parsed.data.target.kind !== expectedTarget.kind ||
+        parsed.data.target.name !== expectedTarget.name
+      )
+        return null
 
-      const { config, outcomes } = applyChanges(working, parsed.data.changes)
+      const { config, outcomes } = applyProposalChanges(
+        working,
+        parsed.data.target,
+        parsed.data.changes,
+      )
       if (!config) return null
       set({
         workingConfig: config as typeof working,

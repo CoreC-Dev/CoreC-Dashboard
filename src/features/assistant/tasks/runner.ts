@@ -7,36 +7,54 @@
  * it. Kinds without a runner fail loudly rather than pretending to work.
  */
 import type { AiTaskFollower, AiTaskRunner } from '@/contexts/AiTaskContext'
+import { runBriefing } from '@/features/assistant/tasks/briefing'
 import { runConfigProposal } from '@/features/assistant/tasks/configProposal'
 import { runDiagnosis, runFollowUp } from '@/features/assistant/tasks/diagnosis'
+import { runRuleCases } from '@/features/assistant/tasks/ruleCases'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
+import type { AssistantProvider } from '@/types/assistant'
 import type { DiagnosisResult } from '@/types/diagnosis'
 
-export const runAiTask: AiTaskRunner = async (request, { signal }) => {
+function selectedProvider(): AssistantProvider {
   const provider = loadSelectedProvider()
   if (!provider) throw new Error('no model provider is configured')
+  return provider
+}
+
+export const runAiTask: AiTaskRunner = async (
+  request,
+  { signal, provider: approvedProvider, beforeSend },
+) => {
+  const provider = approvedProvider ?? selectedProvider()
 
   switch (request.kind) {
     case 'diagnose':
-      return runDiagnosis(request, provider, { signal })
+      return runDiagnosis(request, provider, { signal, beforeSend })
     case 'config-proposal':
-      return runConfigProposal(request, provider, { signal })
+      return runConfigProposal(request, provider, { signal, beforeSend })
+    case 'rule-cases':
+      return runRuleCases(request, provider, { signal, beforeSend })
+    case 'briefing':
+      return runBriefing(request, provider, { signal, beforeSend })
     default:
       throw new Error(`task kind "${request.kind}" has no runner`)
   }
 }
 
 /** Answers one follow-up against the task's own snapshot and result. */
-export const answerAiTaskFollowUp: AiTaskFollower = async (task, question, { signal }) => {
-  const provider = loadSelectedProvider()
-  if (!provider) throw new Error('no model provider is configured')
+export const answerAiTaskFollowUp: AiTaskFollower = async (
+  task,
+  question,
+  { signal, provider: pinnedProvider, beforeSend },
+) => {
+  const provider = pinnedProvider ?? selectedProvider()
   if (task.request.kind !== 'diagnose' || !task.result) {
     throw new Error(`task kind "${task.request.kind}" has no follow-up runner`)
   }
   return runFollowUp(
-    { request: task.request, result: task.result as DiagnosisResult },
+    { request: task.request, result: task.result as DiagnosisResult, answers: task.answers },
     question,
     provider,
-    { signal },
+    { signal, beforeSend },
   )
 }

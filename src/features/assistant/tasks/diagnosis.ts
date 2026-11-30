@@ -8,7 +8,9 @@
  * facts that cite nothing are dropped before they reach the operator.
  */
 import { getDiagnosticsSnapshot } from '@/api/endpoints'
-import { streamChat } from '@/features/assistant/provider'
+import type { ProviderSendOptions } from '@/features/assistant/provider'
+import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
+import { isAbortError } from '@/lib/abort'
 import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
 import type { AiTaskRequest } from '@/types/aiTask'
 import type { AssistantMessage, AssistantProvider } from '@/types/assistant'
@@ -39,16 +41,18 @@ Rules:
 export async function runDiagnosis(
   request: AiTaskRequest,
   provider: AssistantProvider,
-  options: { signal: AbortSignal },
+  options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
 ): Promise<DiagnosisResult> {
+  options.signal.throwIfAborted()
   const snapshot = await getDiagnosticsSnapshot({
     ...(request.target.kind === 'driver' ? { driver: request.target.name } : {}),
     ...(request.target.kind === 'transport' ? { transport: request.target.name } : {}),
     ...(request.target.kind === 'tag' ? { tag: request.target.name } : {}),
     ...(request.window ? { since: request.window.since, until: request.window.until } : {}),
   })
+  options.signal.throwIfAborted()
 
-  const budgeted = budgetSnapshot(snapshot)
+  const budgeted = budgetSnapshot(snapshot, request.target.kind)
   const messages: AssistantMessage[] = [
     { role: 'system', content: SYSTEM_PROMPT },
     {
@@ -64,8 +68,44 @@ export async function runDiagnosis(
     },
   ]
 
-  const raw = await callModel(provider, messages, options.signal)
-  const parsed = await parseDiagnosis(raw, provider, messages, options.signal)
+  const evidenceIds = budgeted.evidence.map((item) => item.id)
+  let parsed: Diagnosis | null
+  try {
+    const raw = await callModel(
+      provider,
+      messages,
+      options.signal,
+      evidenceIds,
+      options.beforeSend,
+      request.taskId,
+      'diagnose',
+    )
+    parsed = await parseDiagnosis(
+      raw,
+      provider,
+      messages,
+      options.signal,
+      evidenceIds,
+      options.beforeSend,
+      request.taskId,
+    )
+  } catch (error) {
+    if (options.signal.aborted || isAbortError(error)) throw error
+    return {
+      diagnosis: null,
+      snapshot: budgeted,
+      unsupportedFacts: 0,
+      failure: 'model_request_failed',
+    }
+  }
+  if (!parsed) {
+    return {
+      diagnosis: null,
+      snapshot: budgeted,
+      unsupportedFacts: 0,
+      failure: 'invalid_model_output',
+    }
+  }
 
   const knownIds = new Set(budgeted.evidence.map((e) => e.id))
   const facts = parsed.facts.filter(
@@ -82,16 +122,22 @@ export async function runDiagnosis(
 
 /** One follow-up question about an existing result, bounded to the same snapshot. */
 export async function runFollowUp(
-  task: { request: AiTaskRequest; result: DiagnosisResult },
+  task: {
+    request: AiTaskRequest
+    result: DiagnosisResult
+    answers?: { question: string; answer: string }[]
+  },
   question: string,
   provider: AssistantProvider,
-  options: { signal: AbortSignal },
+  options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
 ): Promise<string> {
+  if (!task.result.diagnosis)
+    throw new Error('follow-up unavailable because no validated diagnosis exists')
   const messages: AssistantMessage[] = [
     {
       role: 'system',
       content: `You answer one follow-up question about a diagnosis you already produced.
-You have the same evidence snapshot and your earlier answer. Answer in at most four sentences.
+You have the same evidence snapshot and the two most recent earlier question-and-answer pairs. Answer in at most four sentences.
 Refer to evidence by its id when you rely on it. If the evidence does not answer the question, say what is missing instead of guessing.
 Do not propose device actions.`,
     },
@@ -101,11 +147,40 @@ Do not propose device actions.`,
         diagnosis: task.result.diagnosis,
         evidence: task.result.snapshot.evidence,
         unavailable: task.result.snapshot.unavailable,
+        recent_answers: (task.answers ?? [])
+          .slice(-2)
+          .map(({ question: priorQuestion, answer }) => ({
+            question: priorQuestion,
+            answer,
+          })),
         question,
       }),
     },
   ]
-  return callModel(provider, messages, options.signal)
+  const raw = await callModel(
+    provider,
+    messages,
+    options.signal,
+    task.result.snapshot.evidence.map((item) => item.id),
+    options.beforeSend,
+    task.request.taskId,
+    'diagnose-follow-up',
+  )
+  return filterFollowUpEvidence(raw, new Set(task.result.snapshot.evidence.map((item) => item.id)))
+}
+
+function filterFollowUpEvidence(raw: string, knownIds: Set<string>): string {
+  const sentences = raw.split(/(?<=[.!?])\s+|\n+/u)
+  const kept = sentences.filter((sentence) => {
+    const references = sentence.match(/\bev-[A-Za-z0-9_-]+\b/g) ?? []
+    return references.every((id) => knownIds.has(id))
+  })
+  return (
+    kept
+      .map((sentence) => sentence.trim())
+      .filter(Boolean)
+      .join(' ') || 'No answer was retained because it cited evidence that was not in the snapshot.'
+  )
 }
 
 /** Sends one completion and records the egress metadata (never the content). */
@@ -113,17 +188,22 @@ async function callModel(
   provider: AssistantProvider,
   messages: AssistantMessage[],
   signal: AbortSignal,
+  evidenceIds: string[] = [],
+  beforeSend?: ProviderSendOptions['beforeSend'],
+  taskId = '',
+  kind = 'diagnose',
 ): Promise<string> {
   const { host } = classifyEndpoint(provider.baseUrl)
-  const bytes = messages.reduce((n, m) => n + m.content.length, 0)
+  const bytes = estimateChatRequestBytes(provider, messages, [])
   try {
-    const turn = await streamChat(provider, messages, [], () => {}, signal)
+    const turn = await streamChat(provider, messages, [], () => {}, signal, { beforeSend })
     recordEgress({
       at: new Date().toISOString(),
       host,
-      kind: 'chat.completions',
+      taskId,
+      kind,
       bytes,
-      evidenceIds: [],
+      evidenceIds,
       status: 'sent',
     })
     return turn.content
@@ -131,9 +211,10 @@ async function callModel(
     recordEgress({
       at: new Date().toISOString(),
       host,
-      kind: 'chat.completions',
+      taskId,
+      kind,
       bytes,
-      evidenceIds: [],
+      evidenceIds,
       status: 'failed',
     })
     throw err
@@ -146,7 +227,10 @@ async function parseDiagnosis(
   provider: AssistantProvider,
   messages: AssistantMessage[],
   signal: AbortSignal,
-): Promise<Diagnosis> {
+  evidenceIds: string[],
+  beforeSend?: ProviderSendOptions['beforeSend'],
+  taskId = '',
+): Promise<Diagnosis | null> {
   const first = tryParse(raw)
   const firstCheck = diagnosisSchema.safeParse(first)
   if (firstCheck.success) return firstCheck.data
@@ -161,11 +245,17 @@ async function parseDiagnosis(
       content: `That response does not satisfy the required JSON shape: ${firstCheck.error.message}. Reply with the corrected JSON object only.`,
     },
   ]
-  const repaired = await callModel(provider, repairMessages, signal)
+  const repaired = await callModel(
+    provider,
+    repairMessages,
+    signal,
+    evidenceIds,
+    beforeSend,
+    taskId,
+    'diagnose-repair',
+  )
   const checked = diagnosisSchema.safeParse(tryParse(repaired))
-  if (!checked.success) {
-    throw new Error(`model returned an unusable diagnosis: ${checked.error.message}`)
-  }
+  if (!checked.success) return null
   return checked.data
 }
 
@@ -187,7 +277,10 @@ function tryParse(raw: string): unknown {
  * evidence first (it explains "no data"), history last (it is bulky). The
  * trimming is visible to the model through `truncated`.
  */
-function budgetSnapshot(snapshot: DiagnosticsSnapshot): DiagnosticsSnapshot {
+function budgetSnapshot(
+  snapshot: DiagnosticsSnapshot,
+  targetType: AiTaskRequest['target']['kind'],
+): DiagnosticsSnapshot {
   const size = JSON.stringify(snapshot).length
   if (size <= MAX_PROMPT_CHARS) return snapshot
 
@@ -201,9 +294,23 @@ function budgetSnapshot(snapshot: DiagnosticsSnapshot): DiagnosticsSnapshot {
     'dead_letters',
     'write_history',
   ]
-  const ranked = [...snapshot.evidence].sort(
-    (a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind),
-  )
+  const targetPriority: Partial<Record<AiTaskRequest['target']['kind'], string>> = {
+    driver: 'driver_status',
+    transport: 'transport_status',
+    tag: 'tag_value',
+    alert: 'alerts',
+    config: 'engine_stats',
+    rule: 'alerts',
+  }
+  const targetKind = targetPriority[targetType]
+  const orderedKinds = targetKind
+    ? [targetKind, ...priority.filter((kind) => kind !== targetKind)]
+    : priority
+  const rank = (kind: string) => {
+    const index = orderedKinds.indexOf(kind)
+    return index < 0 ? orderedKinds.length : index
+  }
+  const ranked = [...snapshot.evidence].sort((a, b) => rank(a.kind) - rank(b.kind))
   const kept: DiagnosticsSnapshot['evidence'] = []
   let used = 0
   for (const item of ranked) {

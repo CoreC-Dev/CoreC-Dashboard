@@ -3,11 +3,19 @@
 // tool layer enforces. These tests pin the two visible consequences:
 //  - with no provider configured, it says so instead of rendering a dead input;
 //  - with no provider there is no way to reach a tool call at all.
-import { cleanup, configure, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssistantPanel } from '@/features/assistant/AssistantPanel'
 import i18n from '@/i18n'
+import { isHostAllowed } from '@/lib/aiEgress'
 import { useAssistantStore } from '@/stores/assistantStore'
+
+const streamChat = vi.fn()
+vi.mock('@/features/assistant/provider', () => ({
+  streamChat: (...args: unknown[]) => streamChat(...args),
+  estimateChatRequestBytes: () => 123,
+}))
 
 configure({ asyncUtilTimeout: 4000 })
 
@@ -27,6 +35,7 @@ function loadStore(providers: { name: string; baseUrl: string; model: string }[]
 
 beforeEach(() => {
   loadStore([])
+  streamChat.mockReset()
 })
 
 afterEach(() => {
@@ -73,4 +82,44 @@ describe('AssistantPanel', () => {
 
     expect(send.disabled).toBe(true)
   })
+
+  it.each([true, false])(
+    'shows external host, bytes, categories and completes an approval choice (%s)',
+    async (approve) => {
+      loadStore([{ name: 'external', baseUrl: 'https://llm.test/v1', model: 'm' }])
+      streamChat.mockImplementation(
+        async (_provider, _history, _tools, onDelta, signal, options) => {
+          await options.beforeSend({ host: 'llm.test', external: true, requestBytes: 123 }, signal)
+          onDelta('Synthetic answer')
+          return { content: 'Synthetic answer', toolCalls: [] }
+        },
+      )
+      render(
+        <MemoryRouter>
+          <AssistantPanel />
+        </MemoryRouter>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: t('assistant.open') }))
+      fireEvent.change(screen.getByLabelText(t('assistant.placeholder')), {
+        target: { value: 'synthetic question' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: t('assistant.send') }))
+      expect(await screen.findByText(t('aiTask.egressTitle'))).toBeTruthy()
+      expect(screen.getByText(i18n.t('aiTask.egressBytes', { bytes: 123 }))).toBeTruthy()
+      expect(screen.getByText(/assistant_conversation_and_tool_results/)).toBeTruthy()
+      expect(screen.getByText(/llm.test/)).toBeTruthy()
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: t(approve ? 'aiTask.egressAllow' : 'aiTask.egressCancel'),
+        }),
+      )
+      await waitFor(() => expect(screen.queryByText(t('aiTask.egressTitle'))).toBeNull())
+      await waitFor(() =>
+        expect(
+          (screen.getByLabelText(t('assistant.placeholder')) as HTMLInputElement).disabled,
+        ).toBe(false),
+      )
+      expect(isHostAllowed('llm.test')).toBe(approve)
+    },
+  )
 })

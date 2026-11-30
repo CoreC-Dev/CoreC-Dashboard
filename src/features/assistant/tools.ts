@@ -34,23 +34,31 @@ import {
   getTransport,
   getTransports,
   pauseDriver,
+  previewRulesBatch,
   resumeDriver,
   validateConfigs,
   writeTag,
 } from '@/api/endpoints'
+import { getTagsCatalog } from '@/api/endpoints/tagCatalog'
 import contract from '@/features/assistant/tools.contract.json'
 import type { AssistantToolSpec, ToolResult } from '@/features/assistant/types'
 import { clip } from '@/lib/clipText'
 import type { WriteCommand } from '@/types/models'
+import { rulePreviewBatchInputSchema } from '@/types/rulePreview'
+import { tagCatalogParamsSchema } from '@/types/tagCatalog'
 
 /** Points listed per call; more is a flood, and the UI has filters for it. */
 const MAX_LISTED_TAGS = 50
 
 interface ContractTool {
   name: string
+  title: string
+  class: 'read' | 'write'
   write: boolean
   description: string
   input_schema: Record<string, unknown>
+  danger: 'none' | 'medium' | 'high'
+  rest: { method: 'GET' | 'POST'; path: string }
 }
 
 /** The vendored contract, typed. */
@@ -173,6 +181,27 @@ const executors: Record<string, Executor> = {
         })
       }
       return { content: JSON.stringify(out), summary: `${filtered.length} tag(s)` }
+    }),
+
+  get_tags_catalog: (args) =>
+    run(async () => {
+      const res = await getTagsCatalog(tagCatalogParamsSchema.parse(args))
+      return {
+        // Keep the continuation token ahead of potentially clipped point data.
+        content: JSON.stringify({ total: res.total, next_cursor: res.next_cursor, tags: res.tags }),
+        summary: `${res.tags.length} of ${res.total} configured point(s)${res.next_cursor ? ', more pages available' : ''}`,
+      }
+    }),
+
+  preview_rules_batch: (args) =>
+    run(async () => {
+      const { match, cases } = rulePreviewBatchInputSchema.parse(args)
+      const res = await previewRulesBatch(match, cases)
+      const mismatches = res.results.filter((r) => !r.ok && !r.error).length
+      return {
+        content: JSON.stringify(res),
+        summary: `${res.results.length} case(s), ${mismatches} mismatch(es), ${res.errors} error(s)`,
+      }
     }),
 
   read_tag: (args) =>
@@ -414,12 +443,15 @@ if (unimplemented.length > 0) {
  */
 export function assistantTools(allowWrite: boolean): AssistantToolSpec[] {
   return contractTools
-    .filter((t) => allowWrite || !t.write)
+    .filter((t) => allowWrite || t.class === 'read')
     .map((t) => ({
       name: t.name,
+      title: t.title,
       description: t.description,
       schema: t.input_schema,
-      toolClass: t.write ? 'write' : 'read',
+      toolClass: t.class,
+      danger: t.danger,
+      rest: t.rest,
       execute: executors[t.name],
     }))
 }

@@ -8,7 +8,9 @@
  * by trusting the prompt.
  */
 import { getConfigProjection } from '@/api/endpoints'
-import { streamChat } from '@/features/assistant/provider'
+import type { ProviderSendOptions } from '@/features/assistant/provider'
+import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
+import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
 import { computeImpact, type ImpactedEntity } from '@/lib/configImpact'
 import type { AiTaskRequest } from '@/types/aiTask'
 import type { ConfigProjection } from '@/types/api'
@@ -32,6 +34,7 @@ Rules:
    "risks": [{"kind": string, "detail": string}]}
 - config_digest must be copied exactly from the projection you were given.
 - path is a dotted path into the configuration, e.g. "drivers.plc1.settings.timeout" or "drivers.plc1.tags[0].address".
+- Replace only an existing scalar leaf and include its scalar before/after values; never replace an object or array.
 - Never propose a change to a credential, secret, password, token, auth header or key. If such a field must change, put it in unknowns and let the operator fill it in.
 - Register addresses, byte order and write permissions cannot be inferred: if they are not in the projection, ask in unknowns instead of guessing.
 - Do not include a change you cannot justify from the projection plus the operator's request.`
@@ -39,11 +42,80 @@ Rules:
 export async function runConfigProposal(
   request: AiTaskRequest,
   provider: AssistantProvider,
-  options: { signal: AbortSignal; instruction?: string },
+  options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
 ): Promise<ConfigProposalResult> {
-  const projection = await getConfigProjection({
+  options.signal.throwIfAborted()
+  const scoped = await getConfigProjection({
     scope: request.target.kind === 'driver' ? 'drivers' : scopeFor(request.target.kind),
     ...(request.target.kind === 'driver' ? { name: request.target.name } : {}),
+  })
+  options.signal.throwIfAborted()
+  const all = await getConfigProjection({ scope: 'all' })
+  options.signal.throwIfAborted()
+  if (all.config_digest !== scoped.config_digest) {
+    throw new Error('the configuration changed while collecting dependency references; start again')
+  }
+  const expectedTarget =
+    request.target.kind === 'config' ? { kind: 'global' as const, name: 'global' } : request.target
+  if (
+    expectedTarget.kind !== 'driver' &&
+    expectedTarget.kind !== 'transport' &&
+    expectedTarget.kind !== 'rule' &&
+    expectedTarget.kind !== 'global'
+  ) {
+    throw new Error('configuration proposals require a configuration target')
+  }
+  const target = { kind: expectedTarget.kind, name: expectedTarget.name }
+  const projection: ConfigProjection = {
+    ...scoped,
+    ...(scoped.drivers
+      ? { drivers: scoped.drivers.filter((item) => item.name === target.name) }
+      : {}),
+    ...(scoped.transports
+      ? { transports: scoped.transports.filter((item) => item.name === target.name) }
+      : {}),
+    ...(scoped.rules ? { rules: scoped.rules.filter((item) => item.name === target.name) } : {}),
+  }
+  // Only local dependency references survive; unrelated settings never enter the prompt.
+  const references: ConfigProjection = {
+    schema_version: all.schema_version,
+    captured_at: all.captured_at,
+    config_digest: all.config_digest,
+    scope: 'all',
+    redacted: [],
+    drivers: (all.drivers ?? []).map(({ name, type, tags }) => ({
+      name,
+      type,
+      tags: (tags ?? []).map((tag) => ({ name: tag.name })),
+    })),
+    transports: (all.transports ?? []).map(({ name, type, fallback }) => ({
+      name,
+      type,
+      fallback,
+    })),
+    rules: (all.rules ?? []).map(({ name, match, action, target, targets }) => ({
+      name,
+      match,
+      action,
+      target,
+      targets,
+    })),
+  }
+  const root = target.kind === 'global' ? 'global' : `${target.kind}s.${target.name}`
+  const impactContext = computeImpact(references, {
+    config_digest: projection.config_digest,
+    target,
+    changes: [
+      {
+        path: `${root}.__scope`,
+        before: null,
+        after: null,
+        reason: 'target dependency context',
+        confidence: 'low',
+      },
+    ],
+    unknowns: [],
+    risks: [],
   })
 
   const messages: AssistantMessage[] = [
@@ -52,21 +124,60 @@ export async function runConfigProposal(
       role: 'user',
       content: JSON.stringify({
         target: request.target,
-        request: options.instruction ?? 'Draft the change this target needs.',
+        request: request.instruction ?? 'Draft the change this target needs.',
         projection,
+        impact_context: {
+          entities: impactContext,
+          limits:
+            'Conservative reference scan, not production rule-chain simulation. Explain only these known dependencies; do not invent additional affected entities.',
+        },
       }),
     },
   ]
 
-  const turn = await streamChat(provider, messages, [], () => {}, options.signal)
-  const proposal = configProposalSchema.parse(parseJson(turn.content))
+  const { host } = classifyEndpoint(provider.baseUrl)
+  const bytes = estimateChatRequestBytes(provider, messages, [])
+  let content: string
+  try {
+    const turn = await streamChat(provider, messages, [], () => {}, options.signal, {
+      beforeSend: options.beforeSend,
+    })
+    content = turn.content
+    recordEgress({
+      at: new Date().toISOString(),
+      taskId: request.taskId,
+      host,
+      kind: request.kind,
+      bytes,
+      evidenceIds: [],
+      status: 'sent',
+    })
+  } catch (error) {
+    recordEgress({
+      at: new Date().toISOString(),
+      taskId: request.taskId,
+      host,
+      kind: request.kind,
+      bytes,
+      evidenceIds: [],
+      status: 'failed',
+    })
+    throw error
+  }
+  const proposal = configProposalSchema.parse(parseJson(content))
+  if (
+    proposal.target.kind !== expectedTarget.kind ||
+    proposal.target.name !== expectedTarget.name
+  ) {
+    throw new Error('model returned a proposal for a different target')
+  }
 
   if (proposal.config_digest !== projection.config_digest) {
     throw new Error(
       'the configuration changed while the draft was being produced; start again from the current state',
     )
   }
-  return { proposal, projection, impacted: computeImpact(projection, proposal) }
+  return { proposal, projection: references, impacted: computeImpact(references, proposal) }
 }
 
 function scopeFor(kind: AiTaskRequest['target']['kind']): 'transports' | 'rules' | 'global' {

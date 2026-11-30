@@ -23,7 +23,7 @@ export interface AssistantProvider {
   apiKey?: string
   /** Extra headers for gateways that need them (e.g. X-Org-Id). */
   headers?: Record<string, string>
-  /** Per-request timeout in ms; the streaming body is not capped by this. */
+  /** Deadline in ms for the request and complete streaming response. */
   timeoutMs?: number
 }
 

@@ -22,25 +22,54 @@ export const AI_TASK_TARGET_KINDS = [
 export type AiTaskTargetKind = (typeof AI_TASK_TARGET_KINDS)[number]
 
 /** A bounded observation window; RFC 3339 timestamps. */
-export const aiTaskWindowSchema = z.object({
-  since: z.string().min(1),
-  until: z.string().min(1),
-})
+export const aiTaskWindowSchema = z
+  .object({
+    since: z.iso.datetime({ offset: true }),
+    until: z.iso.datetime({ offset: true }),
+  })
+  .refine((window) => Date.parse(window.since) < Date.parse(window.until), {
+    message: 'observation window must end after it starts',
+  })
 
-export const aiTaskRequestSchema = z.object({
-  taskId: z.string().min(1),
-  kind: z.enum(AI_TASK_KINDS),
-  /** Fixed at creation: an instance switch must not retarget a running task. */
-  instanceId: z.string().min(1),
-  /** Fixed at creation for the same reason as instanceId. */
-  connectionId: z.string().min(1),
-  target: z.object({
-    kind: z.enum(AI_TASK_TARGET_KINDS),
-    name: z.string().min(1),
-  }),
-  window: aiTaskWindowSchema.optional(),
-  createdAt: z.string().min(1),
-})
+export const BRIEFING_MAX_WINDOW_MS = 24 * 60 * 60 * 1000
+
+export const aiTaskRequestSchema = z
+  .object({
+    taskId: z.string().min(1),
+    kind: z.enum(AI_TASK_KINDS),
+    /** Fixed at creation: an instance switch must not retarget a running task. */
+    instanceId: z.string().min(1),
+    /** Fixed at creation for the same reason as instanceId. */
+    connectionId: z.string().min(1),
+    target: z.object({
+      kind: z.enum(AI_TASK_TARGET_KINDS),
+      name: z.string().min(1),
+    }),
+    window: aiTaskWindowSchema.optional(),
+    /** Bounded free-text intent for drafts/cases, e.g. the rule expression. */
+    instruction: z.string().max(2000).optional(),
+    createdAt: z.string().min(1),
+  })
+  .superRefine((request, context) => {
+    if (request.kind !== 'briefing') return
+    if (request.target.kind !== 'alert') {
+      context.addIssue({
+        code: 'custom',
+        path: ['target'],
+        message: 'briefing requires an alert target',
+      })
+    }
+    if (
+      !request.window ||
+      Date.parse(request.window.until) - Date.parse(request.window.since) > BRIEFING_MAX_WINDOW_MS
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['window'],
+        message: 'briefing requires a window of at most 24 hours',
+      })
+    }
+  })
 
 export type AiTaskRequest = z.infer<typeof aiTaskRequestSchema>
 export type AiTaskWindow = z.infer<typeof aiTaskWindowSchema>
@@ -69,6 +98,7 @@ export interface AiTaskRecord {
   answers?: AiTaskAnswer[]
   result?: unknown
   error?: string
+  followUpError?: string | null
   startedAt: string
   finishedAt?: string
 }
@@ -76,7 +106,7 @@ export interface AiTaskRecord {
 /** A follow-up is a single bounded question about the task's own result. */
 export const MAX_FOLLOW_UPS = 3
 
-/** Older snapshots are re-fetched before a follow-up is answered. */
+/** Older snapshots require explicit approval or a refreshed diagnosis. */
 export const SNAPSHOT_MAX_AGE_MS = 5 * 60 * 1000
 
 /** Results carry the window they were built from, so callers can show limits. */

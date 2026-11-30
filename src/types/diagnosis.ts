@@ -43,8 +43,10 @@ export const diagnosisSchema = z.object({
 export type Diagnosis = z.infer<typeof diagnosisSchema>
 
 export interface DiagnosisResult {
-  diagnosis: Diagnosis
+  /** Null means no model response passed validation; the snapshot remains usable. */
+  diagnosis: Diagnosis | null
   snapshot: DiagnosticsSnapshot
   /** Facts dropped because they cited no evidence in the snapshot. */
   unsupportedFacts: number
+  failure?: 'invalid_model_output' | 'model_request_failed'
 }

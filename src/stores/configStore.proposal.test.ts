@@ -6,7 +6,15 @@ function proposal(path: string, after: unknown): ConfigProposal {
   return {
     config_digest: 'sha256:x',
     target: { kind: 'driver', name: 'plc1' },
-    changes: [{ path, after, reason: 'r', confidence: 'high' }],
+    changes: [
+      {
+        path,
+        before: path.endsWith('timeout') ? '5s' : undefined,
+        after,
+        reason: 'r',
+        confidence: 'high',
+      },
+    ],
     unknowns: [],
     risks: [],
   }
@@ -33,7 +41,10 @@ describe('configStore.stageProposal', () => {
   it('applies a field change to the working copy and marks it dirty', () => {
     const result = useConfigStore
       .getState()
-      .stageProposal(proposal('drivers.0.settings.timeout', '10s'))
+      .stageProposal(proposal('drivers.0.settings.timeout', '10s'), {
+        kind: 'driver',
+        name: 'plc1',
+      })
 
     expect(result?.applied).toBe(1)
     const state = useConfigStore.getState()
@@ -45,7 +56,10 @@ describe('configStore.stageProposal', () => {
   it('refuses a secret path without touching either snapshot', () => {
     const result = useConfigStore
       .getState()
-      .stageProposal(proposal('drivers.0.settings.password', 'hunter2'))
+      .stageProposal(proposal('drivers.0.settings.password', 'hunter2'), {
+        kind: 'driver',
+        name: 'plc1',
+      })
 
     expect(result?.applied).toBe(0)
     expect(result?.skipped).toHaveLength(1)
@@ -56,6 +70,19 @@ describe('configStore.stageProposal', () => {
 
   it('rejects a proposal that does not match its schema', () => {
     const bad = { config_digest: 'x' } as unknown as ConfigProposal
-    expect(useConfigStore.getState().stageProposal(bad)).toBeNull()
+    expect(
+      useConfigStore.getState().stageProposal(bad, { kind: 'driver', name: 'plc1' }),
+    ).toBeNull()
+  })
+
+  it('refuses a proposal redirected to a different requested entity', () => {
+    const result = useConfigStore
+      .getState()
+      .stageProposal(proposal('drivers.0.settings.timeout', '10s'), {
+        kind: 'driver',
+        name: 'other',
+      })
+    expect(result).toBeNull()
+    expect(useConfigStore.getState().dirty).toBe(false)
   })
 })

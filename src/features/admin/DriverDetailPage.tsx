@@ -9,13 +9,11 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react'
 import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
-import { getActiveConnection } from '@/api/activeConnection'
 import {
   useConfigRaw,
   useDriver,
@@ -25,7 +23,7 @@ import {
   useResumeDriver,
 } from '@/api/hooks'
 import { BackLink, formatTimestamp, Param, StatCard } from '@/components/admin/DetailPageParts'
-import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
+import { DriverAiActions } from '@/components/ai/DriverAiActions'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -73,10 +71,6 @@ export const DriverDetailPage: React.FC = () => {
     })
   }, [config, driver])
   const [yamlOpen, setYamlOpen] = useState(false)
-  // One task id per page visit: reopening the panel shows the same result
-  // instead of silently starting a second diagnosis.
-  const [diagnoseOpen, setDiagnoseOpen] = useState(false)
-  const [diagnoseTaskId] = useState(() => `diagnose-${crypto.randomUUID()}`)
 
   if (isLoading) {
     return (
@@ -161,16 +155,7 @@ export const DriverDetailPage: React.FC = () => {
                 {t('drivers.pausedBadge')}
               </Badge>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              onClick={() => setDiagnoseOpen(true)}
-              title={t('aiTask.description')}
-            >
-              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-              <span>{t('aiTask.diagnoseDriver')}</span>
-            </Button>
+            <DriverAiActions key={`${id}:${driver.name}`} name={driver.name} />
             <Button
               variant="outline"
               size="sm"
@@ -470,22 +455,6 @@ export const DriverDetailPage: React.FC = () => {
           )}
         </CardContent>
       </Card>
-
-      {diagnoseOpen ? (
-        <AiTaskPanel
-          open={diagnoseOpen}
-          onOpenChange={setDiagnoseOpen}
-          title={t('aiTask.panelTitle', { name: driver.name })}
-          request={{
-            taskId: diagnoseTaskId,
-            kind: 'diagnose',
-            instanceId: getActiveConnection()?.instanceId ?? '',
-            connectionId: getActiveConnection()?.baseUrl ?? '',
-            target: { kind: 'driver', name: driver.name },
-            createdAt: new Date().toISOString(),
-          }}
-        />
-      ) : null}
     </div>
   )
 }

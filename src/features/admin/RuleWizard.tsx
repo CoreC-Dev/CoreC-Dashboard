@@ -26,8 +26,10 @@
 import type React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { RulePlayground } from '@/components/admin/RulePlayground'
+import { RuleCasesPanel } from '@/components/ai/RuleCasesPanel'
+import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -41,6 +43,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ExprValidationMessages } from '@/components/wizard/ExprValidationMessages'
 import { MatchExpressionChips } from '@/components/wizard/MatchExpressionChips'
+import { NoTransportsNotice } from '@/components/wizard/NoTransportsNotice'
 import { WizardDialog, type WizardStep } from '@/components/wizard/Wizard'
 import { WizardContextValidationBanner } from '@/components/wizard/WizardContextValidationBanner'
 import { ACTION_META, MATCH_TEMPLATES, PLAYGROUND_DEFAULTS } from '@/features/admin/ruleWizardMeta'
@@ -54,19 +57,6 @@ import { validateTransformExpression } from '@/lib/transformExprValidator'
 import { isRuleDraftDirty } from '@/lib/wizardDirty'
 import { useConfigStore } from '@/stores/configStore'
 import type { RuleAction, RuleConfig } from '@/types/config'
-
-// The target step's no-transports notice — links out to transport creation.
-const NoTransportsNotice: React.FC<{ to: string }> = ({ to }) => {
-  const { t } = useTranslation()
-  return (
-    <div className="space-y-1.5 rounded-md border border-dashed p-6 text-center text-xs text-muted-foreground">
-      <p>{`${t('ruleWizard.noTransports')} ${t('ruleWizard.noTransportsHint')}`}</p>
-      <Link to={to} className="font-medium text-primary hover:underline">
-        {t('ruleWizard.goCreateTransport')}
-      </Link>
-    </div>
-  )
-}
 
 export interface RuleWizardProps {
   open: boolean
@@ -107,6 +97,8 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   // Continue flag: keep evaluating after this rule matches
   const [continueFlag, setContinueFlag] = useState(existingRule?.continue ?? false)
   const [currentStep, setCurrentStep] = useState(0)
+  const [casesOpen, setCasesOpen] = useState(false)
+  const [casesTaskId, setCasesTaskId] = useState(() => `rule-cases-${crypto.randomUUID()}`)
 
   // Reset on open
   useResetOnOpen(open, () => {
@@ -247,6 +239,17 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
             {/* Offline playground: trial-run the expression against a sample
                 point in a scratch engine — never touches the rule set. */}
             <RulePlayground match={match} defaults={PLAYGROUND_DEFAULTS} />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setCasesTaskId(`rule-cases-${crypto.randomUUID()}`)
+                setCasesOpen(true)
+              }}
+            >
+              {t('aiTask.generateRuleCases')}
+            </Button>
           </div>
 
           <div className="space-y-1.5">
@@ -446,39 +449,48 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   })
 
   return (
-    <WizardDialog
-      open={open}
-      onOpenChange={onOpenChange}
-      steps={steps}
-      current={currentStep}
-      onNext={(idx) => setCurrentStep(idx)}
-      onPrevious={(idx) => setCurrentStep(idx)}
-      onFinish={handleFinish}
-      canFinish={!hasContextErrors}
-      onCancel={() => onOpenChange(false)}
-      // A draft with unsaved input confirms before the wizard closes.
-      isDirty={() =>
-        isRuleDraftDirty({
-          currentStep,
-          isEdit,
-          existing: existingRule,
-          ruleName,
-          match,
-          priority,
-          action,
-          target,
-          targets,
-          transformExpr,
-          tagRename,
-          continueFlag,
-        })
-      }
-      dialogTitle={isEdit ? t('ruleWizard.editTitle') : t('ruleWizard.createTitle')}
-      previewNode={
-        <pre className="text-xs font-mono whitespace-pre-wrap text-muted-foreground">
-          {previewYaml}
-        </pre>
-      }
-    />
+    <>
+      <RuleCasesPanel
+        open={open && casesOpen}
+        onOpenChange={setCasesOpen}
+        taskId={casesTaskId}
+        name={ruleName}
+        match={match}
+      />
+      <WizardDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        steps={steps}
+        current={currentStep}
+        onNext={(idx) => setCurrentStep(idx)}
+        onPrevious={(idx) => setCurrentStep(idx)}
+        onFinish={handleFinish}
+        canFinish={!hasContextErrors}
+        onCancel={() => onOpenChange(false)}
+        // A draft with unsaved input confirms before the wizard closes.
+        isDirty={() =>
+          isRuleDraftDirty({
+            currentStep,
+            isEdit,
+            existing: existingRule,
+            ruleName,
+            match,
+            priority,
+            action,
+            target,
+            targets,
+            transformExpr,
+            tagRename,
+            continueFlag,
+          })
+        }
+        dialogTitle={isEdit ? t('ruleWizard.editTitle') : t('ruleWizard.createTitle')}
+        previewNode={
+          <pre className="text-xs font-mono whitespace-pre-wrap text-muted-foreground">
+            {previewYaml}
+          </pre>
+        }
+      />
+    </>
   )
 }

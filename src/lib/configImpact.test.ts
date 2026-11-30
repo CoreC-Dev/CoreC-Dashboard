@@ -54,11 +54,113 @@ describe('computeImpact', () => {
     expect(impact.map((i) => i.name)).not.toContain('unrelated')
   })
 
+  it('conservatively includes driver and tag matches when driver settings change', () => {
+    const references = {
+      ...projection,
+      rules: [
+        ...(projection.rules ?? []),
+        { name: 'driver-match', match: "driver == 'plc1'", action: 'alert' },
+      ],
+    }
+    const impact = computeImpact(references, proposal(['drivers.plc1.settings.timeout']))
+    expect(impact).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'rule', name: 'hot-temp' }),
+        expect.objectContaining({ kind: 'rule', name: 'driver-match' }),
+      ]),
+    )
+    expect(impact.map((item) => item.name)).not.toContain('unrelated')
+  })
+
   it('follows a transport fallback chain to the receiving transport', () => {
     const impact = computeImpact(projection, proposal(['transports.mqtt2.settings.batch-size']))
     expect(impact).toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: 'transport', name: 'mqtt1' })]),
     )
+  })
+
+  it('resolves array-index paths to named entities and their dependents', () => {
+    const driverImpact = computeImpact(projection, proposal(['drivers.0.tags[0].address']))
+    expect(driverImpact).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'driver', name: 'plc1' }),
+        expect.objectContaining({ kind: 'rule', name: 'hot-temp' }),
+      ]),
+    )
+    expect(driverImpact.map((item) => item.name)).not.toContain('0')
+
+    const transportImpact = computeImpact(
+      projection,
+      proposal(['transports.1.settings.batch-size']),
+    )
+    expect(transportImpact).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'transport', name: 'mqtt2' }),
+        expect.objectContaining({ kind: 'transport', name: 'mqtt1' }),
+      ]),
+    )
+  })
+
+  it('resolves multi-digit and bracket indices while preferring numeric entity names', () => {
+    const indexedDrivers = Array.from({ length: 13 }, (_, index) => ({
+      name: `driver-${index}`,
+      type: 'modbus',
+      tags: [{ name: `tag-${index}`, address: String(index) }],
+    }))
+    const indexedProjection = { ...projection, drivers: indexedDrivers }
+
+    const dotted = computeImpact(indexedProjection, proposal(['drivers.12.tags[0].address']))
+    expect(dotted).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'driver', name: 'driver-12' })]),
+    )
+    expect(dotted.map((item) => item.name)).not.toContain('12')
+
+    const bracketed = computeImpact(indexedProjection, proposal(['drivers[12].settings.timeout']))
+    expect(bracketed).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'driver', name: 'driver-12' })]),
+    )
+
+    const numericNamedProjection = {
+      ...projection,
+      drivers: [
+        { name: '12', type: 'modbus', tags: [{ name: 'numeric-tag' }] },
+        ...(projection.drivers ?? []),
+      ],
+    }
+    const numericNamed = computeImpact(
+      numericNamedProjection,
+      proposal(['drivers.12.settings.timeout']),
+    )
+    expect(numericNamed).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'driver', name: '12' })]),
+    )
+  })
+
+  it('includes the full downstream fallback chain without looping', () => {
+    const chainedProjection = {
+      ...projection,
+      transports: [
+        { name: 'primary', type: 'mqtt', fallback: 'secondary' },
+        { name: 'secondary', type: 'http', fallback: 'tertiary' },
+        { name: 'tertiary', type: 'http', fallback: 'secondary' },
+      ],
+    }
+    const impact = computeImpact(
+      chainedProjection,
+      proposal(['transports.primary.settings.endpoint']),
+    )
+    expect(impact).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'transport', name: 'primary' }),
+        expect.objectContaining({ kind: 'transport', name: 'secondary' }),
+        expect.objectContaining({ kind: 'transport', name: 'tertiary' }),
+      ]),
+    )
+    expect(impact.filter((item) => item.kind === 'transport').map((item) => item.name)).toEqual([
+      'primary',
+      'secondary',
+      'tertiary',
+    ])
   })
 
   it('returns a stable, duplicate-free list', () => {

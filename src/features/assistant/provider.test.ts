@@ -7,7 +7,7 @@ import type { AssistantProvider } from '@/types/assistant'
 
 const provider: AssistantProvider = {
   name: 'test',
-  baseUrl: 'http://llm.test/v1',
+  baseUrl: 'http://127.0.0.1:8000/v1',
   model: 'm',
   apiKey: 'k',
 }
@@ -53,7 +53,7 @@ describe('streamChat', () => {
     expect(turn.toolCalls).toEqual([])
 
     const [url, init] = spy.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('http://llm.test/v1/chat/completions')
+    expect(url).toBe('http://127.0.0.1:8000/v1/chat/completions')
     expect((init.headers as Headers).get('Authorization')).toBe('Bearer k')
   })
 

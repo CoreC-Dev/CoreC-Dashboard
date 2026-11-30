@@ -26,6 +26,7 @@ interface AiTaskStoreState {
   spendFollowUp: (taskId: string) => boolean
   /** Stores one answered follow-up on a finished task. */
   appendAnswer: (taskId: string, answer: AiTaskAnswer) => void
+  setFollowUpError: (taskId: string, error: string | null) => void
   remove: (taskId: string) => void
   reset: () => void
 }
@@ -113,9 +114,15 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
     set((s) => ({
       tasks: {
         ...s.tasks,
-        [taskId]: { ...task, answers: [...(task.answers ?? []), answer] },
+        [taskId]: { ...task, answers: [...(task.answers ?? []), answer], followUpError: null },
       },
     }))
+  },
+
+  setFollowUpError: (taskId, error) => {
+    const task = get().tasks[taskId]
+    if (task?.state !== 'done') return
+    set((s) => ({ tasks: { ...s.tasks, [taskId]: { ...task, followUpError: error } } }))
   },
 
   remove: (taskId) =>

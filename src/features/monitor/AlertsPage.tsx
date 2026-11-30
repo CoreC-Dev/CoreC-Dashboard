@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ackAlert } from '@/api/endpoints'
 import { useDeadLetters, useRules } from '@/api/hooks'
+import { AlertBriefingAction } from '@/components/ai/AlertBriefingAction'
 import { DeadLetterReplayList } from '@/components/monitor/DeadLetterReplayList'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -119,6 +120,8 @@ export const AlertsPage: React.FC = () => {
           })}
         </p>
       </div>
+
+      <AlertBriefingAction />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4 card-stagger">
         <Card className="border-border bg-card card-enter">

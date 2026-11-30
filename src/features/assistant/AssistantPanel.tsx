@@ -15,12 +15,15 @@ import { Bot, Loader2, Send, Square, Trash2 } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link, useParams } from 'react-router-dom'
+import { ExternalConfirm } from '@/components/ai/ExternalConfirm'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import type { PendingConfirm } from '@/features/assistant/useAssistant'
 import { useAssistant } from '@/features/assistant/useAssistant'
+import { taskDataCategories } from '@/lib/aiEgress'
 import { useAssistantSettings } from '@/stores/assistantStore'
 import type { AssistantProvider } from '@/types/assistant'
 
@@ -56,11 +59,23 @@ const ConfirmCard: React.FC<{
 const Conversation: React.FC<{
   provider: AssistantProvider
   allowWrite: boolean
+  instanceId?: string
   onClose?: () => void
-}> = ({ provider, allowWrite, onClose }) => {
+}> = ({ provider, allowWrite, instanceId, onClose }) => {
   const { t } = useTranslation()
-  const { entries, draft, streaming, error, pending, send, stop, reset, answerConfirm } =
-    useAssistant(provider, allowWrite)
+  const {
+    entries,
+    draft,
+    streaming,
+    error,
+    pending,
+    pendingEgress,
+    send,
+    stop,
+    reset,
+    answerConfirm,
+    answerEgress,
+  } = useAssistant(provider, allowWrite, instanceId)
   const [text, setText] = useState('')
 
   const submit = () => {
@@ -142,6 +157,20 @@ const Conversation: React.FC<{
       )}
 
       <ConfirmCard pending={pending} answerConfirm={answerConfirm} />
+      {pendingEgress ? (
+        <div className="mx-3 mb-2 space-y-2">
+          <ExternalConfirm
+            host={pendingEgress.host}
+            bytes={pendingEgress.bytes}
+            categories={taskDataCategories('assistant-chat')}
+            onApprove={() => answerEgress(true)}
+            onCancel={() => answerEgress(false)}
+          />
+          <Link className="text-xs underline" to="/settings">
+            {t('aiTask.assistantManageHost')}
+          </Link>
+        </div>
+      ) : null}
 
       <footer className="border-t border-border p-3 flex items-center gap-2 shrink-0">
         <Input
@@ -204,6 +233,7 @@ const NoProvider: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
  */
 export const AssistantPanel: React.FC = () => {
   const { t } = useTranslation()
+  const { id: instanceId } = useParams<{ id: string }>()
   const { provider, allowWrite } = useAssistantSettings()
   const [open, setOpen] = useState(false)
 
@@ -226,8 +256,10 @@ export const AssistantPanel: React.FC = () => {
           <div className="flex-1 min-h-0 flex flex-col">
             {provider ? (
               <Conversation
+                key={instanceId}
                 provider={provider}
                 allowWrite={allowWrite}
+                instanceId={instanceId}
                 onClose={() => setOpen(false)}
               />
             ) : (

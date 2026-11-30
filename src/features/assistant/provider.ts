@@ -8,6 +8,9 @@
  * No automatic retries; errors are shown to the operator, who decides to send
  * again.
  */
+import { getActiveConnection } from '@/api/activeConnection'
+import type { ProviderSendInfo } from '@/lib/aiEgress'
+import { assertNoSecrets, classifyEndpoint, isHostAllowed } from '@/lib/aiEgress'
 import type { AssistantMessage, AssistantProvider, ToolCall } from '@/types/assistant'
 
 /** One outbound tool description, in OpenAI function-calling shape. */
@@ -66,7 +69,44 @@ function toWire(messages: AssistantMessage[]): WireMessage[] {
 }
 
 function endpoint(baseUrl: string): string {
+  const parsed = new URL(baseUrl)
+  if (parsed.username || parsed.password) {
+    throw new Error('Provider URLs must not contain embedded credentials.')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Provider URLs must use HTTP or HTTPS.')
+  }
   return `${baseUrl.trim().replace(/\/+$/, '')}/chat/completions`
+}
+
+function requestBody(
+  provider: AssistantProvider,
+  messages: AssistantMessage[],
+  tools: OutboundTool[],
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: provider.model,
+    messages: toWire(messages),
+    stream: true,
+  }
+  if (tools.length > 0) {
+    body.tools = tools
+    body.tool_choice = 'auto'
+  }
+  return body
+}
+
+export interface ProviderSendOptions {
+  beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
+}
+
+/** Exact UTF-8 size of the JSON request body sent by streamChat (HTTP headers excluded). */
+export function estimateChatRequestBytes(
+  provider: AssistantProvider,
+  messages: AssistantMessage[],
+  tools: OutboundTool[],
+): number {
+  return new TextEncoder().encode(JSON.stringify(requestBody(provider, messages, tools))).byteLength
 }
 
 function headers(p: AssistantProvider): Headers {
@@ -103,21 +143,73 @@ export async function streamChat(
   tools: OutboundTool[],
   onDelta: (text: string) => void,
   signal: AbortSignal,
+  options: ProviderSendOptions = {},
 ): Promise<ChatTurn> {
-  const body: Record<string, unknown> = {
-    model: provider.model,
-    messages: toWire(messages),
-    stream: true,
+  provider = { ...provider, ...(provider.headers ? { headers: { ...provider.headers } } : {}) }
+  const body = requestBody(provider, messages, tools)
+  const serializedBody = JSON.stringify(body)
+  const requestBytes = new TextEncoder().encode(serializedBody).byteLength
+  const { host, external } = classifyEndpoint(provider.baseUrl)
+  const connectionSecret = getActiveConnection()?.secret
+  assertNoSecrets(body, [
+    provider.apiKey ?? '',
+    ...Object.values(provider.headers ?? {}),
+    connectionSecret ?? '',
+  ])
+  signal.throwIfAborted()
+
+  if (external && !isHostAllowed(host) && !options.beforeSend) {
+    throw new Error('This external model host is not approved. Add it in Settings before sending.')
   }
-  if (tools.length > 0) {
-    body.tools = tools
-    body.tool_choice = 'auto'
+  await options.beforeSend?.({ host, external, requestBytes }, signal)
+  signal.throwIfAborted()
+  if (external && !isHostAllowed(host)) {
+    throw new Error('This external model host is not approved. Add it in Settings before sending.')
   }
 
+  const controller = new AbortController()
+  const timeoutMs =
+    typeof provider.timeoutMs === 'number' &&
+    Number.isFinite(provider.timeoutMs) &&
+    provider.timeoutMs > 0
+      ? Math.min(provider.timeoutMs, 2_147_483_647)
+      : 60_000
+  const abort = () =>
+    controller.abort(signal.reason ?? new DOMException('Request cancelled', 'AbortError'))
+  signal.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(
+    () => controller.abort(new DOMException('The model request timed out.', 'TimeoutError')),
+    timeoutMs,
+  )
+  let rejectAbort: ((reason: unknown) => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject
+  })
+  const onAbort = () => rejectAbort?.(controller.signal.reason)
+  controller.signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await Promise.race([
+      readCompletion(provider, serializedBody, onDelta, controller.signal),
+      aborted,
+    ])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+    controller.signal.removeEventListener('abort', onAbort)
+  }
+}
+
+async function readCompletion(
+  provider: AssistantProvider,
+  serializedBody: string,
+  onDelta: (text: string) => void,
+  signal: AbortSignal,
+): Promise<ChatTurn> {
+  signal.throwIfAborted()
   const res = await fetch(endpoint(provider.baseUrl), {
     method: 'POST',
     headers: headers(provider),
-    body: JSON.stringify(body),
+    body: serializedBody,
     signal,
   })
   if (!res.ok || !res.body) {
@@ -125,6 +217,10 @@ export async function streamChat(
   }
 
   const reader = res.body.getReader()
+  const cancelReader = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener('abort', cancelReader, { once: true })
   const decoder = new TextDecoder()
   let buffer = ''
   let content = ''
@@ -169,23 +265,30 @@ export async function streamChat(
     return false
   }
 
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    // SSE events are newline-delimited; keep the trailing partial line.
-    let nl: number
-    while ((nl = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (consume(line)) {
-        reader.cancel().catch(() => undefined)
-        return { content, toolCalls: toToolCalls(partial) }
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const { done, value } = await reader.read()
+      signal.throwIfAborted()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      // SSE events are newline-delimited; keep the trailing partial line.
+      let nl: number
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl)
+        buffer = buffer.slice(nl + 1)
+        if (consume(line)) {
+          reader.cancel().catch(() => undefined)
+          return { content, toolCalls: toToolCalls(partial) }
+        }
       }
     }
+    if (buffer) consume(buffer)
+    return { content, toolCalls: toToolCalls(partial) }
+  } finally {
+    signal.removeEventListener('abort', cancelReader)
+    reader.releaseLock()
   }
-  if (buffer) consume(buffer)
-  return { content, toolCalls: toToolCalls(partial) }
 }
 
 function toToolCalls(

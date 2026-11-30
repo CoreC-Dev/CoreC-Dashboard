@@ -39,6 +39,7 @@ import {
 } from '@/types/api'
 import { type DiagnosticsSnapshot, diagnosticsSnapshotSchema } from '@/types/diagnostics'
 import type { DriverStatus, TransportStatus, WriteCommand } from '@/types/models'
+import { rulePreviewBatchResponseSchema } from '@/types/ruleCases'
 
 // Public endpoints
 export const getServerInfo = (options?: { signal?: AbortSignal }) =>
@@ -292,6 +293,27 @@ export const toggleRule = (name: string, disabled: boolean) =>
     method: 'PATCH',
     body: JSON.stringify({ name, disabled }),
   })
+
+/** Batch rule preview: one expression against generated samples. */
+export interface RulePreviewCase {
+  point: Record<string, unknown>
+  expected?: boolean
+}
+
+export interface RulePreviewBatchResponse {
+  compile_error?: string
+  results: { index: number; matched: boolean; expected?: boolean; ok: boolean; error?: string }[]
+  errors: number
+}
+
+export const previewRulesBatch = async (match: string, cases: RulePreviewCase[]) =>
+  rulePreviewBatchResponseSchema.parse(
+    await apiRequest<unknown>('/rules/preview/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ match, cases }),
+    }),
+  )
 
 export const getStats = () => apiRequest<StatsResponse>('/stats')
 

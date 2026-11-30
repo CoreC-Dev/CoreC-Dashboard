@@ -6,6 +6,8 @@
 import { act, cleanup, configure, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAssistant } from '@/features/assistant/useAssistant'
+import type { ProviderSendInfo } from '@/lib/aiEgress'
+import { isHostAllowed } from '@/lib/aiEgress'
 import type { AssistantProvider } from '@/types/assistant'
 
 configure({ asyncUtilTimeout: 4000 })
@@ -16,6 +18,7 @@ const provider: AssistantProvider = { name: 'p', baseUrl: 'http://llm.test/v1', 
 const streamChat = vi.fn()
 vi.mock('@/features/assistant/provider', () => ({
   streamChat: (...args: unknown[]) => streamChat(...args),
+  estimateChatRequestBytes: () => 100,
 }))
 
 /** Replaces the tool list so the confirm callback is observable. */
@@ -33,6 +36,7 @@ const readTool = {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   streamChat.mockReset()
   assistantTools.mockReturnValue([readTool])
 })
@@ -98,5 +102,70 @@ describe('useAssistant', () => {
     })
 
     expect(assistantTools).toHaveBeenCalledWith(true)
+  })
+
+  it.each(['approve', 'decline', 'stop'] as const)(
+    'resolves external-host approval on %s',
+    async (action) => {
+      streamChat.mockImplementationOnce(
+        async (
+          _p,
+          _history,
+          _tools,
+          _delta,
+          signal: AbortSignal,
+          options: {
+            beforeSend: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
+          },
+        ) => {
+          await options.beforeSend({ host: 'llm.test', external: true, requestBytes: 123 }, signal)
+          return { content: 'approved', toolCalls: [] }
+        },
+      )
+      const { result } = renderHook(() => useAssistant(provider, false, 'a'))
+      let pending: Promise<void> | undefined
+      act(() => {
+        pending = result.current.send('synthetic question')
+      })
+      await waitFor(() =>
+        expect(result.current.pendingEgress).toEqual({ host: 'llm.test', bytes: 123 }),
+      )
+      await act(async () => {
+        if (action === 'stop') result.current.stop()
+        else result.current.answerEgress(action === 'approve')
+        await pending
+      })
+      expect(result.current.pendingEgress).toBeNull()
+      expect(result.current.streaming).toBe(false)
+      expect(isHostAllowed('llm.test')).toBe(action === 'approve')
+      expect(result.current.error).toBeNull()
+    },
+  )
+
+  it('aborts and clears history when the instance changes, ignoring a late old answer', async () => {
+    let release: (() => void) | undefined
+    let oldSignal: AbortSignal | undefined
+    streamChat.mockImplementationOnce(async (_p, _history, _tools, _delta, signal: AbortSignal) => {
+      oldSignal = signal
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { content: 'old instance answer', toolCalls: [] }
+    })
+    const { result, rerender } = renderHook(({ id }) => useAssistant(provider, false, id), {
+      initialProps: { id: 'a' },
+    })
+    let pending: Promise<void> | undefined
+    act(() => {
+      pending = result.current.send('old question')
+    })
+    rerender({ id: 'b' })
+    expect(oldSignal?.aborted).toBe(true)
+    await act(async () => {
+      release?.()
+      await pending
+    })
+    expect(result.current.entries).toEqual([])
+    expect(result.current.streaming).toBe(false)
   })
 })

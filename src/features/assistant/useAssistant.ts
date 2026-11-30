@@ -5,9 +5,12 @@
  * means). The component renders this state; it never decides whether a call
  * was allowed.
  */
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { runTurn } from '@/features/assistant/runtime'
 import { assistantTools } from '@/features/assistant/tools'
+import { isAbortError } from '@/lib/abort'
+import type { ProviderSendInfo } from '@/lib/aiEgress'
+import { allowHost, isHostAllowed } from '@/lib/aiEgress'
 import type { AssistantMessage, AssistantProvider } from '@/types/assistant'
 
 export interface TranscriptEntry {
@@ -41,18 +44,63 @@ const EMPTY: AssistantState = {
   pending: null,
 }
 
-export function useAssistant(provider: AssistantProvider | null, allowWrite: boolean) {
+export function useAssistant(
+  provider: AssistantProvider | null,
+  allowWrite: boolean,
+  instanceId?: string,
+) {
   const [state, setState] = useState<AssistantState>(EMPTY)
   const abortRef = useRef<AbortController | null>(null)
   // The provider transcript accumulates across turns; a ref keeps it out of
   // the render path and lets send/stop stay stable callbacks.
   const historyRef = useRef<AssistantMessage[]>([])
   const resolveConfirm = useRef<((ok: boolean) => void) | null>(null)
+  const resolveEgress = useRef<((approved: boolean) => void) | null>(null)
+  const [pendingEgress, setPendingEgress] = useState<{ host: string; bytes: number } | null>(null)
+  const authorizeSend = useCallback((info: ProviderSendInfo, signal: AbortSignal) => {
+    if (!info.external || isHostAllowed(info.host)) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException('Request cancelled', 'AbortError'))
+        return
+      }
+      const finish = (approved: boolean) => {
+        signal.removeEventListener('abort', onAbort)
+        resolveEgress.current = null
+        setPendingEgress(null)
+        if (!approved) {
+          reject(new DOMException('External request cancelled', 'AbortError'))
+          return
+        }
+        try {
+          allowHost(info.host)
+          resolve()
+        } catch (error) {
+          reject(error)
+        }
+      }
+      const onAbort = () => finish(false)
+      resolveEgress.current = (approved) => finish(approved)
+      setPendingEgress({ host: info.host, bytes: info.requestBytes })
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }, [])
+  const answerEgress = useCallback((approved: boolean) => {
+    if (!approved) {
+      abortRef.current?.abort()
+      return
+    }
+    resolveEgress.current?.(true)
+  }, [])
 
   const send = useCallback(
     async (text: string) => {
       const trimmed = text.trim()
-      if (!trimmed || !provider || state.streaming) return
+      if (!trimmed || !provider || abortRef.current) return
+      const pinnedProvider = {
+        ...provider,
+        ...(provider.headers ? { headers: { ...provider.headers } } : {}),
+      }
 
       const userEntry: TranscriptEntry = { role: 'user', text: trimmed }
       setState((s) => ({
@@ -71,11 +119,12 @@ export function useAssistant(provider: AssistantProvider | null, allowWrite: boo
       try {
         const tools = assistantTools(allowWrite)
         const turn = await runTurn(
-          provider,
+          pinnedProvider,
           historyRef.current,
           tools,
           {
             onDelta: (delta) => {
+              if (ctrl.signal.aborted || abortRef.current !== ctrl) return
               assistantText += delta
               setState((s) => ({ ...s, draft: assistantText }))
             },
@@ -91,9 +140,16 @@ export function useAssistant(provider: AssistantProvider | null, allowWrite: boo
                   },
                 }))
               }),
+            beforeSend: authorizeSend,
           },
           ctrl.signal,
         )
+
+        if (abortRef.current !== ctrl) return
+        if (ctrl.signal.aborted) {
+          setState((s) => ({ ...s, streaming: false, draft: '', pending: null }))
+          return
+        }
 
         // Carry the turn's messages forward so the next turn is conversational.
         for (const m of turn.messages) historyRef.current.push(m)
@@ -123,7 +179,8 @@ export function useAssistant(provider: AssistantProvider | null, allowWrite: boo
           pending: null,
         }))
       } catch (err) {
-        if (ctrl.signal.aborted) {
+        if (abortRef.current !== ctrl) return
+        if (ctrl.signal.aborted || isAbortError(err)) {
           setState((s) => ({ ...s, streaming: false, draft: '', pending: null }))
         } else {
           setState((s) => ({
@@ -135,14 +192,20 @@ export function useAssistant(provider: AssistantProvider | null, allowWrite: boo
           }))
         }
       } finally {
-        abortRef.current = null
+        if (abortRef.current === ctrl) abortRef.current = null
       }
     },
-    [provider, allowWrite, state.streaming],
+    [provider, allowWrite, authorizeSend],
   )
 
   const stop = useCallback(() => {
     abortRef.current?.abort()
+    abortRef.current = null
+    resolveConfirm.current?.(false)
+    resolveConfirm.current = null
+    resolveEgress.current?.(false)
+    setPendingEgress(null)
+    setState((s) => ({ ...s, streaming: false, draft: '', pending: null }))
   }, [])
 
   const answerConfirm = useCallback((ok: boolean) => {
@@ -152,12 +215,27 @@ export function useAssistant(provider: AssistantProvider | null, allowWrite: boo
   }, [])
 
   const reset = useCallback(() => {
-    abortRef.current?.abort()
+    stop()
     historyRef.current = []
     setState(EMPTY)
-  }, [])
+  }, [stop])
 
-  return { ...state, send, stop, answerConfirm, reset }
+  useEffect(() => {
+    // The instance identity is part of the conversation's scope, not its text.
+    void instanceId
+    reset()
+  }, [instanceId, reset])
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort()
+      resolveConfirm.current?.(false)
+      resolveConfirm.current = null
+    },
+    [],
+  )
+
+  return { ...state, pendingEgress, send, stop, answerConfirm, answerEgress, reset }
 }
 
 /**

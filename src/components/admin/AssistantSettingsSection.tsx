@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { allowHost, loadAllowedHosts, normalizeHost, revokeHost } from '@/lib/aiEgress'
 import type { AssistantProvider } from '@/types/assistant'
 
 interface Props {
@@ -30,6 +31,26 @@ const BLANK: AssistantProvider = {
 export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChange }) => {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<AssistantProvider[]>(providers)
+  const [allowedHosts, setAllowedHosts] = useState<string[]>(loadAllowedHosts)
+  const [hostInput, setHostInput] = useState('')
+  const [hostError, setHostError] = useState<string | null>(null)
+
+  const addAllowedHost = () => {
+    try {
+      const host = normalizeHost(hostInput)
+      allowHost(host)
+      setAllowedHosts(loadAllowedHosts())
+      setHostInput('')
+      setHostError(null)
+    } catch (error) {
+      setHostError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const removeAllowedHost = (host: string) => {
+    revokeHost(host)
+    setAllowedHosts(loadAllowedHosts())
+  }
 
   const update = (idx: number, patch: Partial<AssistantProvider>) => {
     setDraft((list) => list.map((p, i) => (i === idx ? { ...p, ...patch } : p)))
@@ -145,6 +166,62 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
           {t('assistant.settings.save')}
         </Button>
       )}
+
+      <div className="space-y-3 border-t border-border pt-4">
+        <div>
+          <h3 className="text-sm font-medium">{t('assistant.settings.allowedHosts')}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t('assistant.settings.allowedHostsHelp')}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Input
+            aria-label={t('assistant.settings.hostInput')}
+            value={hostInput}
+            onChange={(event) => setHostInput(event.target.value)}
+            placeholder="api.example.com"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                addAllowedHost()
+              }
+            }}
+          />
+          <Button type="button" variant="outline" size="sm" onClick={addAllowedHost}>
+            <Plus className="mr-1 h-3.5 w-3.5" />
+            {t('assistant.settings.addHost')}
+          </Button>
+        </div>
+        {hostError ? (
+          <p role="alert" className="text-xs text-destructive">
+            {hostError}
+          </p>
+        ) : null}
+        {allowedHosts.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t('assistant.settings.noAllowedHosts')}</p>
+        ) : (
+          <ul className="space-y-2">
+            {allowedHosts.map((host) => (
+              <li
+                key={host}
+                className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
+              >
+                <code className="break-all text-xs">{host}</code>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t('assistant.settings.removeHost', { host })}
+                  onClick={() => removeAllowedHost(host)}
+                >
+                  <Trash2 className="mr-1 h-3.5 w-3.5" />
+                  {t('assistant.settings.revokeHost')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   )
 }
