@@ -22,7 +22,7 @@ type ConfigTarget = { kind: keyof typeof ROOTS_BY_TARGET; name: string }
 type ConfigChange = { path: string; before?: unknown; after: unknown }
 
 export interface PatchResult {
-  /** The patched config (deep copy); null when nothing applied. */
+  /** The patched config (deep copy), including when all changes are refused. */
   config: unknown | null
   outcomes: { path: string; applied: boolean; why?: string }[]
 }
@@ -40,19 +40,6 @@ export function isScalarProposalChange(change: { before?: unknown; after: unknow
     typeof value === 'boolean' ||
     (typeof value === 'number' && Number.isFinite(value))
   return Object.hasOwn(change, 'before') && isScalar(change.before) && isScalar(change.after)
-}
-
-/** validateChanges filters a proposal's changes into writable and refused. */
-export function validateChanges<T extends { path: string }>(
-  changes: T[],
-): { writable: T[]; refused: T[] } {
-  const writable: T[] = []
-  const refused: T[] = []
-  for (const change of changes) {
-    if (isSecretPath(change.path)) refused.push(change)
-    else writable.push(change)
-  }
-  return { writable, refused }
 }
 
 /** Parse only ordinary dotted paths and array-index segments. */
@@ -126,22 +113,6 @@ function setPath(root: unknown, segments: string[], value: unknown): boolean {
   return true
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  const aKeys = Object.keys(a as object).sort()
-  const bKeys = Object.keys(b as object).sort()
-  return (
-    aKeys.length === bKeys.length &&
-    aKeys.every(
-      (key, i) =>
-        key === bKeys[i] &&
-        sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
-    )
-  )
-}
-
 /** A path is writable only within the proposal's declared entity. */
 function pathMatchesTarget(rootValue: unknown, segments: string[], target: ConfigTarget): boolean {
   const root = ROOTS_BY_TARGET[target.kind]
@@ -165,40 +136,6 @@ function pathMatchesTarget(rootValue: unknown, segments: string[], target: Confi
 function deepClone<T>(value: T): T {
   if (typeof structuredClone === 'function') return structuredClone(value)
   return JSON.parse(JSON.stringify(value)) as T
-}
-
-/**
- * applyChanges copies `root`, applies every writable change in order, and
- * reports each one. A change whose parent path does not exist is skipped with
- * a reason — the caller shows it instead of failing the whole draft.
- */
-export function applyChanges(
-  root: unknown,
-  changes: { path: string; after: unknown }[],
-): PatchResult {
-  const { writable, refused } = validateChanges(changes)
-  const config = deepClone(root)
-  const outcomes: PatchResult['outcomes'] = []
-
-  for (const change of writable) {
-    const segments = parsePath(change.path)
-    const applied = !!segments && setPath(config, segments, change.after)
-    outcomes.push({
-      path: change.path,
-      applied,
-      ...(applied
-        ? {}
-        : { why: 'invalid path or parent path does not exist in the working config' }),
-    })
-  }
-  for (const change of refused) {
-    outcomes.push({
-      path: change.path,
-      applied: false,
-      why: 'secret path: ask the operator instead',
-    })
-  }
-  return { config, outcomes }
 }
 
 /** Applies only existing, target-scoped changes whose before-values still match. */
@@ -244,7 +181,7 @@ export function applyProposalChanges(
       })
       continue
     }
-    if (!sameValue(current.value, change.before)) {
+    if (!Object.is(current.value, change.before)) {
       outcomes.push({
         path: change.path,
         applied: false,

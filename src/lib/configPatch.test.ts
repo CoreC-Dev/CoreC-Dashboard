@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import {
-  applyChanges,
-  applyProposalChanges,
-  isSecretPath,
-  validateChanges,
-} from '@/lib/configPatch'
+import { applyProposalChanges, isSecretPath } from '@/lib/configPatch'
+
+const target = { kind: 'driver', name: 'plc1' } as const
 
 const base = {
   drivers: {
@@ -32,21 +29,18 @@ describe('isSecretPath', () => {
   })
 })
 
-describe('validateChanges', () => {
-  it('separates writable changes from refused ones', () => {
-    const { writable, refused } = validateChanges([
-      { path: 'drivers.plc1.settings.timeout' },
-      { path: 'drivers.plc1.settings.password' },
+describe('applyProposalChanges', () => {
+  it('reports refused and writable changes in proposal order', () => {
+    const { outcomes } = applyProposalChanges(base, target, [
+      { path: 'drivers.plc1.settings.password', before: null, after: 'example' },
+      { path: 'drivers.plc1.settings.timeout', before: '5s', after: '6s' },
     ])
-    expect(writable).toHaveLength(1)
-    expect(refused).toHaveLength(1)
+    expect(outcomes.map((outcome) => outcome.applied)).toEqual([false, true])
   })
-})
 
-describe('applyChanges', () => {
   it('applies a nested path to a copy without touching the input', () => {
-    const { config, outcomes } = applyChanges(base, [
-      { path: 'drivers.plc1.settings.timeout', after: '10s' },
+    const { config, outcomes } = applyProposalChanges(base, target, [
+      { path: 'drivers.plc1.settings.timeout', before: '5s', after: '10s' },
     ])
 
     expect(outcomes).toEqual([{ path: 'drivers.plc1.settings.timeout', applied: true }])
@@ -56,57 +50,74 @@ describe('applyChanges', () => {
   })
 
   it('supports array indices in a path', () => {
-    const { config, outcomes } = applyChanges(base, [
-      { path: 'drivers.plc1.tags[0].address', after: '40001' },
+    const { config, outcomes } = applyProposalChanges(base, target, [
+      { path: 'drivers.plc1.tags[0].address', before: '1', after: '40001' },
     ])
     expect(outcomes[0].applied).toBe(true)
     expect((config as typeof base).drivers.plc1.tags[0].address).toBe('40001')
+    expect(base.drivers.plc1.tags[0].address).toBe('1')
   })
 
   it('skips a change whose parent does not exist', () => {
-    const { outcomes } = applyChanges(base, [
-      { path: 'drivers.ghost.settings.timeout', after: '1s' },
+    const { config, outcomes } = applyProposalChanges(base, { kind: 'driver', name: 'ghost' }, [
+      { path: 'drivers.ghost.settings.timeout', before: '5s', after: '1s' },
     ])
     expect(outcomes[0].applied).toBe(false)
-    expect(outcomes[0].why).toContain('parent path')
+    expect(outcomes[0].why).toContain('does not exist')
+    expect(config).toEqual(base)
   })
 
-  it('refuses a secret path and says why', () => {
-    const { config, outcomes } = applyChanges(base, [
-      { path: 'drivers.plc1.settings.password', after: 'hunter2' },
+  it('refuses a secret path even when its before-value matches', () => {
+    const root = { drivers: { plc1: { settings: { password: 'saved' } } } }
+    const { config, outcomes } = applyProposalChanges(root, target, [
+      { path: 'drivers.plc1.settings.password', before: 'saved', after: 'hunter2' },
     ])
     expect(outcomes[0].applied).toBe(false)
     expect(outcomes[0].why).toContain('secret path')
-    expect(JSON.stringify(config)).not.toContain('hunter2')
+    expect(config).toEqual(root)
   })
 
   it('rejects prototype paths and never creates missing fields', () => {
-    const { config, outcomes } = applyChanges(base, [
-      { path: 'drivers.plc1.settings.__proto__.polluted', after: true },
-      { path: 'drivers.plc1.settings.newField', after: true },
+    const { config, outcomes } = applyProposalChanges(base, target, [
+      { path: 'drivers.plc1.settings.__proto__.polluted', before: null, after: true },
+      { path: 'drivers.plc1.settings.newField', before: null, after: true },
     ])
-    expect(outcomes.every((outcome) => !outcome.applied)).toBe(true)
+    expect(outcomes.map((outcome) => outcome.applied)).toEqual([false, false])
+    expect(outcomes[1].why).toContain('does not exist')
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
-    expect(JSON.stringify(config)).not.toContain('polluted')
+    expect(config).toEqual(base)
+  })
+
+  it('requires a scalar before-value and distinguishes signed zeros', () => {
+    const root = { drivers: { plc1: { settings: { offset: -0 } } } }
+    const path = 'drivers.plc1.settings.offset'
+    const { config, outcomes } = applyProposalChanges(root, target, [
+      { path, after: 1 },
+      { path, before: 0, after: 2 },
+      { path, before: -0, after: 3 },
+    ])
+    expect(outcomes.map((outcome) => outcome.applied)).toEqual([false, false, true])
+    expect(outcomes[0].why).toContain('scalar')
+    expect(outcomes[1].why).toContain('changed')
+    expect((config as typeof root).drivers.plc1.settings.offset).toBe(3)
   })
 
   it('binds changes to the declared target and matching before-value', () => {
-    const { config, outcomes } = applyProposalChanges(base, { kind: 'driver', name: 'plc1' }, [
+    const { config, outcomes } = applyProposalChanges(base, target, [
       { path: 'drivers.plc1.settings.timeout', before: '5s', after: '10s' },
       { path: 'drivers.plc1.settings.timeout', before: '5s', after: '20s' },
       { path: 'transports.mqtt.settings.timeout', before: '5s', after: '1s' },
     ])
     expect(outcomes.map((outcome) => outcome.applied)).toEqual([true, false, false])
+    expect(outcomes[2].why).toContain('outside the proposal target')
     expect((config as typeof base).drivers.plc1.settings.timeout).toBe('10s')
   })
 
   it('resolves a target by name when the working config uses arrays', () => {
     const arrayConfig = { drivers: [{ name: 'plc1', settings: { timeout: '5s' } }] }
-    const { config, outcomes } = applyProposalChanges(
-      arrayConfig,
-      { kind: 'driver', name: 'plc1' },
-      [{ path: 'drivers.0.settings.timeout', before: '5s', after: '10s' }],
-    )
+    const { config, outcomes } = applyProposalChanges(arrayConfig, target, [
+      { path: 'drivers.0.settings.timeout', before: '5s', after: '10s' },
+    ])
     expect(outcomes[0].applied).toBe(true)
     expect((config as typeof arrayConfig).drivers[0].settings.timeout).toBe('10s')
   })
