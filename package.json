@@ -22,6 +22,8 @@
     "gates": "npm run lint:all && npm run build && npm run test:scripts && npm run test:coverage --",
     "integration": "bash scripts/check-integration.sh",
     "package:self-hosted": "node scripts/package-self-hosted.mjs",
+    "agent:doctor": "node scripts/agent.mjs doctor",
+    "agent:check": "node scripts/agent.mjs check",
     "preview": "vite preview",
     "prepare": "husky",
     "test:server": "node --test scripts/server-smoke.test.mjs",

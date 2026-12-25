@@ -29,10 +29,11 @@ src/
 ```
 
 ## 常用命令
-- 安装：`npm install`
+- 安装：`npm ci`；本地全门禁：`npm run gates`；有同级 CoreC 时：`npm run integration -- --gates`。
+- Agent 接入：`npm run agent:doctor` 检查本机 CLI 和 MCP；`npm run agent:check` 检查漂移。两者都不能代替认知建立与收尾维护，接入方式见 `docs/CI.md`。
 - 开发：`npm run dev`
 - 构建：`npm run build`
-- 测试：`npm test`（vitest run + server.mjs 冒烟）；覆盖率：`npm run test:coverage`（CI 门禁）
+- 测试：`npm test`（Vitest + 脚本和代理回归）；覆盖率：`npm run test:coverage`
 - lint：`npm run lint`
 - 生产预览：`node server.mjs <port> <dist> <corec-url>`
 
@@ -44,7 +45,7 @@ src/
 
 ## 工作方式
 - 以代码为唯一事实来源；仓库内不记录决策、理由、过程与临时状态。
-- 提交粒度单一职责（Conventional Commits）；提交直接落 `main`，由 CI 全门禁约束。
+- 提交粒度单一职责（Conventional Commits）；允许直接提交到 `main`，发布需通过完整门禁。非主分支用 PR 或手动触发 CI。
 
 ## 注释与文档
 
