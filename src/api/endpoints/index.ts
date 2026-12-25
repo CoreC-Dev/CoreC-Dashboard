@@ -40,6 +40,11 @@ import {
 import { type DiagnosticsSnapshot, diagnosticsSnapshotSchema } from '@/types/diagnostics'
 import type { DriverStatus, TransportStatus, WriteCommand } from '@/types/models'
 import { rulePreviewBatchResponseSchema } from '@/types/ruleCases'
+import {
+  transportStatsSchema,
+  transportStatusSchema,
+  transportsListSchema,
+} from '@/types/transport'
 
 // Public endpoints
 export const getServerInfo = (options?: { signal?: AbortSignal }) =>
@@ -186,9 +191,10 @@ export const getDriver = (name: string) =>
 export const getDriverTags = (name: string) =>
   apiRequest<DriverTagsResponse>(`/drivers/${encodeURIComponent(name)}/tags`)
 
-export const getTransports = () => apiRequest<TransportsListResponse>('/transports')
-export const getTransport = (name: string) =>
-  apiRequest<TransportStatus>(`/transports/${encodeURIComponent(name)}`)
+export const getTransports = async (): Promise<TransportsListResponse> =>
+  transportsListSchema.parse(await apiRequest<unknown>('/transports'))
+export const getTransport = async (name: string): Promise<TransportStatus> =>
+  transportStatusSchema.parse(await apiRequest<unknown>(`/transports/${encodeURIComponent(name)}`))
 // Driver collection pause/resume: scheduler-level switch,
 // config and connection untouched; tasks resume at the next tick.
 export const pauseDriver = (name: string) =>
@@ -294,7 +300,11 @@ export const previewRulesBatch = async (match: string, cases: RulePreviewCase[])
     }),
   )
 
-export const getStats = () => apiRequest<StatsResponse>('/stats')
+export const getStats = async (): Promise<StatsResponse> => {
+  const stats = await apiRequest<StatsResponse>('/stats')
+  if (stats.transport_stats == null) return stats
+  return { ...stats, transport_stats: transportStatsSchema.parse(stats.transport_stats) }
+}
 
 /** Query for GET /diagnostics/snapshot; omitted fields are left to the server. */
 export interface DiagnosticsSnapshotParams {

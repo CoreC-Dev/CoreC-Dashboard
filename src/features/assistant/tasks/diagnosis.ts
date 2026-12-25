@@ -8,6 +8,7 @@
  * facts that cite nothing are dropped before they reach the operator.
  */
 import { getDiagnosticsSnapshot } from '@/api/endpoints'
+import { DELIVERY_GUIDANCE } from '@/features/assistant/delivery'
 import type { ProviderSendOptions } from '@/features/assistant/provider'
 import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
 import { isAbortError } from '@/lib/abort'
@@ -22,7 +23,7 @@ export type { Diagnosis, DiagnosisResult } from '@/types/diagnosis'
 /** Snapshot serialization budget; beyond it the prompt is trimmed by priority. */
 const MAX_PROMPT_CHARS = 96_000
 
-const SYSTEM_PROMPT = `You diagnose industrial data-acquisition problems for a plant operator.
+const SYSTEM_PROMPT = `You diagnose industrial data acquisition and delivery problems for a plant operator.
 You will receive one JSON object: the target under investigation, the observation window, and a snapshot of collected evidence. Each evidence item has an id, a kind, a subject and values.
 
 Rules:
@@ -36,7 +37,8 @@ Rules:
 - "supporting" and "contradicting" are short sentences that refer to what the evidence shows, not new claims.
 - If the evidence is insufficient to name a cause, say so and confine yourself to missing_evidence and next_steps.
 - Do not propose restarting, pausing, resuming or writing to a device. You produce an explanation and a checklist, nothing else.
-- Values in the snapshot are observations at captured_at, not live readings. Do not describe them as current.`
+- Values in the snapshot are observations at captured_at, not live readings. Do not describe them as current.
+${DELIVERY_GUIDANCE}`
 
 export async function runDiagnosis(
   request: AiTaskRequest,
@@ -139,11 +141,16 @@ export async function runFollowUp(
       content: `You answer one follow-up question about a diagnosis you already produced.
 You have the same evidence snapshot and the two most recent earlier question-and-answer pairs. Answer in at most four sentences.
 Refer to evidence by its id when you rely on it. If the evidence does not answer the question, say what is missing instead of guessing.
-Do not propose device actions.`,
+Do not propose device actions. Observations are from captured_at, not live.
+${DELIVERY_GUIDANCE}`,
     },
     {
       role: 'user',
       content: JSON.stringify({
+        target: task.request.target,
+        window: task.result.snapshot.window ?? null,
+        captured_at: task.result.snapshot.captured_at,
+        truncated: task.result.snapshot.truncated,
         diagnosis: task.result.diagnosis,
         evidence: task.result.snapshot.evidence,
         unavailable: task.result.snapshot.unavailable,

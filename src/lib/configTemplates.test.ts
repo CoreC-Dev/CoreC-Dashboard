@@ -89,9 +89,21 @@ describe('configTemplates', () => {
     expect(mirrorRule!.targets!.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('mqtt-http-batch template has fallback transport', () => {
+  it('mqtt-http-batch retries MQTT before HTTP backup rather than dual publishing', () => {
     const config = parseConfigYaml(CONFIG_TEMPLATES.find((t) => t.id === 'mqtt-http-batch')!.yaml)
     const cloudMqtt = config.transports?.find((tp) => tp.name === 'cloud-mqtt')
-    expect(cloudMqtt?.fallback).toBe('http-backup')
+    expect(cloudMqtt).toMatchObject({
+      'retry-count': 3,
+      'flush-interval': '5s',
+      fallback: 'http-backup',
+      settings: { 'topic-template': 'corec/flow/{{.Tag}}' },
+    })
+    expect(config.transports).toContainEqual(
+      expect.objectContaining({ name: 'http-backup', type: 'http' }),
+    )
+    expect(config.rules).toHaveLength(1)
+    expect(config.rules?.[0]?.target).toBe('cloud-mqtt')
+    expect(config.rules?.[0]?.targets).toBeUndefined()
+    expect(config.global?.buffer?.enabled).toBe(true)
   })
 })

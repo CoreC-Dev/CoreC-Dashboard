@@ -13,6 +13,7 @@
  *    is reported to the model truthfully ("the operator declined").
  */
 import { getActiveConnection } from '@/api/activeConnection'
+import { DELIVERY_GUIDANCE } from '@/features/assistant/delivery'
 import {
   type ChatTurn,
   estimateChatRequestBytes,
@@ -94,7 +95,13 @@ export async function runTurn(
   const appended: AssistantMessage[] = []
   // The provider sees the transcript we were given plus everything this turn
   // appended; `appended` is what the UI keeps.
-  const working: AssistantMessage[] = [...history]
+  const working: AssistantMessage[] = [
+    {
+      role: 'system',
+      content: `For data delivery questions, look for delivery in list_transports or a diagnostics_snapshot scoped to the primary transport (include transport_status).\n${DELIVERY_GUIDANCE}`,
+    },
+    ...history,
+  ]
   const defs = outbound(tools)
   const connection = getActiveConnection()
   const checkConnection = () => {

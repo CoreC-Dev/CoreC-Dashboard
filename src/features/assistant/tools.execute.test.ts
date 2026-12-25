@@ -262,6 +262,19 @@ describe('tool execution: reads', () => {
 })
 
 describe('tool execution: evidence reads', () => {
+  const delivery = {
+    since: '2026-01-01T00:00:00.123456789+08:00',
+    fallback: 'http1',
+    enqueued: 12,
+    primary: 10,
+    fallback_attempted: 2,
+    fallback_delivered: 1,
+    buffered: 0,
+    replayed: 0,
+    dropped: 1,
+    events: [{ at: '2026-01-01T01:00:00Z', kind: 'dropped', points: 1 }],
+  }
+
   it('list_transports maps the REST shape and counts the result', async () => {
     apiRequestMock.mockResolvedValue({
       transports: [
@@ -276,14 +289,66 @@ describe('tool execution: evidence reads', () => {
           queue_size: 3,
           dropped_commands: 0,
           endpoint: 'ssl://broker:8883',
+          delivery,
         },
       ],
     })
     const res = await spec('list_transports').execute({})
     expect(res.failed).toBeUndefined()
-    expect(body(res).transports).toHaveLength(1)
+    expect(body(res).transports).toMatchObject([{ delivery }])
     expect(String(apiRequestMock.mock.calls[0][0])).toBe('/transports')
     expect(String(res.summary)).toContain('1 transport(s)')
+  })
+
+  it('validates delivery in list, detail, stats and snapshot before passing it to the model', async () => {
+    const row = {
+      name: 'mqtt1',
+      type: 'mqtt',
+      state: 2,
+      published: 10,
+      received: 0,
+      failed: 1,
+      last_publish: '',
+      queue_size: 0,
+      dropped_commands: 0,
+      delivery,
+    }
+    const evidence = {
+      id: 'ev-1',
+      kind: 'transport_status',
+      subject: row.name,
+      captured_at: delivery.since,
+      values: { state: 'connected', delivery },
+    }
+    const snapshot = {
+      schema_version: '1',
+      captured_at: delivery.since,
+      subjects: [],
+      evidence: [evidence],
+      unavailable: [],
+      truncated: false,
+    }
+    const invalid = { ...delivery, dropped: -1 }
+    const badRow = { ...row, delivery: invalid }
+    const badSnapshot = { ...snapshot, evidence: [{ ...evidence, values: { delivery: invalid } }] }
+    for (const [name, value, badValue] of [
+      ['list_transports', { transports: [row] }, { transports: [badRow] }],
+      ['transport_status', row, badRow],
+      [
+        'get_stats',
+        { status: 'running', transport_stats: { mqtt1: row } },
+        { status: 'running', transport_stats: { mqtt1: badRow } },
+      ],
+      ['diagnostics_snapshot', snapshot, badSnapshot],
+    ] as const) {
+      apiRequestMock.mockResolvedValueOnce(value)
+      const result = await spec(name).execute({ name: row.name })
+      expect(body(result)).toMatchObject(
+        name === 'list_transports' ? { transports: [{ delivery }] } : value,
+      )
+      apiRequestMock.mockResolvedValueOnce(badValue)
+      expect((await spec(name).execute({ name: row.name })).failed).toBe(true)
+    }
   })
 
   it('transport_status refuses an empty name without asking the server', async () => {

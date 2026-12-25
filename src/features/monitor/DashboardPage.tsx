@@ -23,6 +23,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { DashboardCharts } from '@/features/monitor/DashboardCharts'
 import { DashboardDeadLetterCard } from '@/features/monitor/DashboardDeadLetterCard'
 import { DashboardSkeleton } from '@/features/monitor/DashboardSkeleton'
+import { DashboardTransports } from '@/features/monitor/DashboardTransports'
 import { ConnStateLabel } from '@/lib/constants'
 import { formatNumber, formatUptime } from '@/lib/utils'
 
@@ -33,7 +34,7 @@ import { formatNumber, formatUptime } from '@/lib/utils'
  *        uptime/pub/errors are sub-lines inside the cards)
  * Row 2: Real-time charts (traffic + memory, side by side)
  * Row 3: Driver matrix (compact cards)
- * Row 4: Transport matrix (compact cards)
+ * Row 4: Transport status and primary-route delivery
  * Row 5: Dead letters (failed writes) + current error-event count
  *
  * Degradation contract: a failed stats poll keeps the last good
@@ -54,11 +55,24 @@ export const DashboardPage: React.FC = () => {
     refetch: refetchStats,
   } = useStats()
   const { data: driversData } = useDrivers()
-  const { data: transportsData } = useTransports()
+  const { data: transportsData, dataUpdatedAt: transportsUpdatedAt } = useTransports()
   const { data: deadLettersData } = useDeadLetters()
 
   const drivers = useMemo(() => driversData?.drivers || [], [driversData])
-  const transports = useMemo(() => transportsData?.transports || [], [transportsData])
+  // Use the fresher poll, keeping each route's counters and events together.
+  const transports = useMemo(() => {
+    const byName = stats?.transport_stats
+    const list = transportsData?.transports
+    if (!byName) return list ?? []
+    if (!list) return Object.values(byName)
+    return list.map((row) => {
+      const sample = byName[row.name]
+      if (!sample || (!sample.delivery && row.delivery)) return row
+      return statsUpdatedAt >= transportsUpdatedAt || (sample.delivery && !row.delivery)
+        ? sample
+        : row
+    })
+  }, [stats?.transport_stats, statsUpdatedAt, transportsData, transportsUpdatedAt])
   const deadLetters = useMemo(() => deadLettersData?.failed_writes || [], [deadLettersData])
 
   const connectedDrivers = useMemo(() => drivers.filter((d) => d.state === 2).length, [drivers])
@@ -415,40 +429,7 @@ export const DashboardPage: React.FC = () => {
               compact
             />
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-              {transports.map((tr) => {
-                const st = ConnStateLabel[tr.state] || ConnStateLabel[0]
-                return (
-                  <div
-                    key={tr.name}
-                    className="min-w-0 rounded-2xl border border-border/70 bg-background/60 p-3 transition-colors hover:border-primary/30 hover:bg-muted/40"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${st.dotColor}`} />
-                      <span className="truncate text-sm font-semibold">{tr.name}</span>
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                      {tr.type}
-                    </div>
-                    <div className="mt-2.5 flex items-center justify-between text-[11px] tnum">
-                      <span className="text-muted-foreground">
-                        P:
-                        <span className="ml-1 font-medium text-foreground/80">
-                          {formatNumber(tr.published)}
-                        </span>
-                      </span>
-                      <span
-                        className={
-                          tr.queue_size > 0 ? 'text-status-warning' : 'text-muted-foreground/70'
-                        }
-                      >
-                        Q:{tr.queue_size}
-                      </span>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+            <DashboardTransports transports={transports} />
           )}
         </CardContent>
       </Card>

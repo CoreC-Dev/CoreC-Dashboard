@@ -235,6 +235,7 @@ const executors: Record<string, Executor> = {
         failed: t.failed,
         queue_size: t.queue_size,
         dropped_commands: t.dropped_commands,
+        delivery: t.delivery,
         last_publish: t.last_publish,
         endpoint: t.endpoint,
       }))

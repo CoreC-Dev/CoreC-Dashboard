@@ -320,8 +320,9 @@ rules:
   },
   {
     id: 'mqtt-http-batch',
-    name: 'MQTT + HTTP Dual Transport',
-    description: 'Collect from MQTT and forward to both MQTT and HTTP with batching',
+    name: 'Modbus RTU → MQTT with HTTP Backup',
+    description:
+      'Batch Modbus RTU points for MQTT. Retry three times, then try HTTP as a backup. Offline buffering is enabled.',
     category: 'iot',
     icon: 'Cloud',
     yaml: `node:
@@ -367,10 +368,11 @@ transports:
     settings:
       broker: "tcp://broker.example.com:1883"
       client-id: "corec-node-04"
-      topic: "corec/flow"
+      topic-template: "corec/flow/{{.Tag}}"
       qos: 1
     batch-size: 100
     flush-interval: 5s
+    retry-count: 3
     fallback: http-backup
   - name: http-backup
     type: http
@@ -379,8 +381,6 @@ transports:
       method: POST
       headers:
         Content-Type: "application/json"
-    batch-size: 50
-    flush-interval: 10s
 
 rules:
   - name: forward-all

@@ -282,6 +282,36 @@
     "memoryChart": "系统内存与协程监控",
     "driverList": "南向驱动状态",
     "transportList": "北向传输通道",
+    "delivery": {
+      "diagnose": "诊断投递",
+      "hint": "投递数据按主通道累计统计点数，各阶段可能重叠。入队仅表示主通道批处理队列已接收，累计缓存不是当前积压，回放可能包含上次运行的数据。记录的丢弃数为零不代表没有丢失。",
+      "since": "通道统计起始时间",
+      "fallback": "备用通道：{{name}}",
+      "unavailable": "此通道未上报投递数据。",
+      "recent": "近期事件",
+      "historyHint": "仅显示有限的近期记录，按时间从早到晚排列。重复结果可能合并，时间为最后一次发生的时间。",
+      "noEvents": "暂无近期事件记录。",
+      "points_one": "{{count}} 个点",
+      "points_other": "{{count}} 个点",
+      "counts": {
+        "enqueued": "已入队",
+        "primary": "主通道确认送达",
+        "fallback_attempted": "尝试备用通道",
+        "fallback_delivered": "备用通道确认送达",
+        "buffered": "累计缓存",
+        "replayed": "已回放",
+        "dropped": "最终丢弃"
+      },
+      "events": {
+        "primary_failed": "主通道投递失败",
+        "primary_recovered": "主通道恢复",
+        "fallback_delivered": "备用通道送达",
+        "fallback_failed": "备用通道投递失败",
+        "buffered": "已缓存",
+        "replayed": "已回放",
+        "dropped": "已丢弃"
+      }
+    },
     "deadLetterCard": "死信队列 (写入失败)",
     "errorEvents": "错误事件：{{count}}",
     "engineStatus": "引擎状态",

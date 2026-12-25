@@ -1,4 +1,7 @@
 import type { DataTypeString, RuleAction } from '@/types/config'
+import type { TransportStatus } from '@/types/transport'
+
+export type { TransportStatus }
 
 export interface DataPoint {
   driver: string
@@ -39,20 +42,6 @@ export interface DriverStatus {
   error_count: number
   reconnect_count: number
   /** Compact connection target (host:port, serial device, OPC endpoint). */
-  endpoint?: string
-}
-
-export interface TransportStatus {
-  name: string
-  type: string
-  state: number // 0=Disconnected, 1=Connecting, 2=Connected, 3=Error
-  published: number
-  failed: number
-  received: number
-  last_publish: string
-  queue_size: number
-  dropped_commands: number
-  /** Compact connection target (broker URL, webhook URL, notify channel). */
   endpoint?: string
 }
 
@@ -107,7 +96,7 @@ export interface EngineStats {
   total_dropped: number
   points_per_sec: number
   driver_stats?: Record<string, unknown>
-  transport_stats?: Record<string, unknown>
+  transport_stats?: Record<string, TransportStatus>
 }
 
 export interface LogEvent {

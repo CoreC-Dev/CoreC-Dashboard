@@ -1,6 +1,7 @@
 # RELIABILITY.md
 
 ## 不变量
+- **交付监控**：按主路由显示注册以来各阶段的点数及有界事件，阶段有重叠。以传输返回成功为准，不把入队、连接状态或未记录丢弃当成端到端交付证明。诊断时间窗只筛选事件，不能把累计值当成时段增量。
 - **配置提交**：编辑底稿与 `GET /configs/raw` 的 `ETag` 绑定，完整 YAML 提交携带 `If-Match`。收到 `412` 时保留草稿，读取最新配置供对比，不自动重试。旧服务未返回版本时不能提供并发覆盖保护。
 - **WebSocket**（`api/websocket.ts`）：指数退避 + 抖动 + 重连上限 + 环形缓冲限流（O(1) 零分配）+ 升级拒绝检测 + `destroy()` 清空 handler。
 - **图表**：`TrafficChart`/`MemoryChart` 滑动窗口封顶（`useLiveChartStream`），unmount 清 socket。

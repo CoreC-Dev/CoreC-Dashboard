@@ -5,6 +5,7 @@
  * change must fail here, not reach a model as half-read evidence.
  */
 import { z } from 'zod'
+import { deliverySchema } from '@/types/transport'
 
 export const diagnosticsWindowSchema = z.object({
   since: z.string().optional(),
@@ -17,7 +18,7 @@ export const diagnosticsSubjectSchema = z.object({
   state: z.string().optional(),
 })
 
-export const diagnosticsEvidenceSchema = z.object({
+const evidenceSchema = z.object({
   id: z.string().min(1),
   kind: z.string().min(1),
   subject: z.string().optional(),
@@ -25,6 +26,15 @@ export const diagnosticsEvidenceSchema = z.object({
   values: z.record(z.string(), z.unknown()),
   truncated: z.boolean().optional(),
 })
+
+// Diagnostic state is textual; only delivery shares the REST status schema.
+export const diagnosticsEvidenceSchema = z.union([
+  evidenceSchema.extend({
+    kind: z.literal('transport_status'),
+    values: z.looseObject({ delivery: deliverySchema.optional() }),
+  }),
+  evidenceSchema.refine((item) => item.kind !== 'transport_status'),
+])
 
 export const diagnosticsGapSchema = z.object({
   kind: z.string(),

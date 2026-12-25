@@ -87,6 +87,63 @@ async function load() {
 }
 
 describe('runDiagnosis', () => {
+  it('sends scoped route evidence and its interpretation in diagnosis and follow-ups', async () => {
+    const { getDiagnosticsSnapshot } = await import('@/api/endpoints')
+    const { streamChat } = await import('@/features/assistant/provider')
+    const { runDiagnosis, runFollowUp } = await load()
+    const target = { kind: 'transport' as const, name: 'mqtt1' }
+    const window = { since: '2026-11-29T04:50:00Z', until: snapshot.captured_at }
+    const task = { ...request(), target, window }
+    const delivery = {
+      since: '2026-11-28T00:00:00Z',
+      fallback: 'backup',
+      enqueued: 10,
+      primary: 6,
+      fallback_attempted: 4,
+      fallback_delivered: 3,
+      buffered: 1,
+      replayed: 20,
+      dropped: 0,
+      events: [{ at: '2026-11-29T04:55:00Z', kind: 'fallback_delivered', points: 3 }],
+    }
+    const evidence = [
+      {
+        id: 'ev-1',
+        kind: 'transport_status',
+        subject: target.name,
+        captured_at: snapshot.captured_at,
+        values: { state: 'error', delivery },
+      },
+    ]
+    vi.mocked(getDiagnosticsSnapshot).mockResolvedValue({
+      ...snapshot,
+      window,
+      subjects: [target],
+      evidence,
+    })
+    vi.mocked(streamChat)
+      .mockResolvedValueOnce({ content: JSON.stringify(validDiagnosis), toolCalls: [] })
+      .mockResolvedValueOnce({ content: 'Backup delivered 3 points ev-1.', toolCalls: [] })
+    const options = { signal: new AbortController().signal }
+    const result = await runDiagnosis(task, provider, options)
+    expect(getDiagnosticsSnapshot).toHaveBeenCalledWith({ transport: 'mqtt1', ...window })
+    await runFollowUp({ request: task, result }, 'How many reached backup?', provider, options)
+    expect(streamChat).toHaveBeenCalledTimes(2)
+    for (const [, messages] of vi.mocked(streamChat).mock.calls) {
+      expect(JSON.parse(messages[1].content)).toMatchObject({ target, window, evidence })
+      for (const rule of [
+        'cumulative points per primary route',
+        'not pending',
+        'earlier sessions',
+        'coalesced',
+        'zero loss',
+        'fallback_attempted is not success',
+      ]) {
+        expect(messages[0].content).toContain(rule)
+      }
+    }
+  })
+
   it('drops facts that cite no evidence in the snapshot', async () => {
     const { streamChat } = await import('@/features/assistant/provider')
     vi.mocked(streamChat).mockResolvedValue({

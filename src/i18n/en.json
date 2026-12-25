@@ -282,6 +282,36 @@
     "memoryChart": "Memory & Goroutines Monitoring",
     "driverList": "Southbound Drivers",
     "transportList": "Northbound Transports",
+    "delivery": {
+      "diagnose": "Diagnose delivery",
+      "hint": "Delivery counts are cumulative points per primary route. Stages overlap: accepted points entered the primary batcher, buffered is not a backlog, and replay can include earlier sessions. Zero recorded drops does not prove zero loss.",
+      "since": "Route totals since",
+      "fallback": "Backup: {{name}}",
+      "unavailable": "No delivery data reported for this route.",
+      "recent": "Recent events",
+      "historyHint": "Limited history, oldest first. Repeated outcomes may be grouped at their last timestamp.",
+      "noEvents": "No recent events reported.",
+      "points_one": "{{count}} point",
+      "points_other": "{{count}} points",
+      "counts": {
+        "enqueued": "Accepted",
+        "primary": "Primary confirmed",
+        "fallback_attempted": "Backup attempted",
+        "fallback_delivered": "Backup confirmed",
+        "buffered": "Buffered (total)",
+        "replayed": "Replayed",
+        "dropped": "Final drops"
+      },
+      "events": {
+        "primary_failed": "Primary failed",
+        "primary_recovered": "Primary recovered",
+        "fallback_delivered": "Backup delivered",
+        "fallback_failed": "Backup failed",
+        "buffered": "Buffered",
+        "replayed": "Replayed",
+        "dropped": "Dropped"
+      }
+    },
     "deadLetterCard": "Dead Letter Queue (failed writes)",
     "errorEvents": "Error events: {{count}}",
     "engineStatus": "Engine Status",

@@ -7,11 +7,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setActiveConnection } from '@/api/activeConnection'
 import { DashboardPage } from '@/features/monitor/DashboardPage'
 import i18n from '@/i18n'
 import { useAlertStore } from '@/stores/alertStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import type { AiTaskRequest } from '@/types/aiTask'
 import type { DeadLetterEntry, DriverStatus, EngineStats, TransportStatus } from '@/types/models'
+import type { Delivery } from '@/types/transport'
+
+vi.mock('@/components/ai/AiTaskPanel', () => ({
+  AiTaskPanel: ({ request }: { request: AiTaskRequest }) => (
+    <div>{`${request.kind}:${request.target.kind}:${request.target.name}:${request.instanceId}`}</div>
+  ),
+}))
 
 // The dashboard mounts TrafficChart/MemoryChart, whose useCoreCWebSocket
 // would open real sockets — a stub class keeps the page inert in jsdom.
@@ -122,6 +131,80 @@ beforeEach(() => {
 // never registers; clean the DOM explicitly between tests.
 afterEach(() => {
   cleanup()
+})
+
+describe('DashboardPage — route delivery', () => {
+  const delivery: Delivery = {
+    since: '2026-01-01T00:00:00Z',
+    fallback: 'http1',
+    enqueued: 31,
+    primary: 20,
+    fallback_attempted: 11,
+    fallback_delivered: 6,
+    buffered: 4,
+    replayed: 42,
+    dropped: 1,
+    events: [
+      { at: '2026-01-01T01:00:00Z', kind: 'primary_failed', points: 11 },
+      { at: '2026-01-01T01:00:01Z', kind: 'fallback_delivered', points: 6 },
+      { at: '2026-01-01T01:00:02Z', kind: 'primary_recovered', points: 1 },
+    ],
+  }
+
+  it('shows route counts and ordered events, then refreshes from stats without adding them together', async () => {
+    vi.mocked(api.getTransports).mockResolvedValue({
+      transports: [{ ...transport(2), delivery }, transport(2, 'http1')],
+    })
+    const { qc } = renderPage()
+    expect(await screen.findByText('Backup: http1')).toBeTruthy()
+    expect(screen.getAllByText('No delivery data reported for this route.')).toHaveLength(1)
+    expect(Array.from(document.querySelectorAll('dd'), (el) => el.textContent)).toEqual([
+      '31',
+      '20',
+      '11',
+      '6',
+      '4',
+      '42',
+      '1',
+    ])
+    const summary = screen.getByText(/Recent events/)
+    fireEvent.click(summary)
+    const events = Array.from(document.querySelectorAll('ol li'))
+    expect(events.map((el) => el.querySelector('time')?.dateTime)).toEqual(
+      delivery.events?.map((event) => event.at),
+    )
+    expect(events[0].textContent).toContain('Primary failed')
+    expect(events[1].textContent).toContain('Backup delivered')
+    expect(events[2].textContent).toContain('1 point')
+    vi.mocked(api.getStats).mockResolvedValue({
+      ...STATS,
+      transport_stats: {
+        mqtt1: { ...transport(3), delivery: { ...delivery, dropped: 9 } },
+      },
+    })
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ['stats'] })
+    })
+    await waitFor(() =>
+      expect(screen.getByText('Final drops').nextElementSibling?.textContent).toBe('9'),
+    )
+    expect(summary.closest('details')?.open).toBe(true)
+    expect(screen.getByText('Error')).toBeTruthy()
+  })
+
+  it('does not infer delivery from legacy publish counts and opens diagnosis for the selected transport', async () => {
+    setActiveConnection({ instanceId: 'inst1', baseUrl: 'http://localhost', secret: '' })
+    try {
+      renderPage()
+      expect(await screen.findByText('No delivery data reported for this route.')).toBeTruthy()
+      expect(screen.getByText('Published: 5')).toBeTruthy()
+      expect(screen.queryByText('Primary confirmed')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Diagnose delivery: mqtt1' }))
+      expect(screen.getByText('diagnose:transport:mqtt1:inst1')).toBeTruthy()
+    } finally {
+      setActiveConnection(null)
+    }
+  })
 })
 
 describe('DashboardPage — dead-letter card honesty', () => {
