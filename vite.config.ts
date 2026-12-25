@@ -1,10 +1,19 @@
 import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
+
+function httpTarget(raw: string, allowWebSocket = false): URL {
+  const target = new URL(raw)
+  if (allowWebSocket && target.protocol === 'ws:') target.protocol = 'http:'
+  if (allowWebSocket && target.protocol === 'wss:') target.protocol = 'https:'
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new Error('Invalid target')
+  return target
+}
 
 /**
  * Vite dev-server plugin: dynamic per-instance same-origin proxy.
@@ -25,8 +34,7 @@ function dynamicProxyPlugin(): Plugin {
         }
         let target: URL
         try {
-          target = new URL(targetRaw)
-          if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new Error()
+          target = httpTarget(targetRaw)
         } catch {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: 'Invalid target URL' }))
@@ -36,10 +44,10 @@ function dynamicProxyPlugin(): Plugin {
         const fwdHeaders = { ...req.headers }
         delete fwdHeaders['x-corec-target']
         fwdHeaders.host = target.host
-        const proxyReq = httpRequest(
+        const request = target.protocol === 'https:' ? httpsRequest : httpRequest
+        const proxyReq = request(
+          target.origin,
           {
-            hostname: target.hostname,
-            port: target.port || (target.protocol === 'https:' ? 443 : 80),
             path: reqUrl,
             method: req.method || 'GET',
             headers: fwdHeaders,
@@ -66,22 +74,22 @@ function dynamicProxyPlugin(): Plugin {
           socket.destroy()
           return
         }
-        const httpTarget = rawTarget.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:')
         let target: URL
         try {
-          target = new URL(httpTarget)
-          if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new Error()
+          target = httpTarget(rawTarget, true)
         } catch {
           socket.destroy()
           return
         }
-        const targetUrl = new URL(rawTarget)
-        const targetPath = targetUrl.pathname + (targetUrl.search || '')
+        // Proxy-level stream params override target defaults, including repeated keys.
+        urlObj.searchParams.delete('target')
+        for (const key of urlObj.searchParams.keys()) target.searchParams.delete(key)
+        for (const [key, value] of urlObj.searchParams) target.searchParams.append(key, value)
+        const targetPath = target.pathname + target.search
         const fwdHeaders = { ...req.headers }
         fwdHeaders.host = target.host
-        const proxyReq = httpRequest({
-          hostname: target.hostname,
-          port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        const request = target.protocol === 'https:' ? httpsRequest : httpRequest
+        const proxyReq = request(target.origin, {
           path: targetPath,
           method: 'GET',
           headers: fwdHeaders,
@@ -179,7 +187,7 @@ export default defineConfig({
     open: false,
     proxy: {
       '/corec-api': {
-        target: 'http://127.0.0.1:9090',
+        target: httpTarget(process.env.COREC_TARGET || 'http://127.0.0.1:9090', true).origin,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/corec-api/, ''),
         ws: true,

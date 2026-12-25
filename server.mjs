@@ -13,6 +13,7 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { extname, join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
@@ -23,10 +24,8 @@ const PROXY_PREFIX = '/corec-api'
 const DYNAMIC_PROXY_PREFIX = '/corec-proxy'
 const DYNAMIC_WS_PREFIX = '/corec-ws'
 
-let corecUrl
-try {
-  corecUrl = new URL(COREC)
-} catch {
+const corecUrl = parseTarget(COREC, true)
+if (!corecUrl) {
   console.error(`Invalid COREC target: ${COREC}`)
   process.exit(1)
 }
@@ -76,14 +75,18 @@ function forwardedHeaders(req) {
   return fwdHeaders
 }
 
+function requestUpstream(target, options, onResponse) {
+  const request = target.protocol === 'https:' ? httpsRequest : httpRequest
+  return request(target.origin, options, onResponse)
+}
+
 function proxyToCoreC(req, res) {
   const targetPath = stripProxyPrefix(req.url)
   const fwdHeaders = forwardedHeaders(req)
 
-  const proxyReq = httpRequest(
+  const proxyReq = requestUpstream(
+    corecUrl,
     {
-      hostname: corecUrl.hostname,
-      port: corecUrl.port || (corecUrl.protocol === 'https:' ? 443 : 80),
       path: targetPath,
       method: req.method,
       headers: fwdHeaders,
@@ -125,9 +128,7 @@ function proxyUpgradeToCoreC(req, socket, head) {
   const targetPath = stripProxyPrefix(req.url)
   const fwdHeaders = forwardedHeaders(req)
 
-  const proxyReq = httpRequest({
-    hostname: corecUrl.hostname,
-    port: corecUrl.port || (corecUrl.protocol === 'https:' ? 443 : 80),
+  const proxyReq = requestUpstream(corecUrl, {
     path: targetPath,
     method: 'GET',
     headers: fwdHeaders,
@@ -209,10 +210,12 @@ function proxyUpgradeToCoreC(req, socket, head) {
 // baseUrl. The server validates the target and proxies the request, making
 // API requests same-origin (avoiding cross-origin fetches to the backend).
 
-function parseTarget(raw) {
+function parseTarget(raw, allowWebSocket = false) {
   if (!raw) return null
   try {
     const u = new URL(raw)
+    if (allowWebSocket && u.protocol === 'ws:') u.protocol = 'http:'
+    if (allowWebSocket && u.protocol === 'wss:') u.protocol = 'https:'
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
     if (!u.hostname) return null
     return u
@@ -239,10 +242,9 @@ function proxyDynamic(req, res) {
   delete fwdHeaders['x-corec-target']
   fwdHeaders.host = target.host
 
-  const proxyReq = httpRequest(
+  const proxyReq = requestUpstream(
+    target,
     {
-      hostname: target.hostname,
-      port: target.port || (target.protocol === 'https:' ? 443 : 80),
       path: targetPath,
       method: req.method,
       headers: fwdHeaders,
@@ -272,42 +274,22 @@ function proxyDynamic(req, res) {
  */
 function proxyDynamicUpgrade(req, socket, head) {
   const urlObj = new URL(req.url, 'http://placeholder')
-  const rawTarget = urlObj.searchParams.get('target')
-  if (!rawTarget) {
-    socket.destroy()
-    return
-  }
-
-  // Convert ws:/wss: to http:/https: for URL parsing, then use ws/wss port.
-  const httpTarget = rawTarget.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:')
-  const target = parseTarget(httpTarget)
+  const target = parseTarget(urlObj.searchParams.get('target'), true)
   if (!target) {
     socket.destroy()
     return
   }
 
-  // Stream params (interval, tag, etc.) sit on the proxy URL — NOT inside
-  // the `target` param — and must reach the backend. Final path = target's
-  // own search params plus all proxy-level params except `target`.
-  const targetUrl = new URL(rawTarget)
-  const finalUrl = new URL(targetUrl.pathname, 'http://placeholder')
-  for (const [k, v] of targetUrl.searchParams) {
-    finalUrl.searchParams.set(k, v)
-  }
-  // Forward proxy-level stream params (interval, tag, etc.) — skip `target`.
-  for (const [k, v] of urlObj.searchParams) {
-    if (k !== 'target') {
-      finalUrl.searchParams.set(k, v)
-    }
-  }
-  const targetPath = finalUrl.pathname + (finalUrl.search || '')
+  // Proxy-level stream params override target defaults, including repeated keys.
+  urlObj.searchParams.delete('target')
+  for (const key of urlObj.searchParams.keys()) target.searchParams.delete(key)
+  for (const [key, value] of urlObj.searchParams) target.searchParams.append(key, value)
+  const targetPath = target.pathname + target.search
 
   const fwdHeaders = { ...req.headers }
   fwdHeaders.host = target.host
 
-  const proxyReq = httpRequest({
-    hostname: target.hostname,
-    port: target.port || (target.protocol === 'https:' ? 443 : 80),
+  const proxyReq = requestUpstream(target, {
     path: targetPath,
     method: 'GET',
     headers: fwdHeaders,
