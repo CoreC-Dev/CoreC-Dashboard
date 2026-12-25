@@ -70,12 +70,9 @@ export interface RulesListResponse {
 
 export type StatsResponse = EngineStats
 
-// CoreC keeps a bounded in-memory audit log of every tag write — both
-// forward REST API writes and reverse stream ("command") writes — served
-// newest-first, capped server-side (writeAuditCapacity).
-
-/** Origin of an audited write: forward REST API write or reverse stream command write. */
-export const writeAuditSourceSchema = z.enum(['api', 'command'])
+// CoreC serves a bounded, newest-first audit trail of write attempts.
+// Each item in an HTTP batch has its own outcome and provenance.
+export const writeAuditSourceSchema = z.enum(['api', 'api-batch', 'command'])
 
 /**
  * The written value. JSON payloads carry number/bool/string (and null can
@@ -98,7 +95,7 @@ export const writeAuditEntrySchema = z.object({
   /** Present on failed writes. */
   error: z.string().optional(),
   source: writeAuditSourceSchema,
-  /** Originating client address — only set for source="api" writes. */
+  /** Caller address recorded by the HTTP handler for api and api-batch writes. */
   remote: z.string().optional(),
   /**
    * true when the write bypassed the tag's scale/offset inversion:

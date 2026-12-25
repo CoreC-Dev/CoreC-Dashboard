@@ -554,9 +554,10 @@
   },
   "writeHistory": {
     "title": "Write Operation History",
-    "desc": "Every tag write recorded by CoreC — forward API writes and reverse stream commands (newest first, bounded history)",
+    "desc": "Single and batch API writes and commands from transports, newest first. History is bounded.",
     "source": "Source",
     "sourceApi": "API",
+    "sourceApiBatch": "Batch API",
     "sourceCommand": "Command",
     "result": "Result",
     "success": "Success",

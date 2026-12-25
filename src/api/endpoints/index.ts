@@ -337,15 +337,7 @@ export const getDiagnosticsSnapshot = async (
 }
 export const getMetricsText = () => apiRequest<string>('/metrics')
 
-// /version and /healthz/* are PUBLIC CoreC routes (registered outside the
-// auth group); apiRequest still attaches the Bearer token, which the
-// server ignores — the same /corec-proxy routing and header handling as
-// every other endpoint (see getStats / getServerInfo).
-export const getWriteHistory = async (): Promise<WriteHistoryResponse> =>
-  writeHistoryResponseSchema.parse(await apiRequest<unknown>('/write/history'))
-
-// 下列端点封装后端路由，当前调用方见各 feature。
-/** Server-side filtered write history. */
+/** Server-side filtered write history. Pass {} for the unfiltered audit trail. */
 export const getWriteHistoryFiltered = async (params: {
   driver?: string
   tag?: string
@@ -363,6 +355,10 @@ export const getWriteHistoryFiltered = async (params: {
   )
 }
 
+// /version and /healthz/* are PUBLIC CoreC routes (registered outside the
+// auth group); apiRequest still attaches the Bearer token, which the
+// server ignores — the same /corec-proxy routing and header handling as
+// every other endpoint (see getStats / getServerInfo).
 export const getVersion = async (): Promise<VersionResponse> =>
   versionResponseSchema.parse(await apiRequest<unknown>('/version'))
 

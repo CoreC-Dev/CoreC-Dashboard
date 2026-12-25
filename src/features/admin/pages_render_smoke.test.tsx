@@ -60,7 +60,7 @@ vi.mock('@/api/endpoints', () => ({
       '# HELP corec_goroutines Goroutines\ncorec_goroutines 42\n' +
         '# HELP corec_driver_read_total Reads\ncorec_driver_read_total{driver="plc1",type="modbus-tcp"} 100\n',
     ),
-  getWriteHistory: vi.fn().mockResolvedValue({ writes: [], count: 0 }),
+  getWriteHistoryFiltered: vi.fn().mockResolvedValue({ writes: [], count: 0 }),
   getVersion: vi.fn().mockResolvedValue({ version: '0.9.2-mock' }),
   getHealthzLive: vi.fn().mockResolvedValue({ status: 'alive' }),
   getHealthzReady: vi.fn().mockResolvedValue({ ready: true }),

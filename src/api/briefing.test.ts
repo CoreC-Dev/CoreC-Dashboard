@@ -118,6 +118,45 @@ describe('bounded REST recap evidence', () => {
     expect(JSON.stringify(snapshot)).not.toMatch(/private-/)
   })
 
+  it('keeps every write origin and outcome without sending values or client details', async () => {
+    const writes = [
+      { ...write, source: 'api-batch', device: 'private-device', raw: true },
+      { ...write, source: 'api', success: true, error: undefined },
+      { ...write, source: 'command', remote: undefined },
+    ]
+    vi.mocked(apiRequest).mockImplementation(async (path) =>
+      path.startsWith('/write/history') ? { writes, count: writes.length } : responses(path),
+    )
+    const snapshot = await collect()
+    expect(snapshot.coverage.find((item) => item.source === 'write_history')).toMatchObject({
+      available: true,
+      received: 3,
+      in_window: 3,
+      included: 3,
+    })
+    const evidence = snapshot.evidence.filter((item) => item.source === 'write_history')
+    expect(evidence.map((item) => item.values)).toEqual([
+      { driver: 'plc', tag: 'temp', source: 'api-batch', success: false, error: 'timeout' },
+      { driver: 'plc', tag: 'temp', source: 'api', success: true },
+      { driver: 'plc', tag: 'temp', source: 'command', success: false, error: 'timeout' },
+    ])
+    expect(JSON.stringify(snapshot)).not.toContain('private-')
+  })
+
+  it('reports an unknown write origin as an evidence gap, not a partial history', async () => {
+    vi.mocked(apiRequest).mockImplementation(async (path) =>
+      path.startsWith('/write/history')
+        ? { writes: [write, { ...write, source: 'unknown' }], count: 2 }
+        : responses(path),
+    )
+    const snapshot = await collect()
+    expect(snapshot.coverage.find((item) => item.source === 'write_history')).toMatchObject({
+      available: false,
+      included: 0,
+    })
+    expect(snapshot.evidence.some((item) => item.source === 'write_history')).toBe(false)
+  })
+
   it('filters both ends of the fixed window and excludes malformed timestamps', async () => {
     vi.mocked(apiRequest).mockImplementation(async (path) =>
       path.startsWith('/write/history')

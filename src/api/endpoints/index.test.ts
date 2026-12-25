@@ -21,7 +21,7 @@ import {
   getTransport,
   getTransports,
   getVersion,
-  getWriteHistory,
+  getWriteHistoryFiltered,
   patchConfigs,
   postDriverTest,
   postRulesPreview,
@@ -922,10 +922,23 @@ describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
 
 // Each describe also covers a malformed-body rejection next to the happy path.
 
-describe('getWriteHistory (GET /write/history)', () => {
-  it('requests /write/history and parses the newest-first audit entries', async () => {
+describe('getWriteHistoryFiltered (GET /write/history)', () => {
+  it('requests /write/history and parses mixed sources newest first', async () => {
     const history = {
       writes: [
+        {
+          timestamp: '2026-01-01T12:01:00Z',
+          driver: 'plc1',
+          device: '',
+          tag: 'speed',
+          value: 12,
+          type: 'int16',
+          raw: true,
+          success: false,
+          error: 'driver disconnected',
+          source: 'api-batch',
+          remote: '192.168.1.10:51425',
+        },
         {
           timestamp: '2026-01-01T12:00:00.123456789Z',
           driver: 'plc1',
@@ -949,7 +962,7 @@ describe('getWriteHistory (GET /write/history)', () => {
           source: 'command',
         },
       ],
-      count: 2,
+      count: 3,
     }
     mockFetch.mockResolvedValueOnce(
       new Response(JSON.stringify(history), {
@@ -958,10 +971,47 @@ describe('getWriteHistory (GET /write/history)', () => {
       }),
     )
 
-    const result = await getWriteHistory()
+    const result = await getWriteHistoryFiltered({})
 
     expect(result).toEqual(history)
     expectCorecRequest('/corec-proxy/write/history', undefined)
+  })
+
+  it('encodes server filters and preserves an explicit zero limit', async () => {
+    mockFetch.mockResolvedValueOnce(Response.json({ writes: [], count: 0 }))
+    const since = '2026-01-01T12:00:00+08:00'
+    await getWriteHistoryFiltered({ driver: 'plc 1', tag: 'a&b', since, limit: 0 })
+    const url = new URL(mockFetch.mock.calls[0][0], 'http://test')
+    expect(url.pathname).toBe('/corec-proxy/write/history')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      driver: 'plc 1',
+      tag: 'a&b',
+      since,
+      limit: '0',
+    })
+  })
+
+  it('rejects the page if a write has an unknown source', async () => {
+    const entry = {
+      timestamp: '2026-01-01T12:00:00Z',
+      driver: 'plc1',
+      tag: 'temp',
+      value: 1,
+      type: 'float32',
+      success: true,
+    }
+    mockFetch.mockResolvedValueOnce(
+      Response.json({
+        writes: [
+          { ...entry, source: 'api-batch' },
+          { ...entry, source: 'unknown' },
+        ],
+        count: 2,
+      }),
+    )
+    await expect(getWriteHistoryFiltered({})).rejects.toMatchObject({
+      issues: [{ path: ['writes', 1, 'source'] }],
+    })
   })
 
   it('defaults a missing device field to an empty string (tolerant parse)', async () => {
@@ -988,7 +1038,7 @@ describe('getWriteHistory (GET /write/history)', () => {
       ),
     )
 
-    const result = await getWriteHistory()
+    const result = await getWriteHistoryFiltered({})
 
     expect(result.writes[0].device).toBe('')
     expect(result.count).toBe(1)
@@ -1018,7 +1068,7 @@ describe('getWriteHistory (GET /write/history)', () => {
       ),
     )
 
-    await expect(getWriteHistory()).rejects.toThrow()
+    await expect(getWriteHistoryFiltered({})).rejects.toThrow()
   })
 
   it('throws ApiError on a 500 server error', async () => {
@@ -1029,7 +1079,7 @@ describe('getWriteHistory (GET /write/history)', () => {
       }),
     )
 
-    await expect(getWriteHistory()).rejects.toThrow(ApiError)
+    await expect(getWriteHistoryFiltered({})).rejects.toThrow(ApiError)
   })
 
   it('surfaces a 501 from engines without write-history support as ApiError', async () => {
@@ -1044,7 +1094,7 @@ describe('getWriteHistory (GET /write/history)', () => {
 
     let caught: unknown
     try {
-      await getWriteHistory()
+      await getWriteHistoryFiltered({})
     } catch (err) {
       caught = err
     }

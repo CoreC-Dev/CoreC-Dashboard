@@ -554,9 +554,10 @@
   },
   "writeHistory": {
     "title": "写操作历史",
-    "desc": "CoreC 记录的每一次测点写入 — 正向 API 写入与反向流命令（最新在前，历史上限有界）",
+    "desc": "记录 API 单次写入、批量写入和传输通道下发的命令，最新在前，保留条数有限。",
     "source": "来源",
     "sourceApi": "API",
+    "sourceApiBatch": "批量 API",
     "sourceCommand": "命令",
     "result": "结果",
     "success": "成功",

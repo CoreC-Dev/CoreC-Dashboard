@@ -16,7 +16,7 @@ vi.setConfig({ testTimeout: 15_000 })
 
 vi.mock('@/api/endpoints', () => ({
   getMetricsText: vi.fn().mockResolvedValue('corec_goroutines 42\n'),
-  getWriteHistory: vi.fn().mockResolvedValue({ writes: [], count: 0 }),
+  getWriteHistoryFiltered: vi.fn().mockResolvedValue({ writes: [], count: 0 }),
   getVersion: vi.fn().mockResolvedValue({ version: '0.9.2-mock' }),
   getHealthzLive: vi.fn().mockResolvedValue({ status: 'alive' }),
   getHealthzReady: vi.fn().mockResolvedValue({ ready: true }),

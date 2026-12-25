@@ -30,7 +30,6 @@ vi.mock('@/api/endpoints', () => ({
   restoreConfigBackup: vi.fn(),
   getDeadLetters: vi.fn(),
   getMetricsText: vi.fn(),
-  getWriteHistory: vi.fn(),
   getWriteHistoryFiltered: vi.fn(),
   getVersion: vi.fn(),
   getHealthzLive: vi.fn(),
@@ -434,6 +433,7 @@ describe('useWriteHistory — write audit trail', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(api.getWriteHistoryFiltered).toHaveBeenCalledTimes(1)
+    expect(api.getWriteHistoryFiltered).toHaveBeenCalledWith({})
     expect(result.current.data).toEqual(history)
   })
 

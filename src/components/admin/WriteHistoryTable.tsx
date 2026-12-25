@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { TableSkeleton } from '@/components/ui/page-skeleton'
+import { cn } from '@/lib/cn'
 
 /**
  * WriteHistoryTable — the write operation audit trail (GET /write/history):
@@ -25,6 +26,11 @@ const MAX_VISIBLE_ROWS = 100
 
 export const WriteHistoryTable: React.FC = () => {
   const { t } = useTranslation()
+  const sourceLabels = {
+    api: t('writeHistory.sourceApi'),
+    'api-batch': t('writeHistory.sourceApiBatch'),
+    command: t('writeHistory.sourceCommand'),
+  }
   // Server-side truncation: pass limit=MAX_VISIBLE_ROWS so the compliance
   // history arrives already capped.
   const { data, isLoading, isError, error, isFetching, refetch } = useWriteHistory({
@@ -105,21 +111,17 @@ export const WriteHistoryTable: React.FC = () => {
                         {new Date(w.timestamp).toLocaleString()}
                       </td>
                       <td className="px-4 py-2">
-                        {w.source === 'api' ? (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] px-2 py-0 border-status-queued/30 bg-status-queued/10 text-status-queued"
-                          >
-                            {t('writeHistory.sourceApi')}
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] px-2 py-0 border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                          >
-                            {t('writeHistory.sourceCommand')}
-                          </Badge>
-                        )}
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'text-[10px] whitespace-nowrap px-2 py-0',
+                            w.source === 'command'
+                              ? 'border-violet-500/30 bg-violet-500/10 text-violet-600 dark:text-violet-400'
+                              : 'border-status-queued/30 bg-status-queued/10 text-status-queued',
+                          )}
+                        >
+                          {sourceLabels[w.source]}
+                        </Badge>
                       </td>
                       <td className="px-4 py-2 font-mono whitespace-nowrap">
                         <span className="font-semibold text-foreground">{w.driver}</span>
