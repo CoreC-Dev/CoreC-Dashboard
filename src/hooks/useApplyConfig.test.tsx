@@ -32,14 +32,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
-  useConfigStore.setState({
-    workingConfig: null,
-    savedConfig: null,
-    dirty: false,
-    error: null,
-    seedStatus: 'idle',
-    seedError: null,
-  })
+  useConfigStore.getState().reset()
 })
 
 afterEach(() => {
@@ -105,33 +98,22 @@ function mountApplyConfig() {
 
 describe('useApplyConfig — seed guard', () => {
   it('refuses to PUT while the server config failed to load', async () => {
-    // Simulate a working config the user built without any server baseline
-    // (seed failed).
-    useConfigStore.setState({
-      workingConfig: { global: { 'log-level': 'info' } },
-      dirty: true,
-      seedStatus: 'failed',
-      seedError: 'backend restarting',
-    })
-    fetchMock.mockImplementation((_input: unknown, init?: RequestInit) => {
-      if ((init?.method ?? 'GET') === 'PUT') {
-        putCalls.push(String(init?.body ?? ''))
-        return Promise.resolve(new Response('', { status: 200 }))
-      }
-      return Promise.resolve(
-        new Response('{}', { headers: { 'content-type': 'application/json' } }),
-      )
-    })
+    useConfigStore.getState().markSeedFailed('backend restarting')
+    expect(useConfigStore.getState().loadFromYaml('global: { log-level: info }')).toBeNull()
+    const draft = useConfigStore.getState()
+    mockValidateThenPut({ valid: true })
 
     const { result } = mountApplyConfig()
     act(() => {
       result.current.dialogProps.onConfirm()
     })
 
+    expect(result.current.dialogProps.applyError).toBe(i18n.t('configCenter.applyBlockedSeed'))
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(putCalls).toHaveLength(0)
-    expect(result.current.dialogProps.applyError).toBeTruthy()
-    // The store was NOT marked saved — nothing was sent.
-    expect(useConfigStore.getState().dirty).toBe(true)
+    expect(useConfigStore.getState()).toBe(draft)
+    expect(draft.savedConfig).toBeNull()
+    expect(draft.dirty).toBe(true)
   })
 
   it('applies normally once a baseline exists', async () => {

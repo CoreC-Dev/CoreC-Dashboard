@@ -21,20 +21,17 @@ function proposal(path: string, after: unknown): ConfigProposal {
 }
 
 beforeEach(() => {
-  useConfigStore.setState({
-    workingConfig: {
-      drivers: [{ name: 'plc1', type: 'modbus', settings: { timeout: '5s' }, tags: [] }],
-      transports: [],
-      rules: [],
-    } as never,
-    savedConfig: {
-      drivers: [{ name: 'plc1', type: 'modbus', settings: { timeout: '5s' }, tags: [] }],
-      transports: [],
-      rules: [],
-    } as never,
-    dirty: false,
-    error: null,
-  })
+  useConfigStore.getState().reset()
+  const yaml = `
+drivers:
+  - name: plc1
+    type: modbus
+    settings: { timeout: 5s }
+    tags: []
+transports: []
+rules: []
+`
+  expect(useConfigStore.getState().seedFromServer(yaml, '"base"')).toBeNull()
 })
 
 describe('configStore.stageProposal', () => {
@@ -50,10 +47,13 @@ describe('configStore.stageProposal', () => {
     const state = useConfigStore.getState()
     expect(state.workingConfig?.drivers?.[0]?.settings).toMatchObject({ timeout: '10s' })
     expect(state.savedConfig?.drivers?.[0]?.settings).toMatchObject({ timeout: '5s' })
+    expect(state.workingETag).toBe('"base"')
+    expect(state.savedETag).toBe('"base"')
     expect(state.dirty).toBe(true)
   })
 
   it('refuses a secret path without touching either snapshot', () => {
+    const before = useConfigStore.getState()
     const result = useConfigStore
       .getState()
       .stageProposal(proposal('drivers.0.settings.password', 'hunter2'), {
@@ -63,7 +63,9 @@ describe('configStore.stageProposal', () => {
 
     expect(result?.applied).toBe(0)
     expect(result?.skipped).toHaveLength(1)
+    expect(result?.skipped[0].why).toContain('secret path')
     const state = useConfigStore.getState()
+    expect(state).toBe(before)
     expect(JSON.stringify(state.workingConfig)).not.toContain('hunter2')
     expect(state.dirty).toBe(false)
   })

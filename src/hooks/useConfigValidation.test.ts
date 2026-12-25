@@ -34,15 +34,6 @@ const validConfig: CoreCConfig = {
   rules: [{ name: 'r1', match: 'ALL', action: 'forward', target: 'tp1', priority: 100 }],
 }
 
-beforeEach(() => {
-  useConfigStore.setState({
-    workingConfig: null,
-    savedConfig: null,
-    dirty: false,
-    error: null,
-  })
-})
-
 describe('validateFullConfig — the function behind useConfigValidation', () => {
   it('returns valid=true for a well-formed config', () => {
     const result = validateFullConfig(validConfig)
@@ -191,13 +182,12 @@ describe('validateFullConfig — the function behind useConfigValidation', () =>
 })
 
 describe('validateFullConfig — integration with configStore', () => {
+  beforeEach(() => {
+    useConfigStore.getState().reset()
+    useConfigStore.setState({ workingConfig: validConfig, savedConfig: validConfig })
+  })
+
   it('validating the workingConfig after store mutations catches errors', () => {
-    useConfigStore.setState({
-      workingConfig: validConfig,
-      savedConfig: validConfig,
-      dirty: false,
-      error: null,
-    })
     const cfg = useConfigStore.getState().workingConfig!
     expect(validateFullConfig(cfg).valid).toBe(true)
 
@@ -212,12 +202,6 @@ describe('validateFullConfig — integration with configStore', () => {
   })
 
   it('validating after adding a rule with bad target catches the error', () => {
-    useConfigStore.setState({
-      workingConfig: validConfig,
-      savedConfig: validConfig,
-      dirty: false,
-      error: null,
-    })
     useConfigStore.getState().upsertRule({
       name: 'bad-rule',
       match: 'ALL',

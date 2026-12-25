@@ -46,14 +46,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear()
-  useConfigStore.setState({
-    workingConfig: null,
-    savedConfig: null,
-    dirty: false,
-    error: null,
-    seedStatus: 'idle',
-    seedError: null,
-  })
+  useConfigStore.getState().reset()
   useConnectionStore.getState().setConnected(true)
 })
 
@@ -123,6 +116,23 @@ describe('useAutoLoadConfig — seed failure guard', () => {
     expect(useConfigStore.getState().resetToEmpty()).toBe(false)
   })
 
+  it('keeps a draft protected when the first server document cannot be parsed', async () => {
+    useConfigStore.getState().resetToEmpty()
+    useConfigStore.getState().updateNodeField('id', 'draft')
+    mockRaw(() => Promise.resolve(rawResponse('not a mapping')))
+    const { result } = renderHook(() => useAutoLoadConfig(), { wrapper: createWrapper() })
+
+    await waitFor(() => expect(result.current.seedStatus).toBe('failed'))
+    expect(result.current.seedError).toContain('Config root must be a YAML mapping')
+    expect(result.current.seedBlocked).toBe(true)
+    const draft = useConfigStore.getState()
+    expect(draft.resetToEmpty()).toBe(false)
+    expect(useConfigStore.getState()).toBe(draft)
+    expect(draft.workingConfig?.node?.id).toBe('draft')
+    expect(draft.savedConfig).toBeNull()
+    expect(draft.dirty).toBe(true)
+  })
+
   it('shows loading status while the fetch is in flight, then failed', async () => {
     let release: (() => void) | undefined
     mockRaw(
@@ -157,6 +167,7 @@ describe('useAutoLoadConfig — seed failure guard', () => {
     })
     await waitFor(() => expect(result.current.seedStatus).toBe('ready'))
     expect(result.current.seedBlocked).toBe(false)
+    expect(result.current.seedError).toBeNull()
     expect(useConfigStore.getState().savedConfig?.drivers?.[0]?.name).toBe('d1')
   })
 

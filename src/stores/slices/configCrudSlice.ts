@@ -46,7 +46,7 @@ function commit(
   get: () => ConfigStoreState,
   next: CoreCConfig,
 ): void {
-  set({ workingConfig: next, dirty: !configEqual(next, get().savedConfig), error: null })
+  set({ workingConfig: next, dirty: !configEqual(next, get().savedConfig) })
 }
 
 export function createCrudSlice(
@@ -56,10 +56,7 @@ export function createCrudSlice(
   return {
     upsertDriver: (driver: DriverConfig) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
+      if (!workingConfig) return false
       const next = upsertDriver(workingConfig, driver)
       commit(set, get, next)
       return true
@@ -74,10 +71,7 @@ export function createCrudSlice(
 
     upsertTransport: (transport: TransportConfig) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
+      if (!workingConfig) return false
       const next = upsertTransport(workingConfig, transport)
       commit(set, get, next)
       return true
@@ -92,10 +86,7 @@ export function createCrudSlice(
 
     upsertRule: (rule: RuleConfig) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
+      if (!workingConfig) return false
       const next = upsertRule(workingConfig, rule)
       commit(set, get, next)
       return true
@@ -110,10 +101,7 @@ export function createCrudSlice(
 
     upsertRuleProvider: (provider: RuleProviderConfig) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
+      if (!workingConfig) return false
       const next = upsertRuleProvider(workingConfig, provider)
       commit(set, get, next)
       return true
@@ -128,15 +116,9 @@ export function createCrudSlice(
 
     upsertRuleGroup: (name: string, rules: RuleConfig[]) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
-      if (!name.trim()) {
-        set({ error: 'Rule group name cannot be empty' })
-        return false
-      }
-      const next = upsertRuleGroup(workingConfig, name.trim(), rules)
+      const groupName = name.trim()
+      if (!workingConfig || !groupName) return false
+      const next = upsertRuleGroup(workingConfig, groupName, rules)
       commit(set, get, next)
       return true
     },
@@ -150,10 +132,7 @@ export function createCrudSlice(
 
     upsertDerivedTag: (tag: DerivedTagConfig) => {
       const { workingConfig } = get()
-      if (!workingConfig) {
-        set({ error: 'No working config loaded' })
-        return false
-      }
+      if (!workingConfig) return false
       const next = upsertDerivedTag(workingConfig, tag)
       commit(set, get, next)
       return true

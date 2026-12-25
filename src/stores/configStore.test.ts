@@ -81,16 +81,12 @@ const newRule: RuleConfig = {
 }
 
 beforeEach(() => {
-  // Reset store to a clean state before each test.
-  useConfigStore.setState({
-    workingConfig: null,
-    savedConfig: null,
-    dirty: false,
-    error: null,
-    seedStatus: 'idle',
-    seedError: null,
-  })
+  useConfigStore.getState().reset()
 })
+
+function loadBaseConfig() {
+  useConfigStore.setState({ workingConfig: baseConfig, savedConfig: baseConfig })
+}
 
 describe('configStore — loading', () => {
   it('loadFromYaml parses YAML and sets working+saved', () => {
@@ -106,19 +102,41 @@ drivers:
         address: "40001"
         type: float32
 `
-    useConfigStore.getState().loadFromYaml(yaml)
+    expect(useConfigStore.getState().loadFromYaml(yaml, '"base"')).toBeNull()
     const s = useConfigStore.getState()
     expect(s.workingConfig?.global?.['log-level']).toBe('debug')
     expect(s.workingConfig?.drivers?.[0]?.name).toBe('d1')
+    expect(s.savedConfig).toEqual(s.workingConfig)
+    expect(s.workingETag).toBe('"base"')
+    expect(s.savedETag).toBe('"base"')
     expect(s.dirty).toBe(false)
   })
 
-  it('loadFromYaml sets error on invalid YAML', () => {
-    useConfigStore.getState().loadFromYaml('{ invalid yaml: : :')
-    const s = useConfigStore.getState()
-    expect(s.workingConfig).toBeNull()
-    expect(s.error).toBeTruthy()
+  it('loadFromYaml returns a parse error without creating an initial baseline', () => {
+    const before = useConfigStore.getState()
+    expect(before.loadFromYaml('{ invalid yaml: : :', '"invalid"')).toMatch(/\S/)
+    expect(useConfigStore.getState()).toBe(before)
+    expect(before.workingConfig).toBeNull()
+    expect(before.savedConfig).toBeNull()
   })
+
+  it.each(['loadFromYaml', 'replaceFromServer'] as const)(
+    '%s returns the parser error and preserves the draft, baseline and revisions',
+    (load) => {
+      const store = useConfigStore.getState()
+      expect(store.seedFromServer('global: { log-level: info }', '"base"')).toBeNull()
+      expect(store.loadFromYaml('global: { log-level: warn }', '"draft"')).toBeNull()
+      const before = useConfigStore.getState()
+      const error = before[load]('not a mapping', '"invalid"')
+      expect(error).toContain('Config root must be a YAML mapping')
+      expect(useConfigStore.getState()).toBe(before)
+      expect(before.workingConfig?.global?.['log-level']).toBe('warn')
+      expect(before.savedConfig?.global?.['log-level']).toBe('info')
+      expect(before.workingETag).toBe('"draft"')
+      expect(before.savedETag).toBe('"base"')
+      expect(before.dirty).toBe(true)
+    },
+  )
 
   it('resetToEmpty starts a fresh empty config marked dirty', () => {
     // Default seedStatus 'idle' (auto-load not started) must not block the
@@ -132,26 +150,43 @@ drivers:
 
   it('resetToEmpty is blocked while the server config is still loading', () => {
     useConfigStore.getState().markSeedLoading()
-    const ok = useConfigStore.getState().resetToEmpty()
-    expect(ok).toBe(false)
     const s = useConfigStore.getState()
-    // Nothing was created — the next Apply cannot wipe the control plane.
+    expect(s.resetToEmpty()).toBe(false)
+    expect(useConfigStore.getState()).toBe(s)
     expect(s.workingConfig).toBeNull()
     expect(s.savedConfig).toBeNull()
     expect(s.dirty).toBe(false)
-    expect(s.error).toBeTruthy()
+    expect(s.seedError).toBeNull()
   })
 
   it('resetToEmpty is blocked after the server config failed to load', () => {
     useConfigStore.getState().markSeedFailed('backend restarting')
-    const ok = useConfigStore.getState().resetToEmpty()
-    expect(ok).toBe(false)
-    expect(useConfigStore.getState().workingConfig).toBeNull()
-    expect(useConfigStore.getState().seedError).toBe('backend restarting')
-    expect(useConfigStore.getState().error).toBe('backend restarting')
+    const s = useConfigStore.getState()
+    expect(s.resetToEmpty()).toBe(false)
+    expect(useConfigStore.getState()).toBe(s)
+    expect(s.workingConfig).toBeNull()
+    expect(s.savedConfig).toBeNull()
+    expect(s.seedError).toBe('backend restarting')
+    expect(isSeedBlocked(s)).toBe(true)
   })
 
-  it('resetToEmpty is allowed once the seed succeeded (ready + baseline)', () => {
+  it('rejects upserts without creating a draft or overwriting a seed failure', () => {
+    useConfigStore.getState().markSeedFailed('backend restarting')
+    const s = useConfigStore.getState()
+    const tag = { name: 'derived', expr: 'temperature + 1', type: 'float32', interval: '1s' }
+    expect(s.upsertDriver(newDriver)).toBe(false)
+    expect(s.upsertTransport(newTransport)).toBe(false)
+    expect(s.upsertRule(newRule)).toBe(false)
+    expect(s.upsertRuleProvider({ name: 'x', type: 'file', path: '/x.yaml' })).toBe(false)
+    expect(s.upsertRuleGroup('group', [])).toBe(false)
+    expect(s.upsertDerivedTag(tag)).toBe(false)
+    expect(useConfigStore.getState()).toBe(s)
+    expect(s.seedError).toBe('backend restarting')
+    expect(s.workingConfig).toBeNull()
+    expect(s.dirty).toBe(false)
+  })
+
+  it('resetToEmpty is allowed when the seed status is ready', () => {
     useConfigStore.getState().markSeedReady()
     const ok = useConfigStore.getState().resetToEmpty()
     expect(ok).toBe(true)
@@ -176,16 +211,13 @@ drivers:
   })
 
   it('resetToEmpty preserves global from savedConfig', () => {
-    useConfigStore.setState({
-      workingConfig: null,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-    useConfigStore.getState().resetToEmpty()
+    useConfigStore.setState({ savedConfig: baseConfig, savedETag: '"base"' })
+    expect(useConfigStore.getState().resetToEmpty()).toBe(true)
     const s = useConfigStore.getState()
     expect(s.workingConfig).toEqual({ global: baseConfig.global })
     expect(s.savedConfig).toEqual(baseConfig)
+    expect(s.workingETag).toBe('"base"')
+    expect(s.savedETag).toBe('"base"')
     expect(s.dirty).toBe(true)
   })
 
@@ -205,51 +237,37 @@ global:
   })
 
   it('seedFromServer backfills savedConfig and merges global in race condition', () => {
-    // Simulate: resetToEmpty ran before auto-load completed
-    useConfigStore.setState({
-      workingConfig: {},
-      savedConfig: null,
-      dirty: true,
-      error: null,
-    })
+    expect(useConfigStore.getState().resetToEmpty()).toBe(true)
+    expect(useConfigStore.getState().upsertDriver(newDriver)).toBe(true)
     const yaml = `
 global:
   api:
     listen: ':9090'
     secret: secret123
 `
-    useConfigStore.getState().seedFromServer(yaml)
+    expect(useConfigStore.getState().seedFromServer(yaml, '"base"')).toBeNull()
     const s = useConfigStore.getState()
     expect(s.savedConfig?.global?.api?.listen).toBe(':9090')
     expect(s.workingConfig?.global?.api?.listen).toBe(':9090')
+    expect(s.workingConfig?.global?.api?.secret).toBe('secret123')
+    expect(s.workingConfig?.drivers).toEqual([newDriver])
+    expect(s.savedConfig?.drivers).toBeUndefined()
+    expect(s.workingETag).toBe('"base"')
+    expect(s.savedETag).toBe('"base"')
+    expect(s.dirty).toBe(true)
   })
 
   it('seedFromServer is a no-op when both working and saved are set', () => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-    const yaml = `
-global:
-  log-level: debug
-`
-    useConfigStore.getState().seedFromServer(yaml)
-    // Should not override existing config
-    expect(useConfigStore.getState().workingConfig).toEqual(baseConfig)
+    loadBaseConfig()
+    const before = useConfigStore.getState()
+    expect(before.seedFromServer('global: { log-level: debug }', '"later"')).toBeNull()
+    expect(useConfigStore.getState()).toBe(before)
+    expect(before.workingConfig).toEqual(baseConfig)
   })
 })
 
 describe('configStore — driver CRUD', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('upsertDriver adds a new driver and marks dirty', () => {
     const ok = useConfigStore.getState().upsertDriver(newDriver)
@@ -297,14 +315,7 @@ describe('configStore — driver CRUD', () => {
 })
 
 describe('configStore — transport CRUD', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('upsertTransport adds a new transport and marks dirty', () => {
     const ok = useConfigStore.getState().upsertTransport(newTransport)
@@ -320,14 +331,7 @@ describe('configStore — transport CRUD', () => {
 })
 
 describe('configStore — rule CRUD', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('upsertRule adds a new rule and marks dirty', () => {
     const ok = useConfigStore.getState().upsertRule(newRule)
@@ -343,14 +347,7 @@ describe('configStore — rule CRUD', () => {
 })
 
 describe('configStore — save / revert', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('markSaved clears dirty and snapshots working as saved', () => {
     useConfigStore.getState().upsertDriver(newDriver)
@@ -366,11 +363,14 @@ describe('configStore — save / revert', () => {
     useConfigStore.getState().upsertDriver(newDriver)
     expect(useConfigStore.getState().workingConfig?.drivers).toHaveLength(2)
 
+    useConfigStore.setState({ workingETag: '"draft"', savedETag: '"base"' })
     useConfigStore.getState().revert()
     const s = useConfigStore.getState()
     expect(s.workingConfig?.drivers).toHaveLength(1)
+    expect(s.workingConfig).toEqual(s.savedConfig)
+    expect(s.workingConfig).not.toBe(s.savedConfig)
+    expect(s.workingETag).toBe('"base"')
     expect(s.dirty).toBe(false)
-    expect(s.error).toBeNull()
   })
 
   it('revert on never-saved config clears working to null', () => {
@@ -383,14 +383,7 @@ describe('configStore — save / revert', () => {
 })
 
 describe('configStore — rule provider CRUD', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('findRuleProvider locates by name', () => {
     const p = useConfigStore.getState().findRuleProvider('external-rules')
@@ -453,14 +446,7 @@ describe('configStore — rule provider CRUD', () => {
 })
 
 describe('configStore — rule group CRUD', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('findRuleGroup locates by name and returns rules array', () => {
     const rules = useConfigStore.getState().findRuleGroup('filter-group')
@@ -491,10 +477,14 @@ describe('configStore — rule group CRUD', () => {
     expect(rules?.[0]?.name).toBe('replaced')
   })
 
-  it('upsertRuleGroup returns false for empty name', () => {
-    const ok = useConfigStore.getState().upsertRuleGroup('  ', [])
-    expect(ok).toBe(false)
-    expect(useConfigStore.getState().error).toBeTruthy()
+  it('upsertRuleGroup rejects an empty name without changing the draft', () => {
+    useConfigStore.getState().upsertDriver(newDriver)
+    const before = useConfigStore.getState()
+    expect(before.upsertRuleGroup('  ', [])).toBe(false)
+    expect(useConfigStore.getState()).toBe(before)
+    expect(before.workingConfig?.['rule-groups']).toEqual(baseConfig['rule-groups'])
+    expect(before.findDriver(newDriver.name)).toEqual(newDriver)
+    expect(before.dirty).toBe(true)
   })
 
   it('upsertRuleGroup trims the group name', () => {
@@ -529,14 +519,7 @@ describe('configStore — rule group CRUD', () => {
 })
 
 describe('configStore — field-level updates', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('updateGlobalField sets a top-level global field', () => {
     useConfigStore.getState().updateGlobalField('log-level', 'debug')
@@ -613,12 +596,12 @@ drivers:
 `
 
   it('keeps unapplied form edits pending when the applied YAML does not include them', () => {
-    useConfigStore.getState().seedFromServer(serverYaml)
+    useConfigStore.getState().seedFromServer(serverYaml, '"base"')
     // Form-side edit not present in the YAML that will be applied.
     useConfigStore.getState().updateGlobalField('engine.workers', 8)
     expect(useConfigStore.getState().dirty).toBe(true)
 
-    useConfigStore.getState().markSavedFromYaml(yamlModeEdit)
+    expect(useConfigStore.getState().markSavedFromYaml(yamlModeEdit, '"applied"')).toBeNull()
 
     const s = useConfigStore.getState()
     // The applied YAML is the server truth → saved baseline.
@@ -626,8 +609,9 @@ drivers:
     expect(s.savedConfig?.global?.engine?.workers).toBeUndefined()
     // The form edit was never sent — it must survive as a pending edit.
     expect(s.workingConfig?.global?.engine?.workers).toBe(8)
+    expect(s.workingETag).toBe('"base"')
+    expect(s.savedETag).toBe('"applied"')
     expect(s.dirty).toBe(true)
-    expect(s.error).toBeNull()
   })
 
   it('adopts the applied YAML on both sides when the form has no divergent edits', () => {
@@ -663,28 +647,22 @@ drivers:
   })
 
   it('changes nothing and reports the error when the applied YAML cannot be parsed', () => {
-    useConfigStore.getState().seedFromServer(serverYaml)
+    useConfigStore.getState().seedFromServer(serverYaml, '"base"')
     useConfigStore.getState().updateGlobalField('engine.workers', 8)
-    const err = useConfigStore.getState().markSavedFromYaml('{ not yaml : :')
-    expect(err).toBeTruthy()
+    const before = useConfigStore.getState()
+    expect(before.markSavedFromYaml('{ not yaml : :', '"invalid"')).toMatch(/\S/)
     const s = useConfigStore.getState()
-    // State untouched: the pending edit and the old baseline remain.
+    expect(s).toBe(before)
     expect(s.workingConfig?.global?.engine?.workers).toBe(8)
     expect(s.savedConfig?.global?.['log-level']).toBe('info')
+    expect(s.workingETag).toBe('"base"')
+    expect(s.savedETag).toBe('"base"')
     expect(s.dirty).toBe(true)
-    expect(s.error).toBeTruthy()
   })
 })
 
 describe('configStore — YAML output', () => {
-  beforeEach(() => {
-    useConfigStore.setState({
-      workingConfig: baseConfig,
-      savedConfig: baseConfig,
-      dirty: false,
-      error: null,
-    })
-  })
+  beforeEach(loadBaseConfig)
 
   it('getWorkingYaml produces valid YAML with correct content', () => {
     const yaml = useConfigStore.getState().getWorkingYaml()

@@ -63,8 +63,6 @@ export interface ConfigStoreState {
   savedConfig: CoreCConfig | null
   /** True when workingConfig differs from savedConfig (has unsaved changes). */
   dirty: boolean
-  /** Error message from the last failed operation (parse error, etc.). */
-  error: string | null
   /** Status of the auto-seed from GET /configs/raw. The
    * store owns it so every "Create"/"Apply" entry — on any admin page —
    * can consult one shared truth about whether the server config was
@@ -145,7 +143,7 @@ export interface ConfigStoreState {
   markSavedFromYaml: (yaml: string, etag?: string) => string | null
   /** Discard working changes, revert to the last saved config. */
   revert: () => void
-  /** Reset the store to its initial empty state (clears working + saved config, dirty, error). */
+  /** Reset the store to its initial empty state. */
   reset: () => void
 
   // Derived getters are not reactive; call on demand.
@@ -171,16 +169,13 @@ export interface ConfigStoreState {
 }
 
 export const useConfigStore = create<ConfigStoreState>((set, get) => {
-  // Commit a new working config: swap it in, recompute dirty against the last
-  // saved snapshot, and clear any prior error.
   const commit = (next: CoreCConfig): void =>
-    set({ workingConfig: next, dirty: !configEqual(next, get().savedConfig), error: null })
+    set({ workingConfig: next, dirty: !configEqual(next, get().savedConfig) })
 
   return {
     workingConfig: null,
     savedConfig: null,
     dirty: false,
-    error: null,
     seedStatus: 'idle',
     seedError: null,
 
@@ -193,13 +188,10 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
           workingConfig: config,
           workingETag: etag,
           dirty: !configEqual(config, savedConfig),
-          error: null,
         })
         return null
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        set({ error: message })
-        return message
+        return err instanceof Error ? err.message : String(err)
       }
     },
 
@@ -212,15 +204,10 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
           workingETag: etag,
           savedETag: etag,
           dirty: false,
-          error: null,
         })
         return null
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        set({
-          error: message,
-        })
-        return message
+        return err instanceof Error ? err.message : String(err)
       }
     },
 
@@ -243,15 +230,10 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         parsed.data.changes,
       )
       if (!config) return null
-      set({
-        workingConfig: config as typeof working,
-        dirty: !configEqual(config as typeof working, get().savedConfig),
-        error: null,
-      })
-      return {
-        applied: outcomes.filter((o) => o.applied).length,
-        skipped: outcomes.filter((o) => !o.applied),
-      }
+      const skipped = outcomes.filter((outcome) => !outcome.applied)
+      const applied = outcomes.length - skipped.length
+      if (applied > 0) commit(config as typeof working)
+      return { applied, skipped }
     },
 
     seedFromServer: (yaml, etag) => {
@@ -267,39 +249,21 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
           savedConfig: config,
           workingETag: etag,
           savedETag: etag,
-          error: null,
         })
         return null
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        set({ error: message })
-        return message
+        return err instanceof Error ? err.message : String(err)
       }
     },
 
     resetToEmpty: () => {
-      const { savedConfig, seedStatus, seedError } = get()
-      if (isSeedBlocked({ savedConfig, seedStatus })) {
-        // The server config was never loaded (fetch in flight or
-        // failed) and there is no baseline. Starting an empty working
-        // config here would let the next Apply PUT a near-empty document
-        // and silently shut down the running control plane. Block instead.
-        set({
-          error:
-            seedError ??
-            (seedStatus === 'loading'
-              ? 'server config is still loading'
-              : 'server config could not be loaded'),
-        })
-        return false
-      }
-      const global = savedConfig?.global
+      const state = get()
+      if (isSeedBlocked(state)) return false
+      const global = state.savedConfig?.global
       set({
         workingConfig: global ? { global } : {},
-        workingETag: get().savedETag,
-        savedConfig,
+        workingETag: state.savedETag,
         dirty: true,
-        error: null,
       })
       return true
     },
@@ -356,7 +320,6 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         workingConfig: nextWorking,
         savedConfig: nextSaved,
         dirty: !configEqual(nextWorking, nextSaved),
-        error: null,
       })
     },
 
@@ -391,31 +354,27 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
             workingETag: etag,
             savedETag: etag,
             dirty: false,
-            error: null,
           })
         } else {
           // Form edits exist that the applied YAML does not include. Keep
           // them in the working config and only move the saved baseline.
-          set({ savedConfig: applied, savedETag: etag, dirty: true, error: null })
+          set({ savedConfig: applied, savedETag: etag, dirty: true })
         }
         return null
       } catch (err: unknown) {
         // The server accepted the config but our parser rejects it (schema
         // skew). Change nothing: keeping the stale baseline means the next
         // apply diff shows MORE changes, which is the safe direction.
-        const message = err instanceof Error ? err.message : String(err)
-        set({ error: message })
-        return message
+        return err instanceof Error ? err.message : String(err)
       }
     },
 
     revert: () => {
-      const { savedConfig } = get()
+      const { savedConfig, savedETag } = get()
       set({
         workingConfig: savedConfig ? structuredClone(savedConfig) : null,
-        workingETag: get().savedETag,
+        workingETag: savedETag,
         dirty: false,
-        error: null,
       })
     },
 
@@ -426,7 +385,6 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         workingETag: undefined,
         savedETag: undefined,
         dirty: false,
-        error: null,
         seedStatus: 'idle',
         seedError: null,
       })
