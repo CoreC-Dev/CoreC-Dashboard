@@ -106,6 +106,7 @@ export const ConfigCenterPage: React.FC = () => {
     yamlApplyOpen,
     setYamlApplyOpen,
     yamlApplyError,
+    yamlConflict,
     yamlApplyWarnings,
     handleYamlApplyConfirm,
   } = useConfigCenter()
@@ -295,7 +296,8 @@ export const ConfigCenterPage: React.FC = () => {
       <ConfigApplyConfirmationDialog
         open={yamlApplyOpen}
         onOpenChange={(v) => !yamlApplying && setYamlApplyOpen(v)}
-        beforeYaml={getSavedYaml()}
+        conflict={yamlConflict.active}
+        beforeYaml={yamlConflict.yaml ?? getSavedYaml()}
         afterYaml={yamlContent}
         applying={yamlApplying}
         onConfirm={handleYamlApplyConfirm}
@@ -303,7 +305,7 @@ export const ConfigCenterPage: React.FC = () => {
         applyError={yamlApplyError ?? undefined}
       />
 
-      {/* Loading a template or file replaces both sides wholesale;
+      {/* Loading from the server, a template or a file replaces both sides wholesale;
            when unapplied edits exist the operator confirms the discard first
            (same DiscardChangesDialog as the banner's Discard button). */}
       <DiscardChangesDialog

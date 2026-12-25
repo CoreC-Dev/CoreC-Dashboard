@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
 import { useUpdateConfig, useValidateConfig } from '@/api/hooks'
 import type { ConfigMode } from '@/hooks/useConfigCenter'
+import { isConfigConflict, useConfigConflict } from '@/hooks/useConfigConflict'
 import type { StatusMessage } from '@/hooks/useStatusMessage'
 import { yamlDiffersFromConfig } from '@/lib/configYaml'
 import { useConfigHistoryStore } from '@/stores/configHistoryStore'
@@ -30,6 +31,8 @@ import { isSeedBlocked, useConfigStore } from '@/stores/configStore'
 interface YamlApplyFlowOptions {
   /** Current Monaco editor content (the YAML that would be PUT). */
   yamlContent: string
+  /** Null until the editor has a known server snapshot (possibly unversioned). */
+  baseline: { etag?: string } | null
   /** Setter for the editor content (used by the bridge "keep form" choice). */
   setYamlContent: (yaml: string) => void
   /** Current editing mode. */
@@ -44,13 +47,14 @@ interface YamlApplyFlowOptions {
   setStatusMsg: (msg: StatusMessage) => void
   /** Called with the applied YAML after a successful apply (caller refetches
    *  the overview and re-anchors its diff preview baseline). */
-  onApplied: (appliedYaml: string) => void
+  onApplied: (appliedYaml: string, etag?: string) => void
 }
 
 export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
   const { yamlContent, setYamlContent, mode, setMode, loadFromYaml, getWorkingYaml } = options
   const { t } = useTranslation()
   const updateMutation = useUpdateConfig()
+  const conflict = useConfigConflict(updateMutation)
   const validateConfig = useValidateConfig()
   const addSnapshot = useConfigHistoryStore((s) => s.addSnapshot)
   const markSavedFromYaml = useConfigStore((s) => s.markSavedFromYaml)
@@ -113,11 +117,12 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
   const bridgeCancel = () => setBridgeTarget(null)
 
   const handleHotReload = () => {
+    updateMutation.reset()
     setYamlApplyError(null)
     // Never offer the hot-reload path while the server config is
     // unknown: the PUT would replace a config we could never show a diff
     // for (the editor would still hold DEFAULT_SAMPLE_YAML).
-    if (isSeedBlocked(useConfigStore.getState())) {
+    if (!options.baseline || isSeedBlocked(useConfigStore.getState())) {
       options.setStatusMsg({ type: 'error', text: t('configCenter.applyBlockedSeed') })
       return
     }
@@ -141,7 +146,8 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
     // Belt-and-braces: the entry guard above should have blocked this
     // path already, but the confirm handler must never PUT against an
     // unknown server config either.
-    if (isSeedBlocked(useConfigStore.getState())) {
+    if (conflict.active || serverValidating || updateMutation.isPending) return
+    if (!options.baseline || isSeedBlocked(useConfigStore.getState())) {
       setYamlApplyError(t('configCenter.applyBlockedSeed'))
       return
     }
@@ -169,12 +175,15 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
       setServerValidating(false)
     }
     try {
-      await updateMutation.mutateAsync({ payload: yamlContent })
+      const etag = await updateMutation.mutateAsync({
+        payload: yamlContent,
+        ifMatch: options.baseline.etag,
+      })
       addSnapshot(yamlContent)
       setYamlApplyOpen(false)
       // Record what the SERVER actually accepted as the saved baseline.
       // Divergent edits stay pending (dirty).
-      const syncErr = markSavedFromYaml(yamlContent)
+      const syncErr = markSavedFromYaml(yamlContent, etag)
       if (syncErr) {
         options.setStatusMsg({
           type: 'error',
@@ -183,9 +192,13 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
       } else {
         options.setStatusMsg({ type: 'success', text: t('config.reloadSuccess') })
       }
-      options.onApplied(yamlContent)
+      options.onApplied(yamlContent, etag)
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t('config.reloadFailed')
+      const msg = isConfigConflict(err)
+        ? t('configCenter.conflict')
+        : err instanceof Error
+          ? err.message
+          : t('config.reloadFailed')
       setYamlApplyError(msg || t('config.reloadFailed'))
     }
   }
@@ -197,7 +210,8 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
     yamlApplying: serverValidating || updateMutation.isPending,
     yamlApplyOpen,
     setYamlApplyOpen,
-    yamlApplyError,
+    yamlConflict: conflict,
+    yamlApplyError: conflict.active ? conflict.message : yamlApplyError,
     yamlApplyWarnings: yamlApplyWarnings ?? undefined,
     handleYamlApplyConfirm,
     requestModeSwitch,

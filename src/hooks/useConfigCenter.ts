@@ -5,9 +5,9 @@
  * server load, dry-run validation, change history, and the debounced diff
  * preview.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useConfigRaw, useConfigs, usePatchConfig, useValidateConfig } from '@/api/hooks'
+import { useConfigSnapshot, useConfigs, usePatchConfig, useValidateConfig } from '@/api/hooks'
 import { useApplyConfig } from '@/hooks/useApplyConfig'
 import { useConfigCenterLoads } from '@/hooks/useConfigCenterLoads'
 import { type ConfigSnapshot, useConfigHistory } from '@/hooks/useConfigHistory'
@@ -50,14 +50,15 @@ export function useConfigCenter() {
   // updateMutation lives in useYamlApplyFlow and is re-exported below
   // for the page's pending-state props.
   // Full config from GET /configs/raw + server-side dry-run.
-  const rawConfigQuery = useConfigRaw()
+  const rawConfigQuery = useConfigSnapshot()
   const validateMutation = useValidateConfig()
 
   const configDirty = useConfigStore((s) => s.dirty)
   const getWorkingYaml = useConfigStore((s) => s.getWorkingYaml)
   const getSavedYaml = useConfigStore((s) => s.getSavedYaml)
   const markSaved = useConfigStore((s) => s.markSaved)
-  const loadFromYaml = useConfigStore((s) => s.loadFromYaml)
+  const importYaml = useConfigStore((s) => s.loadFromYaml)
+  const replaceFromServer = useConfigStore((s) => s.replaceFromServer)
   const applyGlobalPatch = useConfigStore((s) => s.applyGlobalPatch)
   const seedFromServer = useConfigStore((s) => s.seedFromServer)
   const revertConfig = useConfigStore((s) => s.revert)
@@ -95,20 +96,29 @@ export function useConfigCenter() {
   // successful PUT /configs.
   const { history } = useConfigHistory()
   const [diffOpen, setDiffOpen] = useState(true)
-  // Guards one-time auto-load of the live server config into the editor on
-  // first successful fetch, so operators see the actual running config
-  // instead of DEFAULT_SAMPLE_YAML without a manual "Load from Server" click.
-  const [autoLoaded, setAutoLoaded] = useState(false)
+  const [yamlBaseline, setYamlBaseline] = useState<{ yaml: string; etag?: string } | null>(null)
+  const [confirmServerLoad, setConfirmServerLoad] = useState(false)
+  const loadFromYaml = (text: string) =>
+    yamlBaseline ? importYaml(text, yamlBaseline.etag) : t('configCenter.applyBlockedSeed')
   // Persistent dry-run validation result. Unlike statusMsg it does NOT
   // auto-dismiss: server-side warnings/errors stay readable.
   const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null)
   // Every editor content change (user keystroke or programmatic load) goes
   // through this wrapper so a stale validation result never outlives its
   // YAML. Exposed to the page as `setYamlContent`.
+  const currentYaml = useRef(DEFAULT_SAMPLE_YAML)
   const applyYamlContent = useCallback((text: string) => {
+    currentYaml.current = text
     setYamlContent(text)
     setDryRunResult(null)
   }, [])
+
+  // Copying a form draft also copies its origin, not the latest query version.
+  const syncFormToYaml = (yaml: string) => {
+    const draft = useConfigStore.getState()
+    setYamlBaseline({ yaml: draft.getSavedYaml() ?? '', etag: draft.workingETag })
+    applyYamlContent(yaml)
+  }
 
   // YAML-mode apply flow: apply dialog + form↔YAML divergence bridge/guard +
   // seed guard, from useYamlApplyFlow.
@@ -118,6 +128,7 @@ export function useConfigCenter() {
     yamlApplyOpen,
     setYamlApplyOpen,
     yamlApplyError,
+    yamlConflict,
     yamlApplyWarnings,
     handleYamlApplyConfirm,
     requestModeSwitch,
@@ -131,13 +142,15 @@ export function useConfigCenter() {
     handleHotReload,
   } = useYamlApplyFlow({
     yamlContent,
-    setYamlContent: applyYamlContent,
+    baseline: yamlBaseline,
+    setYamlContent: syncFormToYaml,
     mode,
     setMode,
     loadFromYaml,
     getWorkingYaml,
     setStatusMsg,
-    onApplied: () => {
+    onApplied: (yaml, etag) => {
+      if (currentYaml.current === yaml) setYamlBaseline({ yaml, etag })
       refetch()
     },
   })
@@ -145,7 +158,7 @@ export function useConfigCenter() {
   // Editor dirty = semantically differs from the server config (parse both
   // sides); together with the form-side dirty flag drives the beforeunload
   // guard.
-  const serverRawYaml = rawConfigQuery.data
+  const serverRawYaml = yamlBaseline?.yaml
   const editorDirty = useMemo(() => {
     if (!serverRawYaml?.trim()) return false
     try {
@@ -155,7 +168,7 @@ export function useConfigCenter() {
       return true
     }
   }, [debouncedYaml, serverRawYaml])
-  const hasPendingEdits = () => configDirty || editorDirty
+  const hasPendingEdits = () => configDirty || editorDirty || yamlContent !== debouncedYaml
   // Template/file loading with the discard confirmation (useConfigCenterLoads).
   const {
     templatePickerOpen,
@@ -184,20 +197,14 @@ export function useConfigCenter() {
     return () => window.removeEventListener('beforeunload', handler, { capture: true })
   }, [guardActive])
 
-  // Auto-load the live server config into the editor on first successful
-  // fetch. The autoLoaded guard ensures we only auto-populate once (on
-  // mount), not on every refetch, so subsequent manual edits are not
-  // clobbered by background revalidations.
+  // Query refreshes are not edits. Only populate an untouched editor once.
   useEffect(() => {
-    if (autoLoaded) return
-    const yamlText = rawConfigQuery.data
-    if (!yamlText?.trim()) return
-    setAutoLoaded(true)
-    applyYamlContent(yamlText)
-    seedFromServer(yamlText)
-    // applyYamlContent is a setState-only useCallback (stable identity);
-    // the one-shot autoLoaded guard keeps this effect from re-firing.
-  }, [rawConfigQuery.data, seedFromServer, autoLoaded, applyYamlContent])
+    const snapshot = rawConfigQuery.data
+    if (yamlBaseline || !snapshot?.yaml.trim() || yamlContent !== DEFAULT_SAMPLE_YAML) return
+    setYamlBaseline(snapshot)
+    applyYamlContent(snapshot.yaml)
+    seedFromServer(snapshot.yaml, snapshot.etag)
+  }, [rawConfigQuery.data, seedFromServer, yamlBaseline, yamlContent, applyYamlContent])
 
   // "Import YAML → Form": parse the current Monaco editor content into the
   // configStore so the structured editors (Global/Node/Drivers/etc.) reflect
@@ -218,7 +225,7 @@ export function useConfigCenter() {
   const handleSyncFormToYaml = () => {
     const yaml = getWorkingYaml()
     if (yaml) {
-      applyYamlContent(yaml)
+      syncFormToYaml(yaml)
       setStatusMsg({ type: 'success', text: t('config.syncFormSuccess') })
       setMode('yaml')
     } else {
@@ -280,23 +287,34 @@ export function useConfigCenter() {
   // "Load from Server": fetch the live server config (GET
   // /configs/raw, plaintext per the backend contract) into both the YAML
   // editor and the configStore so the operator edits the REAL configuration.
-  const handleLoadFromServer = () => {
+  const loadServerSnapshot = () => {
+    setConfirmServerLoad(false)
     setStatusMsg(null)
     // Trigger a fresh fetch (refetch ignores stale cache so the editor shows
     // the current state, not a cached copy from before a PUT).
+    const working = useConfigStore.getState().workingConfig
     void rawConfigQuery
-      .refetch()
-      .then((res) => {
-        const yamlText = res.data
-        if (!yamlText?.trim()) {
+      .refetch({ throwOnError: true })
+      .then(({ data }) => {
+        // A discard confirmation applies only to the drafts the operator saw.
+        if (
+          currentYaml.current !== yamlContent ||
+          working !== useConfigStore.getState().workingConfig
+        ) {
+          setConfirmServerLoad(true)
+          return
+        }
+        if (!data?.yaml.trim()) {
           setStatusMsg({ type: 'error', text: t('config.loadFromServerEmpty') })
           return
         }
-        applyYamlContent(yamlText)
-        const err = loadFromYaml(yamlText)
+        const err = replaceFromServer(data.yaml, data.etag)
         if (err) {
           setStatusMsg({ type: 'error', text: t('config.importYamlFailed', { error: err }) })
         } else {
+          setYamlBaseline(data)
+          applyYamlContent(data.yaml)
+          updateMutation.reset()
           setStatusMsg({ type: 'success', text: t('config.loadFromServerSuccess') })
           setMode('yaml')
         }
@@ -401,9 +419,9 @@ export function useConfigCenter() {
     dryRunResult,
     templatePickerOpen,
     setTemplatePickerOpen,
-    loadConfirmOpen,
-    confirmPendingLoad,
-    cancelPendingLoad,
+    loadConfirmOpen: loadConfirmOpen || confirmServerLoad,
+    confirmPendingLoad: confirmServerLoad ? loadServerSnapshot : confirmPendingLoad,
+    cancelPendingLoad: confirmServerLoad ? () => setConfirmServerLoad(false) : cancelPendingLoad,
     handleImportYamlToForm,
     handleSyncFormToYaml,
     handleFileUpload,
@@ -411,7 +429,8 @@ export function useConfigCenter() {
     handleLoadTemplate,
     handleLogLevelChange,
     handleHotReload,
-    handleLoadFromServer,
+    handleLoadFromServer: () =>
+      hasPendingEdits() ? setConfirmServerLoad(true) : loadServerSnapshot(),
     handleDryRunValidate,
     handleRestore,
     requestModeSwitch,
@@ -425,6 +444,7 @@ export function useConfigCenter() {
     yamlApplying,
     yamlApplyOpen,
     setYamlApplyOpen,
+    yamlConflict,
     yamlApplyError,
     yamlApplyWarnings,
     handleYamlApplyConfirm,

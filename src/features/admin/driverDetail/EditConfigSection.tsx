@@ -5,7 +5,6 @@ import { dump } from 'js-yaml'
 import type React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useConfigRaw } from '@/api/hooks'
 import { EntityEditConfigCard } from '@/components/admin/DetailPageParts'
 import { ConfigApplyConfirmationDialog } from '@/components/wizard/ConfigApplyConfirmationDialog'
 import type { EntityEditConfigState } from '@/hooks/useEntityEditConfig'
@@ -72,8 +71,6 @@ function buildDriverYaml(
 export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ driver }) => {
   const { t } = useTranslation()
   const fields = useMemo(() => getDriverFields(driver.type), [driver.type])
-  // Saved server YAML — the "before" side of the reload confirmation diff.
-  const { data: rawYaml } = useConfigRaw()
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const prefillValues = useCallback(
@@ -173,7 +170,8 @@ export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ dr
       <ConfigApplyConfirmationDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        beforeYaml={rawYaml ?? null}
+        conflict={edit.conflict}
+        beforeYaml={edit.beforeYaml}
         afterYaml={edit.applyYaml}
         applying={edit.isReloading}
         applyError={edit.reloadError ?? undefined}

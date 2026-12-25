@@ -122,11 +122,23 @@ export function useConfigs() {
  * Not polled (no refetchInterval): the raw config only changes via PUT
  * /configs, and useUpdateConfig invalidates ['configsRaw'] on success.
  */
-export function useConfigRaw() {
+export function useConfigSnapshot() {
   return useConnectedQuery({
     queryKey: ['configsRaw'],
-    queryFn: api.getConfigsRaw,
+    queryFn: async () => {
+      let etag: string | undefined
+      const yaml = await api.getConfigsRaw((version) => {
+        etag = version
+      })
+      return { yaml, etag }
+    },
   })
+}
+
+/** Read-only consumers need only the YAML, never a separately cached version. */
+export function useConfigRaw() {
+  const query = useConfigSnapshot()
+  return { ...query, data: query.data?.yaml }
 }
 
 /**
@@ -190,7 +202,9 @@ export function usePatchConfig() {
 export function useUpdateConfig() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (data: { path?: string; payload: string }) => api.updateConfigs(data),
+    retry: false,
+    mutationFn: (data: { path?: string; payload: string; ifMatch?: string }) =>
+      api.updateConfigs(data),
     onSuccess: () => {
       // After a successful reload, the active config changed — invalidate both
       // the summary and the raw config view so the editor reflects the new

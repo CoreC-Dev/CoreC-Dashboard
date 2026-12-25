@@ -855,6 +855,8 @@
     "editedInFormView": "(edited in Form view)",
     "seedLoadFailed": "Could not load the server config — create & apply are disabled to protect the running config",
     "seedLoadPending": "Loading the server config to protect the running engine — create is temporarily unavailable…",
+    "conflict": "The server configuration changed. Your draft is intact. Copy your edits, reload the server configuration, then review the diff and merge your changes before applying.",
+    "conflictDiff": "The server configuration changed. The diff now compares the latest server configuration with your draft. Copy your edits, reload, then merge and review before applying.",
     "applyBlockedSeed": "The server config has not been loaded — apply is disabled to protect the running config. Retry the load first.",
     "serverValidateFailed": "Server-side validation failed: {{error}}"
   },

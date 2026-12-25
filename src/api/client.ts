@@ -37,6 +37,8 @@ const DEFAULT_TIMEOUT_MS = 15_000
 export interface ApiRequestOptions extends RequestInit {
   /** Override the default 15s timeout (milliseconds). */
   timeoutMs?: number
+  /** Observe metadata from the same successful response, including 204. */
+  onHeaders?: (headers: Headers) => void
 }
 
 /**
@@ -107,8 +109,9 @@ export async function apiRequest<T = unknown>(
     })()
 
   try {
+    const { onHeaders, ...request } = options
     const res = await fetch(url, {
-      ...options,
+      ...request,
       headers,
       signal,
     })
@@ -122,6 +125,7 @@ export async function apiRequest<T = unknown>(
       )
     }
 
+    onHeaders?.(res.headers)
     if (res.status === 204) {
       return undefined as unknown as T
     }

@@ -80,14 +80,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear()
-  useConfigStore.setState({
-    workingConfig: null,
-    savedConfig: null,
-    dirty: false,
-    error: null,
-    seedStatus: 'idle',
-    seedError: null,
-  })
+  useConfigStore.getState().reset()
   useConnectionStore.getState().setConnected(true)
 
   const putCalls: string[] = []
@@ -164,6 +157,163 @@ async function mountSeeded() {
   await waitFor(() => expect(useConfigStore.getState().savedConfig).not.toBeNull())
   return rendered
 }
+
+describe('config snapshot concurrency', () => {
+  function versionedServer() {
+    const server = { yaml: SERVER_YAML, etag: '"base"', accept: false }
+    const puts: { ifMatch: string | null; payload: string }[] = []
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = route(input)
+      if (url.includes('/configs/raw')) {
+        return new Response(server.yaml, {
+          headers: { 'content-type': 'application/yaml', ETag: server.etag },
+        })
+      }
+      if (url.includes('/configs/validate')) return jsonResponse({ valid: true })
+      if (init?.method === 'PUT') {
+        const data = JSON.parse(String(init.body))
+        expect(Object.keys(data)).toEqual(['payload'])
+        puts.push({ ifMatch: new Headers(init.headers).get('If-Match'), payload: data.payload })
+        return server.accept
+          ? new Response(null, { status: 204, headers: { ETag: '"applied"' } })
+          : jsonResponse({ error: 'stale' }, 412)
+      }
+      return jsonResponse({})
+    })
+    return { server, puts }
+  }
+
+  it('keeps the staged proposal version across refetch and shows the server diff without retrying a 412', async () => {
+    const { server, puts } = versionedServer()
+    const { result } = await mountSeeded()
+    const target = { kind: 'driver', name: 'd1' } as const
+    act(() => {
+      const staged = useConfigStore.getState().stageProposal(
+        {
+          config_digest: 'sha256:x',
+          target,
+          changes: [
+            {
+              path: 'drivers.0.settings.host',
+              before: '10.0.0.1',
+              after: '10.0.0.2',
+              reason: 'move',
+              confidence: 'high',
+            },
+          ],
+          unknowns: [],
+          risks: [],
+        },
+        target,
+      )
+      expect(staged?.applied).toBe(1)
+    })
+    server.yaml = SERVER_YAML.replace('10.0.0.1', '10.0.0.3')
+    server.etag = '"remote"'
+    await act(async () => {
+      await result.current.rawConfigQuery.refetch()
+    })
+    act(() => result.current.openApplyDialog())
+    act(() => result.current.applyDialogProps.onConfirm())
+    await waitFor(() => expect(result.current.applyDialogProps.beforeYaml).toBe(server.yaml))
+    expect(result.current.applyDialogProps.applyError).toMatch(/reload/i)
+    expect(result.current.applyDialogProps.conflict).toBe(true)
+    expect(result.current.applyDialogProps.afterYaml).toContain('10.0.0.2')
+    expect(useConfigStore.getState()).toMatchObject({
+      dirty: true,
+      workingETag: '"base"',
+      savedETag: '"base"',
+    })
+    act(() => result.current.applyDialogProps.onConfirm())
+    expect(puts).toEqual([{ ifMatch: '"base"', payload: expect.stringContaining('10.0.0.2') }])
+  })
+
+  it('retains YAML on conflict and adopts the new version only after confirmed reload', async () => {
+    const { server, puts } = versionedServer()
+    const { result } = await mountSeeded()
+    act(() => result.current.setYamlContent(YAML_WITH_OTHER_EDIT))
+    server.yaml = SERVER_YAML.replace('info', 'warn')
+    server.etag = '"remote"'
+    await act(async () => {
+      await result.current.rawConfigQuery.refetch()
+    })
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    await waitFor(() => expect(result.current.yamlConflict.yaml).toBe(server.yaml))
+    expect(result.current.yamlApplyError).toMatch(/reload/i)
+    expect(result.current.yamlContent).toBe(YAML_WITH_OTHER_EDIT)
+    expect(puts).toEqual([{ ifMatch: '"base"', payload: YAML_WITH_OTHER_EDIT }])
+    act(() => result.current.handleLoadFromServer())
+    expect(result.current.loadConfirmOpen).toBe(true)
+    expect(result.current.yamlContent).toBe(YAML_WITH_OTHER_EDIT)
+    act(() => result.current.confirmPendingLoad())
+    await waitFor(() => expect(result.current.yamlContent).toBe(server.yaml))
+    expect(useConfigStore.getState().workingETag).toBe('"remote"')
+    server.accept = true
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    expect(puts[1].ifMatch).toBe('"remote"')
+    expect(useConfigStore.getState().workingETag).toBe('"applied"')
+  })
+
+  it('uses the 204 version for subsequent YAML edits but not for pending form edits', async () => {
+    const { server, puts } = versionedServer()
+    const { result } = await mountSeeded()
+    server.accept = true
+    server.etag = '"newer-read"'
+    act(() => {
+      useConfigStore.getState().updateGlobalField('engine.workers', 8)
+      result.current.setYamlContent(YAML_WITH_OTHER_EDIT)
+    })
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    expect(useConfigStore.getState()).toMatchObject({
+      dirty: true,
+      workingETag: '"base"',
+      savedETag: '"applied"',
+    })
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    server.accept = false
+    act(() => result.current.applyDialogProps.onConfirm())
+    await waitFor(() =>
+      expect(puts.map((p) => p.ifMatch)).toEqual(['"base"', '"applied"', '"base"']),
+    )
+    expect(puts[2].payload).toContain('workers: 8')
+  })
+
+  it('advances the form on success without silently retagging a separate YAML draft', async () => {
+    const { server, puts } = versionedServer()
+    const { result } = await mountSeeded()
+    server.accept = true
+    act(() => {
+      useConfigStore.getState().updateGlobalField('engine.workers', 8)
+      result.current.setYamlContent(YAML_WITH_OTHER_EDIT)
+    })
+    act(() => result.current.applyDialogProps.onConfirm())
+    await waitFor(() => expect(useConfigStore.getState().workingETag).toBe('"applied"'))
+    server.accept = false
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    expect(puts.map((p) => p.ifMatch)).toEqual(['"base"', '"base"'])
+    expect(result.current.yamlContent).toBe(YAML_WITH_OTHER_EDIT)
+  })
+
+  it('omits If-Match on unversioned servers', async () => {
+    const { result } = await mountSeeded()
+    await act(async () => {
+      await result.current.handleYamlApplyConfirm()
+    })
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(put).toBeDefined()
+    expect(new Headers(put?.[1].headers).has('If-Match')).toBe(false)
+  })
+})
 
 describe('useConfigCenter — evaporation regression', () => {
   it('a YAML-mode apply does not mark divergent form edits as saved', async () => {

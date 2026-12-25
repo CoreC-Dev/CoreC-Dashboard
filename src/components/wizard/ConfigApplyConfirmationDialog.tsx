@@ -210,6 +210,8 @@ export interface ConfigApplyConfirmationDialogProps {
   validationWarnings?: string[]
   /** Optional apply-time error to display when the PUT /configs failed. */
   applyError?: string
+  /** A stale draft must be reconciled, not resubmitted. */
+  conflict?: boolean
 }
 
 export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDialogProps> = ({
@@ -223,6 +225,7 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
   validationErrors,
   validationWarnings,
   applyError,
+  conflict,
 }) => {
   const { t } = useTranslation()
 
@@ -296,7 +299,10 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
 
         {/* Apply-time error (PUT /configs failed) */}
         {applyError && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1">
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1"
+          >
             <div className="font-semibold flex items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5" />
               {t('applyDialog.applyError')}
@@ -373,7 +379,7 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
               e.preventDefault()
               onConfirm()
             }}
-            disabled={applying || hasValidationErrors}
+            disabled={applying || conflict || hasValidationErrors}
             className={cn('h-8 text-xs danger-pulse', hasValidationErrors && 'opacity-50')}
           >
             {applying ? (

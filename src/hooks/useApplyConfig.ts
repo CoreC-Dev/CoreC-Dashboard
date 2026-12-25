@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '@/api/client'
 import { useUpdateConfig, useValidateConfig } from '@/api/hooks'
+import { isConfigConflict, useConfigConflict } from '@/hooks/useConfigConflict'
 import { useConfigHistoryStore } from '@/stores/configHistoryStore'
-import { isSeedBlocked, useConfigStore } from '@/stores/configStore'
+import { type ConfigStoreState, isSeedBlocked, useConfigStore } from '@/stores/configStore'
 import { pushToast } from '@/stores/toastStore'
 
 /**
@@ -34,7 +35,7 @@ interface UseApplyConfigOptions {
   /** Get the saved YAML for diff display (null = new config). */
   getSavedYaml: () => string | null
   /** Mark the config as saved (clears dirty state). */
-  markSaved: () => void
+  markSaved: ConfigStoreState['markSaved']
   /** Validation errors from formatValidationErrors (undefined = valid). */
   validationErrors: string[] | undefined
   /** Non-blocking validation warnings (idle-mode hints), undefined = none. */
@@ -54,6 +55,7 @@ export function useApplyConfig(options: UseApplyConfigOptions) {
   } = options
   const { t } = useTranslation()
   const updateConfig = useUpdateConfig()
+  const conflict = useConfigConflict(updateConfig)
   const validateConfig = useValidateConfig()
   const addSnapshot = useConfigHistoryStore((s) => s.addSnapshot)
   const [open, setOpen] = useState(false)
@@ -63,24 +65,29 @@ export function useApplyConfig(options: UseApplyConfigOptions) {
 
   /** Open the dialog, clearing the previous error and warnings. */
   const openDialog = () => {
+    updateConfig.reset()
     setApplyError(null)
     setServerWarnings(null)
     setOpen(true)
   }
 
-  const putYaml = (yaml: string) => {
+  const putYaml = (yaml: string, draft: ConfigStoreState) => {
     updateConfig.mutate(
-      { payload: yaml },
+      { payload: yaml, ifMatch: draft.workingETag },
       {
-        onSuccess: () => {
+        onSuccess: (etag) => {
           addSnapshot(yaml)
-          markSaved()
+          markSaved(etag, draft.workingConfig)
           setOpen(false)
           pushToast({ kind: 'success', title: t('config.reloadSuccess') })
           onApplySuccess?.()
         },
         onError: (err) => {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = isConfigConflict(err)
+            ? t('configCenter.conflict')
+            : err instanceof Error
+              ? err.message
+              : String(err)
           setApplyError(message)
           pushToast({ kind: 'error', title: t('config.reloadFailed'), description: message })
         },
@@ -94,17 +101,19 @@ export function useApplyConfig(options: UseApplyConfigOptions) {
       setOpen(v)
       if (!v) setApplyError(null)
     },
-    beforeYaml: getSavedYaml(),
+    conflict: conflict.active,
+    beforeYaml: conflict.yaml ?? getSavedYaml(),
     afterYaml: getWorkingYaml() ?? '',
     applying: serverValidating || updateConfig.isPending,
     validationErrors,
     validationWarnings: [...(validationWarnings ?? []), ...(serverWarnings ?? [])],
-    applyError: applyError ?? undefined,
+    applyError: conflict.active ? conflict.message : (applyError ?? undefined),
     onConfirm: () => {
-      if (validationErrors) return
+      if (validationErrors || conflict.active || serverValidating || updateConfig.isPending) return
       // Never PUT while the server config is unknown (seed in flight
       // or failed, no baseline) — the apply could wipe the control plane.
-      if (isSeedBlocked(useConfigStore.getState())) {
+      const draft = useConfigStore.getState()
+      if (isSeedBlocked(draft)) {
         setApplyError(t('configCenter.applyBlockedSeed'))
         return
       }
@@ -123,13 +132,13 @@ export function useApplyConfig(options: UseApplyConfigOptions) {
             return
           }
           setServerWarnings(res.warnings?.length ? res.warnings : null)
-          putYaml(yaml)
+          putYaml(yaml, draft)
         },
         onError: (err) => {
           setServerValidating(false)
           if (err instanceof ApiError && (err.status === 404 || err.status === 501)) {
             // Endpoint unavailable on older backends — proceed without the check.
-            putYaml(yaml)
+            putYaml(yaml, draft)
             return
           }
           setApplyError(err instanceof Error ? err.message : String(err))

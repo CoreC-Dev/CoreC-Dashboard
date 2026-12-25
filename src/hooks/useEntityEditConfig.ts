@@ -1,7 +1,8 @@
 import type React from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useConfigRaw, useUpdateConfig } from '@/api/hooks'
+import { useConfigSnapshot, useUpdateConfig } from '@/api/hooks'
+import { isConfigConflict, useConfigConflict } from '@/hooks/useConfigConflict'
 import { parseConfigYaml } from '@/lib/configYaml'
 import { useConfigHistoryStore } from '@/stores/configHistoryStore'
 import type { CoreCConfig } from '@/types/config'
@@ -23,7 +24,7 @@ import type { CoreCConfig } from '@/types/config'
  * YAML, so the apply merge keeps the server's stored value.
  */
 interface UseEntityEditConfigOptions<TField extends { key: string; kind?: string }> {
-  /** Entity name (informational; unused by the hook). */
+  /** Draft ownership follows the selected entity. */
   entityName: string
   /** Editable fields for this entity type. */
   fields: readonly TField[]
@@ -78,45 +79,42 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
   const { t } = useTranslation()
   const updateConfig = useUpdateConfig()
   const addSnapshot = useConfigHistoryStore((s) => s.addSnapshot)
-  const { data: rawYaml } = useConfigRaw()
+  const { data: snapshot } = useConfigSnapshot()
+  const conflict = useConfigConflict(updateConfig)
   const [open, setOpen] = useState(false)
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {}
-    for (const f of fields) init[f.key] = ''
-    return init
-  })
+  const [draft, setDraft] = useState<{
+    entity: string
+    baseline: { yaml: string; etag?: string }
+    values?: Record<string, string>
+  } | null>(null)
+  const current = draft?.entity === options.entityName ? draft : null
+  const baseline = current?.baseline ?? snapshot
+  const rawYaml = baseline?.yaml
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   )
   // Last failed reload's message, kept separately so the confirmation dialog
   // can render it in place (applyError slot) while statusMsg feeds the card.
   const [reloadError, setReloadError] = useState<string | null>(null)
-  const [secretSavedKeys, setSecretSavedKeys] = useState<ReadonlySet<string>>(() => new Set())
-
-  // Pre-fill form from the existing server config.
-  useEffect(() => {
-    if (!rawYaml) return
+  // The fields and the full-document merge must come from the same snapshot.
+  const { filled, secretSavedKeys } = useMemo(() => {
+    const saved = new Set<string>()
+    let filled: Record<string, string> = {}
     try {
-      const cfg = parseConfigYaml(rawYaml)
-      const filled = prefillValues(cfg)
-      if (filled) {
-        // Mask stored secrets — a non-empty password field value is
-        // recorded as "saved" and replaced with '' so the secret never
-        // reaches the form state (nor the preview/apply YAML).
-        const saved = new Set<string>()
-        for (const f of fields) {
-          if (f.kind === 'password' && (filled[f.key] ?? '') !== '') {
-            saved.add(f.key)
-            filled[f.key] = ''
-          }
-        }
-        setSecretSavedKeys(saved)
-        setValues(filled)
-      }
+      if (rawYaml) filled = prefillValues(parseConfigYaml(rawYaml)) ?? {}
     } catch {
-      // If YAML parse fails, leave the form empty — don't crash the page.
+      // Invalid server YAML must never turn a partial preview into a full PUT.
+      return { filled, secretSavedKeys: saved }
     }
+    for (const f of fields) {
+      if (f.kind === 'password' && filled[f.key]) {
+        saved.add(f.key)
+        filled[f.key] = ''
+      }
+    }
+    return { filled, secretSavedKeys: saved }
   }, [rawYaml, prefillValues, fields])
+  const values = current?.values ?? filled
 
   const previewYaml = useMemo(
     () => buildPreviewYaml(fields, values),
@@ -124,27 +122,45 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
   )
 
   const applyYaml = useMemo(() => {
-    if (!rawYaml) return previewYaml
+    if (!rawYaml) return ''
     try {
       return buildApplyYaml(rawYaml, fields, values, previewYaml)
     } catch {
-      return previewYaml
+      return ''
     }
   }, [rawYaml, fields, values, previewYaml, buildApplyYaml])
 
-  const setField = (key: string, v: string) => setValues((prev) => ({ ...prev, [key]: v }))
+  const setField = (key: string, v: string) => {
+    if (!baseline) return
+    setDraft((prev) => ({
+      entity: options.entityName,
+      baseline,
+      values: {
+        ...(prev?.entity === options.entityName ? (prev.values ?? filled) : filled),
+        [key]: v,
+      },
+    }))
+  }
 
   const handleReload = async () => {
+    if (conflict.active || updateConfig.isPending) return false
+    if (!baseline || !applyYaml) {
+      setReloadError(t('configCenter.applyBlockedSeed'))
+      return false
+    }
     setStatusMsg(null)
     setReloadError(null)
     try {
-      await updateConfig.mutateAsync({ payload: applyYaml })
+      const etag = await updateConfig.mutateAsync({ payload: applyYaml, ifMatch: baseline.etag })
+      setDraft((prev) =>
+        prev === draft ? { entity: options.entityName, baseline: { yaml: applyYaml, etag } } : prev,
+      )
       addSnapshot(applyYaml)
       setStatusMsg({ type: 'success', text: t(successKey) })
       return true
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : ''
-      const text = msg || t(failureKey)
+      const text = isConfigConflict(err) ? t('configCenter.conflict') : msg || t(failureKey)
       setReloadError(text)
       setStatusMsg({ type: 'error', text })
       return false
@@ -161,7 +177,9 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
     applyYaml,
     statusMsg,
     handleReload,
-    reloadError,
+    reloadError: conflict.active ? conflict.message : reloadError,
+    conflict: conflict.active,
+    beforeYaml: conflict.yaml ?? rawYaml ?? null,
     isReloading: updateConfig.isPending,
   }
 }

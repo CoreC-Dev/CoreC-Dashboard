@@ -56,6 +56,9 @@ export function isSeedBlocked(s: Pick<ConfigStoreState, 'savedConfig' | 'seedSta
 export interface ConfigStoreState {
   /** The config the user is currently editing (may have unsaved changes). */
   workingConfig: CoreCConfig | null
+  /** The draft can predate the saved snapshot when another editor applied first. */
+  workingETag?: string
+  savedETag?: string
   /** The last successfully applied config (for diff/revert). null = never saved. */
   savedConfig: CoreCConfig | null
   /** True when workingConfig differs from savedConfig (has unsaved changes). */
@@ -74,7 +77,9 @@ export interface ConfigStoreState {
   /** Load config from a YAML string (uploaded file or pasted YAML).
    *  Returns the error message on failure, or null on success — so callers
    *  can react to the result synchronously without reading store.getState(). */
-  loadFromYaml: (yaml: string) => string | null
+  loadFromYaml: (yaml: string, etag?: string) => string | null
+  /** Explicit reload replaces both drafts and versions together. */
+  replaceFromServer: (yaml: string, etag?: string) => string | null
   /** Apply a model's field-level proposal to the working copy only: secrets
    *  are refused, unmatched paths are reported, savedConfig is untouched. */
   stageProposal: (
@@ -87,7 +92,7 @@ export interface ConfigStoreState {
    *  called before auto-load completed), backfills savedConfig and merges the
    *  global section (api.listen/secret) into workingConfig so it is not
    *  silently dropped on the next Apply. No-op if both are already set. */
-  seedFromServer: (yaml: string) => string | null
+  seedFromServer: (yaml: string, etag?: string) => string | null
   /** Start a new empty config, preserving the global section (api.listen/secret)
    * from savedConfig when available. Returns false (no state change) when
    * the server config has not been loaded and no baseline exists. Callers
@@ -129,7 +134,7 @@ export interface ConfigStoreState {
   /** Mark the current workingConfig as saved (call after successful PUT).
    *  Only correct when the PUT payload WAS the working config (list-page
    *  applies). For YAML-mode applies see markSavedFromYaml. */
-  markSaved: () => void
+  markSaved: (etag?: string, submitted?: CoreCConfig | null) => void
   /** Record a successful PUT /configs whose payload was the given YAML —
    * which may differ from the working config (YAML-mode hot reload).
    * The saved baseline becomes the parsed applied YAML (server truth).
@@ -137,7 +142,7 @@ export interface ConfigStoreState {
    * edits; otherwise unapplied form edits stay pending and dirty remains
    * true, so the unsaved-changes banner keeps telling the truth.
    * Returns the parse error message on failure (state unchanged), or null. */
-  markSavedFromYaml: (yaml: string) => string | null
+  markSavedFromYaml: (yaml: string, etag?: string) => string | null
   /** Discard working changes, revert to the last saved config. */
   revert: () => void
   /** Reset the store to its initial empty state (clears working + saved config, dirty, error). */
@@ -179,12 +184,33 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
     seedStatus: 'idle',
     seedError: null,
 
-    loadFromYaml: (yaml: string) => {
+    loadFromYaml: (yaml, etag = get().workingETag) => {
+      const { savedConfig, seedStatus } = get()
+      if (!savedConfig && seedStatus === 'idle') return get().replaceFromServer(yaml, etag)
+      try {
+        const config = parseConfigYaml(yaml)
+        set({
+          workingConfig: config,
+          workingETag: etag,
+          dirty: !configEqual(config, savedConfig),
+          error: null,
+        })
+        return null
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        set({ error: message })
+        return message
+      }
+    },
+
+    replaceFromServer: (yaml, etag) => {
       try {
         const config = parseConfigYaml(yaml)
         set({
           workingConfig: config,
           savedConfig: config,
+          workingETag: etag,
+          savedETag: etag,
           dirty: false,
           error: null,
         })
@@ -228,21 +254,21 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       }
     },
 
-    seedFromServer: (yaml: string) => {
+    seedFromServer: (yaml, etag) => {
+      const { workingConfig, savedConfig } = get()
+      if (!workingConfig) return get().replaceFromServer(yaml, etag)
+      if (savedConfig) return null
       try {
         const config = parseConfigYaml(yaml)
-        const { workingConfig, savedConfig } = get()
-        if (!workingConfig) {
-          // Store not initialised — seed both working and saved.
-          set({ workingConfig: config, savedConfig: config, dirty: false, error: null })
-        } else if (!savedConfig) {
-          // Race: resetToEmpty ran before auto-load completed.  Backfill
-          // savedConfig (diff baseline) and merge global so api.listen/secret
-          // are not silently dropped on the next Apply.
-          const global = workingConfig.global ?? config.global
-          set({ workingConfig: { ...workingConfig, global }, savedConfig: config, error: null })
-        }
-        // If both are already set, the store was seeded from a prior visit — no-op.
+        // Backfill a create that raced the first server load without losing API credentials.
+        const global = workingConfig.global ?? config.global
+        set({
+          workingConfig: { ...workingConfig, global },
+          savedConfig: config,
+          workingETag: etag,
+          savedETag: etag,
+          error: null,
+        })
         return null
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err)
@@ -270,6 +296,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       const global = savedConfig?.global
       set({
         workingConfig: global ? { global } : {},
+        workingETag: get().savedETag,
         savedConfig,
         dirty: true,
         error: null,
@@ -333,16 +360,21 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       })
     },
 
-    markSaved: () => {
-      const { workingConfig } = get()
-      set({ savedConfig: workingConfig ? structuredClone(workingConfig) : null, dirty: false })
+    markSaved: (etag = get().workingETag, submitted = get().workingConfig) => {
+      const dirty = !configEqual(get().workingConfig, submitted)
+      set({
+        savedConfig: submitted ? structuredClone(submitted) : null,
+        savedETag: etag,
+        workingETag: dirty ? get().workingETag : etag,
+        dirty,
+      })
     },
 
     // A YAML-mode hot reload PUTs the editor text, which can differ
     // from the configStore working config (the form side). Baseline =
     // what the server actually accepted; the form side keeps its
     // unapplied edits pending.
-    markSavedFromYaml: (yaml: string) => {
+    markSavedFromYaml: (yaml, etag = get().workingETag) => {
       try {
         const applied = parseConfigYaml(yaml)
         const { workingConfig, savedConfig } = get()
@@ -353,11 +385,18 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         const formIsClean = !workingConfig || configEqual(workingConfig, savedConfig)
         const editsIncluded = !!workingConfig && configEqual(workingConfig, applied)
         if (formIsClean || editsIncluded) {
-          set({ workingConfig: applied, savedConfig: applied, dirty: false, error: null })
+          set({
+            workingConfig: applied,
+            savedConfig: applied,
+            workingETag: etag,
+            savedETag: etag,
+            dirty: false,
+            error: null,
+          })
         } else {
           // Form edits exist that the applied YAML does not include. Keep
           // them in the working config and only move the saved baseline.
-          set({ savedConfig: applied, dirty: true, error: null })
+          set({ savedConfig: applied, savedETag: etag, dirty: true, error: null })
         }
         return null
       } catch (err: unknown) {
@@ -374,13 +413,23 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       const { savedConfig } = get()
       set({
         workingConfig: savedConfig ? structuredClone(savedConfig) : null,
+        workingETag: get().savedETag,
         dirty: false,
         error: null,
       })
     },
 
     reset: () => {
-      set({ workingConfig: null, savedConfig: null, dirty: false, error: null })
+      set({
+        workingConfig: null,
+        savedConfig: null,
+        workingETag: undefined,
+        savedETag: undefined,
+        dirty: false,
+        error: null,
+        seedStatus: 'idle',
+        seedError: null,
+      })
     },
 
     ...createCrudSlice(set, get),

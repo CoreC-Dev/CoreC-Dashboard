@@ -1,6 +1,7 @@
 # RELIABILITY.md
 
 ## 不变量
+- **配置提交**：编辑底稿与 `GET /configs/raw` 的 `ETag` 绑定，完整 YAML 提交携带 `If-Match`。收到 `412` 时保留草稿，读取最新配置供对比，不自动重试。旧服务未返回版本时不能提供并发覆盖保护。
 - **WebSocket**（`api/websocket.ts`）：指数退避 + 抖动 + 重连上限 + 环形缓冲限流（O(1) 零分配）+ 升级拒绝检测 + `destroy()` 清空 handler。
 - **图表**：`TrafficChart`/`MemoryChart` 滑动窗口封顶（`useLiveChartStream`），unmount 清 socket。
 - **批处理**：`AlertStreamProvider`（AppShell 级全局 `/logs` 订阅，供告警 feed/徽标）rAF 批告警事件 + `alertStore` events 封顶（`MAX_ALERT_EVENTS`）；`EventLogTerminal` 在诊断/配置页另开 `/logs`，定时批 flush + unmount 释放终端与 socket；`TagExplorerPage` rAF 批合并 + 趋势样本封顶（`MAX_TREND_SAMPLES`）。

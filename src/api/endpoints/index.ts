@@ -45,12 +45,9 @@ import { rulePreviewBatchResponseSchema } from '@/types/ruleCases'
 export const getServerInfo = (options?: { signal?: AbortSignal }) =>
   apiRequest<ServerInfoResponse>('/', options)
 
+export { getConfigsRaw, updateConfigs } from '@/api/endpoints/configDocument'
+
 export const getConfigs = () => apiRequest<ConfigSummaryResponse>('/configs')
-export const updateConfigs = (data: { path?: string; payload?: string }) =>
-  apiRequest<void>('/configs', {
-    method: 'PUT',
-    body: JSON.stringify(data),
-  })
 export const patchConfigs = (data: {
   'log-level'?: string
   'log-format'?: string
@@ -61,20 +58,7 @@ export const patchConfigs = (data: {
     body: JSON.stringify(data),
   })
 
-// Full config round-trip (plaintext, secrets included).
-//
-// getConfigsRaw returns the COMPLETE active config as YAML text with all
-// values in plaintext, including secrets (api.secret, mqtt/http/driver
-// passwords, webhook-secrets, auth headers). Unlike getConfigs (a names-only
-// summary), this is what the Config Center YAML editor loads to show the
-// server's real config.
-//
-// validateConfigs performs a server-side dry-run (parse + config validation,
-// no apply) so the operator can see whether a config is acceptable BEFORE
-// committing it. Returns { valid: true } or { valid: false, error: string }.
-// getConfigProjection returns the structure-without-secrets view of the active
-// configuration (GET /configs/projection). This is what the assistant reads;
-// getConfigsRaw stays the Config Center editor's source.
+// The assistant reads only this secret-free projection, never the raw YAML.
 export const getConfigProjection = async (params?: {
   scope?: 'all' | 'global' | 'drivers' | 'transports' | 'rules'
   name?: string
@@ -86,11 +70,6 @@ export const getConfigProjection = async (params?: {
   const raw = await apiRequest<unknown>(`/configs/projection${suffix}`)
   return configProjectionSchema.parse(raw)
 }
-
-export const getConfigsRaw = () =>
-  apiRequest<string>('/configs/raw', {
-    headers: { Accept: 'application/yaml' },
-  })
 
 export interface ValidateConfigResponse {
   valid: boolean

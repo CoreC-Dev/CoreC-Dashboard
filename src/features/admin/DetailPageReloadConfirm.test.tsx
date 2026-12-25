@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { DriverDetailPage } from '@/features/admin/DriverDetailPage'
 import { TransportDetailPage } from '@/features/admin/TransportDetailPage'
 import i18n from '@/i18n'
@@ -62,13 +63,20 @@ vi.mock('@/api/endpoints', () => ({
 
 import * as api from '@/api/endpoints'
 
-function renderAt(element: React.ReactElement, path: string, routePath: string) {
-  const qc = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, refetchInterval: false },
-      mutations: { retry: false },
-    },
-  })
+function renderAt(
+  element: React.ReactElement,
+  path: string,
+  routePath: string,
+  client?: QueryClient,
+) {
+  const qc =
+    client ??
+    new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, refetchInterval: false },
+        mutations: { retry: false },
+      },
+    })
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
@@ -139,6 +147,62 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     // Dialog closes on success; the card shows the success status.
     await waitFor(() => expect(screen.queryByText('Apply Configuration Changes')).toBeNull())
     expect(await screen.findByText('Config applied and hot-reloaded.')).toBeTruthy()
+  })
+
+  it('pins the edited entity and full-document version, then disables retry and shows the conflict diff', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+    const yaml = await api.getConfigsRaw()
+    const remote = yaml
+      .replace('192.168.1.100', '192.168.1.101')
+      .replace('broker.local', 'new.local')
+    vi.mocked(api.getConfigsRaw)
+      .mockImplementationOnce(async (onVersion) => {
+        onVersion?.('"edited"')
+        return yaml
+      })
+      .mockImplementationOnce(async (onVersion) => {
+        onVersion?.('"newer"')
+        return remote
+      })
+      .mockResolvedValueOnce(remote)
+    vi.mocked(api.updateConfigs).mockRejectedValueOnce(new ApiError(412, 'stale'))
+    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name', qc)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    const host = await screen.findByDisplayValue('192.168.1.100')
+    fireEvent.change(host, { target: { value: '10.0.0.99' } })
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: ['configsRaw'] })
+    })
+    expect(screen.getByDisplayValue('10.0.0.99')).toBe(host)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
+    const confirm = await screen.findByRole('button', { name: 'Confirm & hot-reload' })
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toMatch(/latest server configuration/),
+    )
+    expect(screen.getAllByText(/new\.local/).length).toBeGreaterThan(0)
+    expect(confirm.hasAttribute('disabled')).toBe(true)
+    expect(api.updateConfigs).toHaveBeenCalledTimes(1)
+    expect(api.updateConfigs).toHaveBeenCalledWith({
+      ifMatch: '"edited"',
+      payload: expect.stringContaining('broker.local'),
+    })
+    expect(vi.mocked(api.updateConfigs).mock.calls[0][0].payload).toContain('10.0.0.99')
+  })
+
+  it('does not turn an invalid server document into a partial entity PUT', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+    vi.mocked(api.getConfigsRaw).mockResolvedValueOnce('drivers: [')
+    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name', qc)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm & hot-reload' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/not been loaded/)
+    expect(api.updateConfigs).not.toHaveBeenCalled()
   })
 
   it('driver detail: a failed reload keeps the dialog open with the verbatim error', async () => {
