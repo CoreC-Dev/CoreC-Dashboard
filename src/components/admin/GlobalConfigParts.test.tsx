@@ -2,9 +2,9 @@
 // log-format and stale-threshold are hot-patchable via PATCH /configs
 // (CoreC supportedPatchKeys), so their rows must not carry the restart
 // badge; genuinely restart-only fields keep it.
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { LoggingSection } from '@/components/admin/GlobalConfigParts'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { BufferSection, LoggingSection } from '@/components/admin/GlobalConfigParts'
 import { ApiSection, EngineSection } from '@/components/admin/GlobalConfigSections'
 import i18n from '@/i18n'
 import type { GlobalConfig } from '@/types/config'
@@ -31,6 +31,22 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup()
+})
+
+it('edits the startup policy only with a buffer and preserves the storage path on disable', () => {
+  const update = vi.fn()
+  const { rerender } = render(<BufferSection buffer={{}} update={update} />)
+  const strict = screen.getByRole('switch', { name: t('globalConfig.bufferRequired') })
+  expect(strict).toBeDisabled()
+  expect(strict).toHaveAccessibleDescription(t('globalConfig.bufferRequiredHelp'))
+  expect(badgeCountIn(rowOf(t('globalConfig.bufferRequired')))).toBeGreaterThan(0)
+  const buffer = { enabled: true, path: '/cache' }
+  rerender(<BufferSection buffer={buffer} update={update} />)
+  fireEvent.click(strict)
+  expect(update).toHaveBeenCalledWith('buffer.required', true)
+  rerender(<BufferSection buffer={{ ...buffer, required: true }} update={update} />)
+  fireEvent.click(screen.getByRole('switch', { name: t('globalConfig.bufferEnabled') }))
+  expect(update).toHaveBeenCalledWith('buffer', { enabled: false, required: false, path: '/cache' })
 })
 
 describe('restart badges on hot-patchable global fields', () => {

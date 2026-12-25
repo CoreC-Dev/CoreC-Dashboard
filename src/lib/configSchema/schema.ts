@@ -387,11 +387,19 @@ const engineConfigSchema = z
 const bufferConfigSchema = z
   .object({
     enabled: z.boolean().optional(),
+    required: z.boolean().optional(),
     'max-size': z.number().int().optional(),
     path: z.string().optional(),
   })
   .passthrough()
   .superRefine((b, ctx) => {
+    if (b.required && !b.enabled) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['required'],
+        message: 'buffer.required requires buffer.enabled to be true',
+      })
+    }
     if (b.enabled) {
       if (!b.path) {
         ctx.addIssue({

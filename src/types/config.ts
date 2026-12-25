@@ -241,6 +241,8 @@ interface EngineConfig {
 
 interface BufferConfig {
   enabled?: boolean
+  /** Fail startup if CoreC cannot initialize the enabled buffer. */
+  required?: boolean
   /** Max buffered batches (default: DefaultOfflineBufferMaxEntries; must be >= 10 when > 0). */
   'max-size'?: number
   /** Buffer file directory — required when enabled=true. */

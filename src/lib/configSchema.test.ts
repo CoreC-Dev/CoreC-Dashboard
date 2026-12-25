@@ -446,6 +446,14 @@ describe('coreCConfigSchema — global validation', () => {
     expect(res.success).toBe(false)
     expect(failIssues(res)).toContain('buffer.path is not set')
   })
+  it('requires a configured, enabled buffer for strict startup', () => {
+    const parse = (buffer: Record<string, unknown>) =>
+      coreCConfigSchema.safeParse({ ...validConfig, global: { ...validConfig.global, buffer } })
+    expect(parse({ required: true }).success).toBe(false)
+    expect(parse({ enabled: false, required: true }).success).toBe(false)
+    expect(parse({ enabled: true, required: 'true', path: '/cache' }).success).toBe(false)
+    expect(parse({ enabled: true, required: true, path: '/cache' }).success).toBe(true)
+  })
   it('rejects buffer.max-size < 10', () => {
     const res = coreCConfigSchema.safeParse({
       ...validConfig,

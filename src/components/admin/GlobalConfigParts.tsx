@@ -1,5 +1,6 @@
 import { Database, Gauge } from 'lucide-react'
 import type React from 'react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RestartBadge } from '@/components/admin/DetailPageParts'
 import { Input } from '@/components/ui/input'
@@ -16,6 +17,7 @@ import type { GlobalConfig } from '@/types/config'
 import { LOG_FORMATS, LOG_LEVELS } from '@/types/config'
 
 interface FieldRowProps {
+  controlId?: string
   label: string
   help?: string
   required?: boolean
@@ -24,6 +26,7 @@ interface FieldRowProps {
 }
 
 export const FieldRow: React.FC<FieldRowProps> = ({
+  controlId,
   label,
   help,
   required,
@@ -34,14 +37,21 @@ export const FieldRow: React.FC<FieldRowProps> = ({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <Label className="text-xs font-medium">
+        <Label htmlFor={controlId} className="text-xs font-medium">
           {label}
           {required && <span className="text-destructive"> *</span>}
         </Label>
         <RestartBadge show={restartRequired ?? false} label={t('globalConfig.restartRequired')} />
       </div>
       {children}
-      {help && <p className="text-xs text-muted-foreground leading-snug">{help}</p>}
+      {help && (
+        <p
+          id={controlId && `${controlId}-help`}
+          className="text-xs text-muted-foreground leading-snug"
+        >
+          {help}
+        </p>
+      )}
     </div>
   )
 }
@@ -123,6 +133,7 @@ export const BufferSection: React.FC<{
   update: (path: string, value: unknown) => void
 }> = ({ buffer, update }) => {
   const { t } = useTranslation()
+  const id = useId()
   return (
     <div className="space-y-3">
       <SectionHeader
@@ -132,14 +143,21 @@ export const BufferSection: React.FC<{
       />
       <div className={sectionGridCls}>
         <FieldRow
+          controlId={`${id}-enabled`}
           label={t('globalConfig.bufferEnabled')}
           help={t('globalConfig.bufferEnabledHelp')}
           restartRequired
         >
           <div className="flex items-center gap-2 h-8">
             <Switch
-              checked={(buffer.enabled as boolean) ?? false}
-              onCheckedChange={(v) => update('buffer.enabled', v)}
+              id={`${id}-enabled`}
+              aria-describedby={`${id}-enabled-help`}
+              checked={buffer.enabled ?? false}
+              onCheckedChange={(v) =>
+                !v && buffer.required
+                  ? update('buffer', { ...buffer, enabled: false, required: false })
+                  : update('buffer.enabled', v)
+              }
             />
             <span className="text-xs text-muted-foreground">
               {(buffer.enabled as boolean) ? t('common.enabled') : t('common.disabled')}
@@ -148,13 +166,36 @@ export const BufferSection: React.FC<{
         </FieldRow>
 
         <FieldRow
+          controlId={`${id}-required`}
+          label={t('globalConfig.bufferRequired')}
+          help={t('globalConfig.bufferRequiredHelp')}
+          restartRequired
+        >
+          <div className="flex items-center gap-2 h-8">
+            <Switch
+              id={`${id}-required`}
+              aria-describedby={`${id}-required-help`}
+              checked={buffer.required ?? false}
+              disabled={!buffer.enabled && !buffer.required}
+              onCheckedChange={(v) => update('buffer.required', v)}
+            />
+            <span className="text-xs text-muted-foreground">
+              {buffer.required ? t('common.enabled') : t('common.disabled')}
+            </span>
+          </div>
+        </FieldRow>
+
+        <FieldRow
+          controlId={`${id}-size`}
           label={t('globalConfig.bufferMaxSize')}
           help={t('globalConfig.bufferMaxSizeHelp')}
           restartRequired
         >
           <Input
+            id={`${id}-size`}
+            aria-describedby={`${id}-size-help`}
             type="number"
-            value={(buffer['max-size'] as number) ?? ''}
+            value={buffer['max-size'] ?? ''}
             onChange={(e) =>
               update('buffer.max-size', e.target.value ? Number(e.target.value) : undefined)
             }
@@ -165,13 +206,17 @@ export const BufferSection: React.FC<{
         </FieldRow>
 
         <FieldRow
+          controlId={`${id}-path`}
           label={t('globalConfig.bufferPath')}
           help={t('globalConfig.bufferPathHelp')}
           required={(buffer.enabled as boolean) ?? false}
           restartRequired
         >
           <Input
-            value={(buffer.path as string) ?? ''}
+            id={`${id}-path`}
+            aria-describedby={`${id}-path-help`}
+            required={buffer.enabled}
+            value={buffer.path ?? ''}
             onChange={(e) => update('buffer.path', e.target.value || undefined)}
             placeholder="/var/lib/corec/buffer"
             className="h-8 text-xs font-mono"

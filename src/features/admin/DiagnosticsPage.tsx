@@ -7,6 +7,7 @@ import { useMetrics } from '@/api/hooks'
 import { DiagnosticsCounterTables } from '@/components/admin/DiagnosticsCounterTables'
 import { EventLogTerminal } from '@/components/admin/EventLogTerminal'
 import { InstanceHealthBar } from '@/components/admin/InstanceHealthBar'
+import { OfflineBufferMetric } from '@/components/admin/OfflineBufferMetric'
 import { PprofDownloads } from '@/components/admin/PprofDownloads'
 import { RealtimeStreamsPanel } from '@/components/admin/RealtimeStreamsPanel'
 import { type AnchorSection, SectionAnchorNav } from '@/components/admin/SectionAnchorNav'
@@ -144,6 +145,7 @@ export const DiagnosticsPage: React.FC = () => {
   // Metrics via TanStack Query.
   const {
     data: metricsRaw,
+    isError: metricsUnavailable,
     refetch,
     isFetching: loadingMetrics,
   } = useMetrics(autoRefresh ? METRICS_AUTO_REFRESH_MS : false)
@@ -159,8 +161,7 @@ export const DiagnosticsPage: React.FC = () => {
   const goroutines = metricsMap.get('corec_goroutines') ?? 0
   const heapAllocBytes = metricsMap.get('corec_mem_heap_alloc_bytes') ?? 0
   const gcCount = metricsMap.get('corec_gc_count') ?? 0
-  const totalDropped = metricsMap.get('corec_dropped_total') ?? 0
-  const offlinePending = metricsMap.get('corec_offline_buffer_pending') ?? 0
+  const totalDropped = metricsMap.get('corec_dropped_total') ?? t('diagnostics.notAvailable')
 
   // Additional metrics (graceful "N/A" when absent from /metrics).
   const findMetric = useCallback(
@@ -283,14 +284,7 @@ export const DiagnosticsPage: React.FC = () => {
                   {gcCount}
                 </div>
               </div>
-              <div className="min-w-0 overflow-hidden p-3 rounded-lg bg-muted/40 border border-border text-center">
-                <div className="text-xs text-muted-foreground uppercase font-semibold">
-                  {t('diagnostics.offlineBuffer')}
-                </div>
-                <div className="text-xl font-bold font-mono truncate text-status-running mt-1">
-                  {offlinePending} {t('diagnostics.batches')}
-                </div>
-              </div>
+              <OfflineBufferMetric metrics={metricsUnavailable ? [] : metrics} />
               <div className="min-w-0 overflow-hidden p-3 rounded-lg bg-muted/40 border border-border text-center">
                 <div className="text-xs text-muted-foreground uppercase font-semibold">
                   {t('diagnostics.busDropped')}
