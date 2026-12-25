@@ -20,7 +20,7 @@ vi.mock('@/api/endpoints', () => ({
   getDriverTags: vi.fn(),
   getTransports: vi.fn(),
   getTransport: vi.fn(),
-  getTags: vi.fn(),
+  getTagSnapshot: vi.fn(),
   getRules: vi.fn(),
   getStats: vi.fn(),
   getConfigs: vi.fn(),

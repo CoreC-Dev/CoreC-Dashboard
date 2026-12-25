@@ -4,9 +4,7 @@ import type { DataPoint } from '@/types/models'
 export const ROW_HEIGHT = 48
 /** Max samples retained in the live trend chart sliding window. */
 export const MAX_TREND_SAMPLES = 100
-/** How often the REST /tags snapshot re-fetches so the live map
- * reconciles backend tag additions/removals (useTags itself stays
- * unpolled — the page owns this cadence). */
+/** How often the explorer reconciles cached identities with the live stream. */
 export const TAG_SNAPSHOT_POLL_MS = 60_000
 
 /** Fixed percentage column widths — header and rows share these so columns
@@ -25,16 +23,9 @@ export const COLS = {
   actions: '8%',
 } as const
 
-/**
- * Composite identity for a physical tag point.
- *
- * CoreC's REST `/tags` cache is keyed by tag NAME only, so the same tag name
- * served by two different drivers (or devices) collides. The WS stream carries
- * the full {driver, device, tag} tuple, so we key the live merge map by all
- * three to keep cross-driver same-name tags distinct.
- */
+/** REST and WS share the same tuple, including names containing delimiters. */
 export const tagKey = (p: Pick<DataPoint, 'driver' | 'device' | 'tag'>): string =>
-  `${p.driver}::${p.device ?? ''}::${p.tag}`
+  JSON.stringify([p.driver, p.device ?? '', p.tag])
 
 /** Whether a CoreC data type string represents a numeric (int/uint/float) tag. */
 export const isNumericType = (type: string): boolean =>
@@ -54,6 +45,13 @@ export const toSeconds = (ts: string | undefined): number => {
 export interface TrendSample {
   time: number
   value?: number
+}
+
+/** A missing or nonnumeric sensor value must not become a zero on the chart. */
+export function trendSample(point: DataPoint): TrendSample | undefined {
+  const { value, type, timestamp } = point
+  if (!isNumericType(type) || typeof value !== 'number' || !Number.isFinite(value)) return
+  return { time: toSeconds(timestamp), value }
 }
 
 /**

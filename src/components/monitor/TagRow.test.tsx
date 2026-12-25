@@ -2,7 +2,7 @@
 // TagRow — pure presentational row for the virtualized tag table. The
 // device cell must render the sub-device (or '-') so same-name tags on
 // different devices are distinguishable. i18n forced to English.
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TagRow } from '@/components/monitor/TagRow'
 import i18n from '@/i18n'
@@ -63,6 +63,22 @@ describe('TagRow — device column', () => {
     )
 
     expect(screen.getByText('-')).toBeTruthy()
+  })
+
+  it('includes the device in the accessible row name and keeps the write button independent', () => {
+    const onOpen = vi.fn()
+    render(
+      <table>
+        <tbody>
+          <TagRow point={point()} start={0} flashTick={0} onOpen={onOpen} onWrite={noop} />
+        </tbody>
+      </table>,
+    )
+    const row = screen.getByRole('row', { name: /plc1:meter-01:temperature/ })
+    fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' })
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it('uses the shared COLS.device width so header and cells stay aligned', () => {

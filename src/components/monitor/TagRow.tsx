@@ -87,10 +87,11 @@ export const TagRow = memo(function TagRow({
         transform: `translateY(${start}px)`,
       }}
       tabIndex={0}
-      aria-label={`${point.driver}:${point.tag} — ${point.value}`}
+      aria-label={`${[point.driver, point.device, point.tag].filter(Boolean).join(':')} — ${point.value}`}
       className="flex items-center cursor-pointer border-b border-border hover:bg-muted/30 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       onClick={() => onOpen(point)}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onOpen(point)
@@ -182,14 +183,14 @@ export const TagRow = memo(function TagRow({
           <Send className="w-3 h-3 mr-1" />
           <span>{t('tags.write')}</span>
         </Button>
+        {flashTick > 0 && (
+          <div
+            ref={overlayRef}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 bg-primary/10"
+          />
+        )}
       </td>
-      {flashTick > 0 && (
-        <div
-          ref={overlayRef}
-          aria-hidden
-          className="pointer-events-none absolute inset-0 bg-primary/10"
-        />
-      )}
     </tr>
   )
 })

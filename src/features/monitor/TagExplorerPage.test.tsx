@@ -31,7 +31,7 @@ vi.mock('@/api/websocket', () => ({
 }))
 
 vi.mock('@/api/endpoints', () => ({
-  getTags: vi.fn(),
+  getTagSnapshot: vi.fn(),
   getDrivers: vi.fn(),
   writeTag: vi.fn(),
 }))
@@ -72,10 +72,15 @@ const point = (over: Partial<DataPoint>): DataPoint => ({
   ...over,
 })
 
-const SEED_TAGS = {
-  pump: point({ tag: 'pump', driver: 'plc1', is_stale: true }),
-  temp: point({ tag: 'temp', driver: 'plc2', quality: 1 }),
-  level: point({ tag: 'level', driver: 'plc1', is_stale: true, quality: 2 }),
+const seed = {
+  scope: { driver: '' },
+  startedAt: 0,
+  complete: true,
+  points: [
+    point({ tag: 'pump', driver: 'plc1', is_stale: true }),
+    point({ tag: 'temp', driver: 'plc2', quality: 1 }),
+    point({ tag: 'level', driver: 'plc1', is_stale: true, quality: 2 }),
+  ],
 }
 
 function renderPage(initialEntry = '/corec/inst1/monitor/tags') {
@@ -99,7 +104,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   socketArgs.length = 0
   useConnectionStore.getState().setConnected(true)
-  vi.mocked(api.getTags).mockResolvedValue({ tags: { ...SEED_TAGS } })
+  vi.mocked(api.getTagSnapshot).mockResolvedValue(seed)
   vi.mocked(api.getDrivers).mockResolvedValue({
     drivers: [
       {
@@ -203,19 +208,29 @@ describe('TagExplorerPage — dead-letter deep-link prefill', () => {
 })
 
 describe('TagExplorerPage — snapshot discovery', () => {
+  it('warns about partial or failed refreshes without dropping previously visible rows', async () => {
+    vi.mocked(api.getTagSnapshot)
+      .mockResolvedValueOnce(seed)
+      .mockResolvedValueOnce({ ...seed, complete: false, points: [] })
+      .mockRejectedValueOnce(new Error('offline'))
+    renderPage()
+    await screen.findByText('Points: 3')
+    const refresh = screen.getByRole('button', { name: 'Refresh' })
+    fireEvent.click(refresh)
+    await screen.findByText(/returned a partial snapshot/)
+    expect(screen.getByText('Points: 3')).toBeTruthy()
+    fireEvent.click(refresh)
+    await screen.findByText(/Snapshot refresh failed/)
+    expect(screen.getByText('Points: 3')).toBeTruthy()
+  })
+
   it('a refresh that finds backend-added tags surfaces the discovery notice', async () => {
-    let call = 0
-    vi.mocked(api.getTags).mockImplementation(async () => {
-      call += 1
-      return call === 1
-        ? { tags: { ...SEED_TAGS } }
-        : {
-            tags: {
-              ...SEED_TAGS,
-              extra: point({ tag: 'extra', driver: 'plc1' }),
-            },
-          }
-    })
+    vi.mocked(api.getTagSnapshot)
+      .mockResolvedValueOnce(seed)
+      .mockResolvedValueOnce({
+        ...seed,
+        points: [...seed.points, point({ tag: 'extra', driver: 'plc1' })],
+      })
 
     renderPage()
     await screen.findByText('Points: 3')

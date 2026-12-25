@@ -80,13 +80,10 @@ export function useTransport(name: string) {
   })
 }
 
-export function useTags() {
-  // No refetchInterval: TagExplorerPage 以 REST 快照做低频 reconcile（新增/删除
-  // 标签），实时值由 /tags/stream 拥有；useTags 本身不轮询。Manual Refresh
-  // calls refetch() explicitly.
+export function useTagSnapshot() {
   return useConnectedQuery({
-    queryKey: ['tags'],
-    queryFn: api.getTags,
+    queryKey: ['tags', 'snapshot'],
+    queryFn: () => api.getTagSnapshot(),
   })
 }
 

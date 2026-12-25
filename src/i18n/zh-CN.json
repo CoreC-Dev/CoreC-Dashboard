@@ -388,6 +388,8 @@
     "statCurrent": "当前",
     "statMin": "最小",
     "statMax": "最大",
+    "snapshotPartial": "当前服务仅返回部分快照。收到完整快照之前，列表会保留未出现在快照中的测点。",
+    "snapshotFailed": "快照刷新失败，实时更新可能未覆盖全部测点。",
     "explorerDesc": "实时浏览与写入测点",
     "statAvg": "平均"
   },

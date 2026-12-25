@@ -10,12 +10,32 @@ import {
   matchesQualityFilter,
   type QualityFilter,
   type Translate,
+  trendSample,
 } from '@/lib/tagExplorer'
 import type { DataPoint } from '@/types/models'
 
 const pt = (quality: number, is_stale?: boolean): Pick<DataPoint, 'quality' | 'is_stale'> => ({
   quality,
   is_stale,
+})
+
+describe('trendSample', () => {
+  const point = {
+    driver: 'plc',
+    tag: 'temp',
+    value: 0,
+    type: 'float64',
+    quality: 0,
+    timestamp: '1970-01-01T00:00:01Z',
+  } as const
+
+  it('does not chart missing or malformed readings as measured values', () => {
+    for (const value of [null, undefined, '', false, 'Infinity', Infinity, -Infinity, NaN]) {
+      expect(trendSample({ ...point, value })).toBeUndefined()
+    }
+    expect(trendSample({ ...point, type: 'bool' })).toBeUndefined()
+    expect(trendSample(point)).toEqual({ time: 1, value: 0 })
+  })
 })
 
 describe('matchesQualityFilter', () => {

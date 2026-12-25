@@ -9,7 +9,9 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTagExplorerStream } from '@/hooks/useTagExplorerStream'
+import { tagKey } from '@/lib/tagExplorer'
 import type { DataPoint } from '@/types/models'
+import type { TagSnapshot } from '@/types/tagSnapshot'
 
 const socketArgs: unknown[][] = []
 vi.mock('@/api/websocket', () => ({
@@ -41,7 +43,7 @@ afterEach(() => {
 })
 
 function renderStream() {
-  return renderHook(() => useTagExplorerStream({ initialTags: undefined, selectedDriver: 'all' }))
+  return renderHook(() => useTagExplorerStream({ snapshot: undefined, selectedDriver: 'all' }))
 }
 
 describe('useTagExplorerStream — pause gap on resume', () => {
@@ -150,75 +152,84 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     timestamp: '2026-01-01T12:00:00Z',
   })
 
-  function renderReconcile(onTagsDiscovered: (count: number) => void) {
+  const snapshot = (...points: DataPoint[]): TagSnapshot => ({
+    points,
+    scope: { driver: '' },
+    complete: true,
+    startedAt: performance.now(),
+  })
+
+  function renderReconcile(onTagsDiscovered = vi.fn()) {
     return renderHook(
-      ({ tags }: { tags: Record<string, DataPoint> | undefined }) =>
-        useTagExplorerStream({ initialTags: tags, selectedDriver: 'all', onTagsDiscovered }),
-      { initialProps: { tags: undefined as Record<string, DataPoint> | undefined } },
+      (data: TagSnapshot | undefined) =>
+        useTagExplorerStream({ snapshot: data, selectedDriver: 'all', onTagsDiscovered }),
+      { initialProps: undefined as TagSnapshot | undefined },
     )
   }
 
   it('seeds the FIRST snapshot without a discovery notice', () => {
     const onTagsDiscovered = vi.fn()
     const { result, rerender } = renderReconcile(onTagsDiscovered)
-
-    act(() => {
-      rerender({ tags: { a: pt('a', 1), b: pt('b', 2) } })
-    })
-
+    rerender(snapshot(pt('a', 1), pt('b', 2)))
     expect(Object.keys(result.current.tagMap)).toHaveLength(2)
     expect(onTagsDiscovered).not.toHaveBeenCalled()
   })
 
-  it('a LATER snapshot fills added tags, drops removed ones, and reports the count', () => {
-    const onTagsDiscovered = vi.fn()
-    const { result, rerender } = renderReconcile(onTagsDiscovered)
-    act(() => {
-      rerender({ tags: { a: pt('a', 1), b: pt('b', 2) } })
-    })
+  it('adds and removes points once even when a snapshot is rendered twice', () => {
+    const discovered = vi.fn()
+    const { result, rerender } = renderReconcile(discovered)
+    rerender(snapshot(pt('a', 1), pt('b', 2)))
+    const second = snapshot(pt('b', 2), pt('c', 3))
+    rerender(second)
+    rerender(second)
+    expect(Object.values(result.current.tagMap)).toEqual(second.points)
+    expect(discovered).toHaveBeenCalledExactlyOnceWith(1)
+  })
 
-    // Backend added 'c', deleted 'a'.
-    act(() => {
-      rerender({ tags: { b: pt('b', 2), c: pt('c', 3) } })
-    })
+  it('keeps every driver/device identity and only prunes inside a complete scope', () => {
+    const { result, rerender } = renderReconcile()
+    const a = pt('temp', 1)
+    const b = { ...a, driver: 'plc2' }
+    const c = { ...b, device: 'meter' }
+    rerender(snapshot(a, b, c))
+    rerender({ ...snapshot(a), complete: false })
+    expect(Object.values(result.current.tagMap)).toEqual([a, b, c])
+    rerender({ ...snapshot(c), scope: { driver: 'plc2' } })
+    expect(Object.values(result.current.tagMap)).toEqual([a, c])
+    rerender(snapshot())
+    expect(result.current.tagMap).toEqual({})
+  })
 
-    expect(result.current.tagMap['plc1::::c']?.value).toBe(3) // filled
-    expect(result.current.tagMap['plc1::::a']).toBeUndefined() // dropped
+  it('protects staged WS updates during fetch but allows the next snapshot to remove them', async () => {
+    const { result, rerender } = renderReconcile()
+    const a = pt('temp', 1)
+    const b = { ...a, driver: 'plc2' }
+    const send = socketArgs[0][2] as (p: unknown) => void
+    const fetching = { ...snapshot(a), startedAt: 0 }
+    act(() => {
+      send({ ...a, value: 42 })
+      send(b)
+      send({ ...b, tag: 'bad', quality: -1 })
+    })
+    rerender(fetching)
+    expect(result.current.tagMap[tagKey(a)]?.value).toBe(42)
+    expect(result.current.tagMap[tagKey(b)]).toEqual(b)
     expect(Object.keys(result.current.tagMap)).toHaveLength(2)
-    expect(onTagsDiscovered).toHaveBeenCalledTimes(1)
-    expect(onTagsDiscovered).toHaveBeenCalledWith(1)
+    rerender({ ...snapshot(), startedAt: performance.now() + 1 })
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.tagMap).toEqual({})
+    expect(result.current.flashTick).toEqual({})
   })
 
-  it('never overwrites a live value the map already holds (snapshot data is older)', () => {
-    const onTagsDiscovered = vi.fn()
-    const { result, rerender } = renderReconcile(onTagsDiscovered)
-    act(() => {
-      rerender({ tags: { a: pt('a', 1) } })
-    })
-
-    act(() => {
-      rerender({ tags: { a: pt('a', 99), b: pt('b', 2) } })
-    })
-
-    expect(result.current.tagMap['plc1::::a']?.value).toBe(1) // fresher WS value kept
-    expect(result.current.tagMap['plc1::::b']?.value).toBe(2) // new key filled
-    expect(onTagsDiscovered).toHaveBeenCalledWith(1) // only 'b' counts
-  })
-
-  it('re-rendering with the SAME snapshot object does not re-notify (StrictMode-safe)', () => {
-    const onTagsDiscovered = vi.fn()
-    const { rerender } = renderReconcile(onTagsDiscovered)
-    const second = { b: pt('b', 2), c: pt('c', 3) }
-    act(() => {
-      rerender({ tags: { a: pt('a', 1) } })
-    })
-    act(() => {
-      rerender({ tags: second })
-    })
-    act(() => {
-      rerender({ tags: second })
-    })
-
-    expect(onTagsDiscovered).toHaveBeenCalledTimes(1)
+  it('accepts newer samples and refreshed staleness but not an older value', () => {
+    const { result, rerender } = renderReconcile()
+    const a = pt('temp', 1)
+    const fresh = { ...a, timestamp: '2026-01-01T12:00:01Z', value: 2 }
+    rerender(snapshot(a))
+    rerender(snapshot(fresh))
+    rerender(snapshot(a))
+    expect(result.current.tagMap[tagKey(a)]).toEqual(fresh)
+    rerender(snapshot({ ...fresh, is_stale: true }))
+    expect(result.current.tagMap[tagKey(a)].is_stale).toBe(true)
   })
 })

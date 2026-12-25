@@ -210,6 +210,8 @@ export const testTransport = (name: string) =>
     method: 'POST',
   })
 
+export { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
+
 export const getTags = () => apiRequest<GlobalTagsResponse>('/tags')
 /** Server-side filtered /tags: driver snapshot / name prefix / substring. */
 export const getTagsFiltered = (params: { driver?: string; prefix?: string; tag?: string }) => {

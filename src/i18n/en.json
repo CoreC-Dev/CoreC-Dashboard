@@ -388,6 +388,8 @@
     "statCurrent": "Current",
     "statMin": "Min",
     "statMax": "Max",
+    "snapshotPartial": "This server returned a partial snapshot. Missing points are kept until a complete snapshot is available.",
+    "snapshotFailed": "Snapshot refresh failed. Live updates may not include every point.",
     "explorerDesc": "Browse & write tags in real time",
     "statAvg": "Avg"
   },

@@ -3,18 +3,16 @@ import { CoreCWebSocket, makeStreamId, useWsStatusStore } from '@/api/hooks'
 import {
   appendTrendSamples,
   insertPauseGap,
-  isNumericType,
   MAX_TREND_SAMPLES,
   type TrendSample,
   tagKey,
-  toSeconds,
+  trendSample,
 } from '@/lib/tagExplorer'
 import type { DataPoint } from '@/types/models'
+import { dataPointSchema, type TagSnapshot } from '@/types/tagSnapshot'
 
 interface UseTagExplorerStreamOptions {
-  /** REST snapshot of all tags (re-fetched by the page every
-   * TAG_SNAPSHOT_POLL_MS; each NEW object reconciles the live map). */
-  initialTags: Record<string, DataPoint> | undefined
+  snapshot: TagSnapshot | undefined
   /** Active driver filter ('all' = every driver); drives the WS params. */
   selectedDriver: string
   /** Called with the number of tags a snapshot reconcile DISCOVERED
@@ -24,7 +22,7 @@ interface UseTagExplorerStreamOptions {
 }
 
 interface UseTagExplorerStreamResult {
-  /** Live tag map keyed by composite tagKey() (driver::device::tag). */
+  /** Live tag map keyed by the same tuple as the snapshot. */
   tagMap: Record<string, DataPoint>
   /** Per-row flash tick; bumping retriggers the row's flash animation. */
   flashTick: Record<string, number>
@@ -53,16 +51,17 @@ interface UseTagExplorerStreamResult {
  *
  * Owns the high-frequency `/tags/stream` WebSocket subscription, the
  * rAF-batched merge into the tag map, the per-row flash-tick counters, and the
- * buffered trend samples for the open drawer. The REST snapshot is seeded once
- * (WS values are always fresher, so never overwritten); a manual Refresh
- * re-enables a single re-seed.
+ * buffered trend samples for the open drawer. Only a complete snapshot can
+ * remove points in its scope, and frames received during a fetch take priority.
  */
 export function useTagExplorerStream({
-  initialTags,
+  snapshot,
   selectedDriver,
   onTagsDiscovered,
 }: UseTagExplorerStreamOptions): UseTagExplorerStreamResult {
   const [tagMap, setTagMap] = useState<Record<string, DataPoint>>({})
+  const currentTags = useRef(tagMap)
+  const streamTimes = useRef(new Map<string, number>())
   const [flashTick, setFlashTick] = useState<Record<string, number>>({})
   const [trendSamples, setTrendSamples] = useState<TrendSample[]>([])
 
@@ -98,53 +97,63 @@ export function useTagExplorerStream({
     })
   }, [trendPaused])
 
-  // Snapshot reconcile. Every NEW REST snapshot object (manual refresh,
-  // config-reload invalidation, reconnect, or the page's TAG_SNAPSHOT_POLL_MS
-  // poll) diffs the live map:
-  //  - fills keys the live map lacks — never overwriting, since WS
-  //    values are always fresher than the snapshot;
-  //  - drops keys the snapshot no longer carries. A tag pushed by WS
-  //    milliseconds before the snapshot was taken can be removed for one
-  //    cycle if the registry hadn't caught up — the next snapshot self-heals;
-  //  - reports how many tags it DISCOVERED (not the initial seed) so the
-  //    page can show a transient notice.
-  const onDiscoveredRef = useRef(onTagsDiscovered)
-  onDiscoveredRef.current = onTagsDiscovered
-  const lastSnapshotRef = useRef<Record<string, DataPoint> | undefined>(undefined)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the snapshot object identity only — reconcile must NOT re-run on every rAF tagMap flush; the map is read as of the snapshot's render.
-  useEffect(() => {
-    if (!initialTags) return
-    const isFirstEver = lastSnapshotRef.current === undefined
-    const isSameObject = lastSnapshotRef.current === initialTags
-    lastSnapshotRef.current = initialTags
-
-    const snapshotKeys = new Set<string>()
-    let discovered = 0
-    const next = { ...tagMap }
-    for (const point of Object.values(initialTags)) {
-      const k = tagKey(point)
-      snapshotKeys.add(k)
-      if (!next[k]) {
-        next[k] = point
-        discovered += 1
-      }
-    }
-    for (const k of Object.keys(next)) {
-      if (!snapshotKeys.has(k)) delete next[k]
-    }
-    setTagMap(next)
-    if (discovered > 0 && !isFirstEver && !isSameObject) {
-      onDiscoveredRef.current?.(discovered)
-    }
-  }, [initialTags])
-
-  // rAF batching for the high-frequency /tags/stream: stage incoming points
-  // in refs and flush once per animation frame. The pending maps are
-  // hook-level so they survive the WS effect re-subscribing on a driver
-  // switch; the snapshot+clear happens OUTSIDE the setState updater to keep
-  // that updater pure (React StrictMode double-invokes updaters in dev).
   const pendingTagsRef = useRef<Map<string, DataPoint>>(new Map())
   const pendingFlashRef = useRef<Map<string, number>>(new Map())
+  // Both the animation frame and the REST effect drain the same pending points.
+  // A response between two frames must not lose or resurrect a staged update.
+  const takeLiveMap = useCallback(() => {
+    const next = { ...currentTags.current }
+    for (const [k, point] of pendingTagsRef.current) next[k] = point
+    pendingTagsRef.current.clear()
+    return next
+  }, [])
+  const lastSnapshot = useRef<TagSnapshot | undefined>(undefined)
+  useEffect(() => {
+    if (!snapshot || snapshot === lastSnapshot.current) return
+    const first = !lastSnapshot.current
+    lastSnapshot.current = snapshot
+    const next = takeLiveMap()
+    const seen = new Set<string>()
+    let discovered = 0
+    const updatedDuringFetch = (key: string) =>
+      (streamTimes.current.get(key) ?? -1) >= snapshot.startedAt
+    for (const point of snapshot.points) {
+      const key = tagKey(point)
+      seen.add(key)
+      const live = next[key]
+      if (!live) {
+        next[key] = point
+        discovered++
+      } else if (!updatedDuringFetch(key)) {
+        if (Date.parse(point.timestamp) > Date.parse(live.timestamp)) next[key] = point
+        else if (point.timestamp === live.timestamp && point.is_stale !== live.is_stale) {
+          next[key] = { ...live, is_stale: point.is_stale }
+        }
+      }
+    }
+    if (snapshot.complete) {
+      const driver = snapshot.scope.driver
+      const removed: string[] = []
+      for (const key of Object.keys(next)) {
+        if (driver && next[key].driver !== driver) continue
+        if (seen.has(key) || updatedDuringFetch(key)) continue
+        delete next[key]
+        streamTimes.current.delete(key)
+        pendingFlashRef.current.delete(key)
+        removed.push(key)
+      }
+      if (removed.length) {
+        setFlashTick((prev) => {
+          const ticks = { ...prev }
+          for (const key of removed) delete ticks[key]
+          return ticks
+        })
+      }
+    }
+    currentTags.current = next
+    setTagMap(next)
+    if (!first && discovered > 0) onTagsDiscovered?.(discovered)
+  }, [snapshot, onTagsDiscovered, takeLiveMap])
   // Trend samples flush in the same RAF as the tag/flash updates.
   const pendingTrendRef = useRef<TrendSample[]>([])
   const flushRef = useRef<number | null>(null)
@@ -162,13 +171,9 @@ export function useTagExplorerStream({
       flushRef.current = null
       // Snapshot then clear outside the updater so the updater stays pure.
       if (pendingTagsRef.current.size > 0) {
-        const entries = Array.from(pendingTagsRef.current)
-        pendingTagsRef.current.clear()
-        setTagMap((prev) => {
-          const next = { ...prev }
-          for (const [k, v] of entries) next[k] = v
-          return next
-        })
+        const next = takeLiveMap()
+        currentTags.current = next
+        setTagMap(next)
       }
       if (pendingFlashRef.current.size > 0) {
         const entries = Array.from(pendingFlashRef.current)
@@ -187,7 +192,7 @@ export function useTagExplorerStream({
         setTrendSamples((prev) => appendTrendSamples(prev, staged))
       }
     })
-  }, [])
+  }, [takeLiveMap])
 
   // Subscribe to real-time /tags/stream. The stream pushes ONE DataPoint per
   // message; merge by composite key so same-name tags across drivers/devices
@@ -199,26 +204,29 @@ export function useTagExplorerStream({
   // inside the store); limiter drops feed the rate-limit hint.
   useEffect(() => {
     const id = makeStreamId('tags-stream')
-    let ws: CoreCWebSocket<DataPoint> | null = null
+    let ws: CoreCWebSocket<unknown> | null = null
     const statusStore = useWsStatusStore.getState()
     const sink = statusStore.registerStream(id)
     statusStore.attachReconnect(id, () => ws?.reconnect())
-    ws = new CoreCWebSocket<DataPoint>(
+    ws = new CoreCWebSocket<unknown>(
       '/tags/stream',
       selectedDriver !== 'all' ? { driver: selectedDriver } : {},
-      (point) => {
+      (raw) => {
+        const parsed = dataPointSchema.safeParse(raw)
+        if (!parsed.success) return
+        const point = parsed.data
+        if (selectedDriver !== 'all' && point.driver !== selectedDriver) return
         statusStore.touchStream(id)
         const key = tagKey(point)
+        streamTimes.current.set(key, performance.now())
         pendingTagsRef.current.set(key, point)
         pendingFlashRef.current.set(key, (pendingFlashRef.current.get(key) ?? 0) + 1)
         scheduleFlush()
 
         const sel = trendTagRef.current
-        if (sel && !trendPausedRef.current && tagKey(sel) === key && isNumericType(point.type)) {
-          const num = Number(point.value)
-          if (Number.isNaN(num)) return
-          pendingTrendRef.current.push({ time: toSeconds(point.timestamp), value: num })
-          scheduleFlush()
+        if (sel && !trendPausedRef.current && tagKey(sel) === key) {
+          const sample = trendSample(point)
+          if (sample) pendingTrendRef.current.push(sample)
         }
       },
       sink,

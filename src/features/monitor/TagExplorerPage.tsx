@@ -3,7 +3,7 @@ import type React from 'react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { useDrivers, useTags } from '@/api/hooks'
+import { useDrivers, useTagSnapshot } from '@/api/hooks'
 import { TagTable } from '@/components/monitor/TagTable'
 import { TagToolbar } from '@/components/monitor/TagToolbar'
 import { TagTrendPanel } from '@/components/monitor/TagTrendPanel'
@@ -11,18 +11,18 @@ import { TagWriteDialog } from '@/components/monitor/TagWriteDialog'
 import { useTagExplorerStream } from '@/hooks/useTagExplorerStream'
 import { useTagWrite } from '@/hooks/useTagWrite'
 import {
-  isNumericType,
   matchesQualityFilter,
   type QualityFilter,
   TAG_SNAPSHOT_POLL_MS,
   tagKey,
   toSeconds,
+  trendSample,
 } from '@/lib/tagExplorer'
 import type { DataPoint } from '@/types/models'
 
 export const TagExplorerPage: React.FC = () => {
   const { t } = useTranslation()
-  const { data: initialTagsData, refetch, isFetching, isLoading, isError, error } = useTags()
+  const { data: snapshot, refetch, isFetching, isLoading, isError, error } = useTagSnapshot()
   const { data: driversData } = useDrivers()
 
   // Deep-link prefill — the dead-letter "View tag" link lands here with
@@ -57,16 +57,14 @@ export const TagExplorerPage: React.FC = () => {
     trendPaused,
     setTrendPaused,
   } = useTagExplorerStream({
-    initialTags: initialTagsData?.tags,
+    snapshot,
     selectedDriver,
     // The stream's snapshot reconcile reports discovered tags so the
     // page can surface the transient notice below.
     onTagsDiscovered: handleTagsDiscovered,
   })
 
-  // Low-frequency snapshot poll — backend-added tags appear within a
-  // minute; removed tags leave the table on the same cadence. useTags stays
-  // unpolled; the page owns this interval.
+  // Poll the whole cache even when the stream is filtered by driver.
   useEffect(() => {
     const iv = setInterval(() => {
       void refetch()
@@ -164,12 +162,8 @@ export const TagExplorerPage: React.FC = () => {
       // setTrendTag updates the internal ref synchronously so the WS
       // onmessage callback sees the new tag on the very next message.
       setTrendTag(point)
-      if (isNumericType(point.type)) {
-        const num = Number(point.value)
-        setTrendSamples(Number.isNaN(num) ? [] : [{ time: toSeconds(point.timestamp), value: num }])
-      } else {
-        setTrendSamples([])
-      }
+      const sample = trendSample(point)
+      setTrendSamples(sample ? [sample] : [])
     },
     [discardPendingTrend, setTrendSamples, setTrendTag],
   )
@@ -256,6 +250,12 @@ export const TagExplorerPage: React.FC = () => {
           isFetching={isFetching}
           onRefresh={handleRefresh}
         />
+
+        {!showError && (isError || snapshot?.complete === false) && (
+          <p className="text-sm text-status-warning">
+            {t(isError ? 'tags.snapshotFailed' : 'tags.snapshotPartial')}
+          </p>
+        )}
 
         {discoveryNotice !== null && (
           <div
