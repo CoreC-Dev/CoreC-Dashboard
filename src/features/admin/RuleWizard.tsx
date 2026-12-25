@@ -466,7 +466,6 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
         onPrevious={(idx) => setCurrentStep(idx)}
         onFinish={handleFinish}
         canFinish={!hasContextErrors}
-        onCancel={() => onOpenChange(false)}
         // A draft with unsaved input confirms before the wizard closes.
         isDirty={() =>
           isRuleDraftDirty({

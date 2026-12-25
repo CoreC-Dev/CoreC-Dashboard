@@ -336,7 +336,6 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
       onPrevious={(idx) => setCurrentStep(idx)}
       onFinish={handleFinish}
       canFinish={!hasContextErrors}
-      onCancel={() => onOpenChange(false)}
       // A draft with unsaved input confirms before the wizard closes.
       isDirty={() =>
         isDriverDraftDirty({

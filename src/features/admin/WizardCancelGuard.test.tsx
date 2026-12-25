@@ -6,6 +6,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { WizardDialog } from '@/components/wizard/Wizard'
 import { DriverWizard } from '@/features/admin/DriverWizard'
 import { RuleWizard } from '@/features/admin/RuleWizard'
 import { TransportWizard } from '@/features/admin/TransportWizard'
@@ -68,18 +69,42 @@ afterEach(() => {
 })
 
 describe('wizard cancel guard', () => {
-  it('DriverWizard create: untouched draft cancels immediately — no dialog', async () => {
+  it.each([
+    ['Driver', DriverWizard],
+    ['Transport', TransportWizard],
+    ['Rule', RuleWizard],
+  ] as const)('%sWizard: Cancel closes an untouched draft once', async (name, Wizard) => {
     const onOpenChange = vi.fn()
-    renderWizard(<DriverWizard open onOpenChange={onOpenChange} />)
+    renderWizard(<Wizard open onOpenChange={onOpenChange} />)
 
-    expect(await screen.findByText('Create Driver')).toBeTruthy()
+    expect(await screen.findByText(`Create ${name}`)).toBeTruthy()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     })
 
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false)
     expect(screen.queryByText('Discard unsaved changes?')).toBeNull()
+  })
+
+  it('ignores dismissals while finishing', () => {
+    const onOpenChange = vi.fn()
+    renderWizard(
+      <WizardDialog
+        open
+        finishing
+        dialogTitle="Saving"
+        steps={[{ id: 'review', title: 'Review', render: () => null }]}
+        current={0}
+        onNext={vi.fn()}
+        onPrevious={vi.fn()}
+        onOpenChange={onOpenChange}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onOpenChange).not.toHaveBeenCalled()
   })
 
   it('DriverWizard edit: a changed field asks for discard confirmation before closing', async () => {
@@ -110,7 +135,7 @@ describe('wizard cancel guard', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     })
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false)
   })
 
   it('RuleWizard edit: the X close button also respects the guard, and dismissing it keeps the wizard', async () => {
@@ -148,7 +173,7 @@ describe('wizard cancel guard', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
     })
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false)
   })
 
   it('RuleWizard create: Esc on a dirty draft opens the discard confirmation', async () => {
@@ -183,7 +208,7 @@ describe('wizard cancel guard', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     })
 
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false)
     expect(screen.queryByText('Discard unsaved changes?')).toBeNull()
   })
 })
