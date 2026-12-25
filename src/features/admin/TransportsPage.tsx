@@ -2,7 +2,7 @@ import { AlertCircle, ExternalLink, Pencil, Plus, RefreshCw, Send, Trash2 } from
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useTransports } from '@/api/hooks'
 import { DeleteEntityConfirm } from '@/components/admin/DeleteEntityConfirm'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
@@ -27,6 +27,7 @@ import { useEntityListPage } from '@/hooks/useEntityListPage'
 import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { getTransportConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { unionRulesForDependencyScan } from '@/lib/ruleDependencies'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import { useConfigStore } from '@/stores/configStore'
@@ -36,7 +37,6 @@ export const TransportsPage: React.FC = () => {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
   const { data, refetch, isFetching, isLoading, isError, error } = useTransports()
   const transports = data?.transports || []
   const { data: rawYaml } = useConfigRaw()
@@ -105,6 +105,9 @@ export const TransportsPage: React.FC = () => {
         (r) => r.target === deleteTarget || (r.targets ?? []).includes(deleteTarget),
       )
     : []
+
+  const paths = instancePaths(id)
+  if (!paths) return <Navigate to="/" replace />
 
   return (
     <div className="space-y-5">
@@ -287,8 +290,7 @@ export const TransportsPage: React.FC = () => {
           ) : (
             filteredRuntimeTransports.map((tr) => {
               const st = ConnStateLabel[tr.state] || ConnStateLabel[0]
-              const goDetail = () =>
-                navigate(`${adminBase}/transports/${encodeURIComponent(tr.name)}`)
+              const goDetail = () => navigate(paths.transport(tr.name))
               return (
                 <Card
                   key={tr.name}

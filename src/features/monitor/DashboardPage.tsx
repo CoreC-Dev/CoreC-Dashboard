@@ -14,7 +14,7 @@ import {
 import type React from 'react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import { useDeadLetters, useDrivers, useStats, useTransports } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,6 +25,7 @@ import { DashboardDeadLetterCard } from '@/features/monitor/DashboardDeadLetterC
 import { DashboardSkeleton } from '@/features/monitor/DashboardSkeleton'
 import { DashboardTransports } from '@/features/monitor/DashboardTransports'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { formatNumber, formatUptime } from '@/lib/utils'
 
 /**
@@ -135,8 +136,8 @@ export const DashboardPage: React.FC = () => {
       ? 'bg-status-error'
       : 'bg-status-warning'
 
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
-  const alertsLink = id ? `/corec/${id}/monitor/alerts` : '/monitor/alerts'
+  const paths = instancePaths(id)
+  if (!paths) return <Navigate to="/" replace />
 
   // Loading skeleton — mirrors the final layout so nothing shifts when the
   // first stats snapshot arrives.
@@ -352,7 +353,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <Link
-            to={`${adminBase}/drivers`}
+            to={paths.drivers}
             className="flex shrink-0 items-center gap-0.5 text-xs text-primary hover:underline"
           >
             <span>{t('dashboard.manage', { defaultValue: 'Manage' })}</span>
@@ -414,7 +415,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <Link
-            to={`${adminBase}/transports`}
+            to={paths.transports}
             className="flex shrink-0 items-center gap-0.5 text-xs text-primary hover:underline"
           >
             <span>{t('dashboard.manage', { defaultValue: 'Manage' })}</span>
@@ -434,7 +435,7 @@ export const DashboardPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      <DashboardDeadLetterCard deadLetters={deadLetters} alertsLink={alertsLink} />
+      <DashboardDeadLetterCard deadLetters={deadLetters} alertsLink={paths.alerts} />
     </div>
   )
 }

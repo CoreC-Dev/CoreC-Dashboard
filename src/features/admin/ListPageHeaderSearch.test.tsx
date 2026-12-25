@@ -5,13 +5,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DriversPage } from '@/features/admin/DriversPage'
 import { TransportsPage } from '@/features/admin/TransportsPage'
 import i18n from '@/i18n'
 import { useConfigStore } from '@/stores/configStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 vi.setConfig({ testTimeout: 15_000 })
 
@@ -65,13 +65,13 @@ vi.mock('@/api/endpoints', () => ({
   updateConfigs: vi.fn().mockResolvedValue(undefined),
 }))
 
-function wrap(el: React.ReactElement) {
+function wrap(el: React.ReactElement, page: 'drivers' | 'transports' = 'drivers') {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchInterval: false, staleTime: Infinity } },
   })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{el}</MemoryRouter>
+      <InstanceRoute page={`admin/${page}`}>{el}</InstanceRoute>
     </QueryClientProvider>
   )
 }
@@ -169,7 +169,7 @@ describe('page-header search covers both zones', () => {
   })
 
   it('TransportsPage: runtime transports filter through the header bar', async () => {
-    render(wrap(<TransportsPage />))
+    render(wrap(<TransportsPage />, 'transports'))
     const bar = await screen.findByPlaceholderText('Search...')
     await screen.findByText('http-02')
 

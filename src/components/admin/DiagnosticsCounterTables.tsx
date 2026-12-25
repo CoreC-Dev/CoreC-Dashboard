@@ -13,25 +13,29 @@ import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { instancePaths } from '@/lib/instancePaths'
 import type { MetricEntry } from '@/lib/prometheus'
 import { formatNumber } from '@/lib/utils'
 
 /** Row link to the entity's detail page (aria-label carries the intent). */
 const EntityLink: React.FC<{
-  to: string
+  to: string | undefined
   label: string
   name: string
   className?: string
-}> = ({ to, label, name, className }) => (
-  <Link
-    to={to}
-    aria-label={label}
-    className={`inline-flex items-center gap-1 font-semibold text-foreground hover:text-primary hover:underline ${className ?? ''}`}
-  >
-    {name}
-    <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-  </Link>
-)
+}> = ({ to, label, name, className }) =>
+  to ? (
+    <Link
+      to={to}
+      aria-label={label}
+      className={`inline-flex items-center gap-1 font-semibold text-foreground hover:text-primary hover:underline ${className ?? ''}`}
+    >
+      {name}
+      <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </Link>
+  ) : (
+    <span>{name}</span>
+  )
 
 export const DiagnosticsCounterTables: React.FC<{
   driverReads: MetricEntry[]
@@ -39,7 +43,7 @@ export const DiagnosticsCounterTables: React.FC<{
 }> = ({ driverReads, transportPublishes }) => {
   const { t } = useTranslation()
   const { id } = useParams<{ id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
+  const paths = instancePaths(id)
 
   return (
     <>
@@ -79,7 +83,7 @@ export const DiagnosticsCounterTables: React.FC<{
                       <td className="px-4 py-2 font-semibold text-foreground">
                         {/* The row drills into the driver's detail page. */}
                         <EntityLink
-                          to={`${adminBase}/drivers/${encodeURIComponent(m.labels.driver ?? '')}`}
+                          to={m.labels.driver && paths?.driver(m.labels.driver)}
                           label={t('diagnostics.viewDriverDetail', {
                             name: m.labels.driver ?? '—',
                           })}
@@ -136,7 +140,7 @@ export const DiagnosticsCounterTables: React.FC<{
                     >
                       <td className="px-4 py-2 font-semibold text-foreground">
                         <EntityLink
-                          to={`${adminBase}/transports/${encodeURIComponent(m.labels.transport ?? '')}`}
+                          to={m.labels.transport && paths?.transport(m.labels.transport)}
                           label={t('diagnostics.viewTransportDetail', {
                             name: m.labels.transport ?? '—',
                           })}

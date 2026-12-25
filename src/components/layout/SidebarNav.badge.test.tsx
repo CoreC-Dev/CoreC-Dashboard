@@ -6,12 +6,12 @@
 // through the pill's aria-label.
 import { cleanup, render, screen } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarNav } from '@/components/layout/SidebarNav'
 import i18n from '@/i18n'
 import { useAlertStore } from '@/stores/alertStore'
 import { useInstanceStore } from '@/stores/instanceStore'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -93,9 +93,9 @@ beforeAll(async () => {
 
 function renderNav(collapsed: boolean) {
   return render(
-    <MemoryRouter initialEntries={['/corec/inst-1/monitor/dashboard']}>
+    <InstanceRoute page="monitor/dashboard">
       <SidebarNav collapsed={collapsed} setCollapsed={() => {}} isMobile={false} />
-    </MemoryRouter>,
+    </InstanceRoute>,
   )
 }
 

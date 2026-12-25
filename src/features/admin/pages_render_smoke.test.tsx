@@ -4,11 +4,14 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DiagnosticsCounterTables } from '@/components/admin/DiagnosticsCounterTables'
+import { WriteHistoryLink } from '@/components/admin/WriteHistoryLink'
 import { DiagnosticsPage } from '@/features/admin/DiagnosticsPage'
 import { RulesPage } from '@/features/admin/RulesPage'
 import { TransportsPage } from '@/features/admin/TransportsPage'
 import i18n from '@/i18n'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 // Mock only the API layer (no real network). Stores are REAL — the test
 // validates that useConfigStore selectors don't create new references on
@@ -58,7 +61,8 @@ vi.mock('@/api/endpoints', () => ({
     .fn()
     .mockResolvedValue(
       '# HELP corec_goroutines Goroutines\ncorec_goroutines 42\n' +
-        '# HELP corec_driver_read_total Reads\ncorec_driver_read_total{driver="plc1",type="modbus-tcp"} 100\n',
+        '# HELP corec_driver_read_total Reads\ncorec_driver_read_total{driver="plc1",type="modbus-tcp"} 100\n' +
+        'corec_transport_published_total{transport="mqtt / line#2?",type="mqtt"} 10\n',
     ),
   getWriteHistoryFiltered: vi.fn().mockResolvedValue({ writes: [], count: 0 }),
   getVersion: vi.fn().mockResolvedValue({ version: '0.9.2-mock' }),
@@ -123,13 +127,15 @@ vi.mock('@/contexts/ConnectionContext', () => ({
   ConnectionProvider: ({ children }: { children: React.ReactNode }) => children,
 }))
 
-function wrap(el: React.ReactElement) {
+function wrap(el: React.ReactElement, page: 'transports' | 'rules' | 'diagnostics') {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchInterval: false, staleTime: Infinity } },
   })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{el}</MemoryRouter>
+      <InstanceRoute page={`admin/${page}`} id="test-instance">
+        {el}
+      </InstanceRoute>
     </QueryClientProvider>
   )
 }
@@ -156,7 +162,7 @@ vi.setConfig({ testTimeout: 15_000 })
 describe('render smoke (#185 regression)', () => {
   it('TransportsPage renders without infinite loop', async () => {
     act(() => {
-      render(wrap(<TransportsPage />))
+      render(wrap(<TransportsPage />, 'transports'))
     })
     // Static page chrome renders synchronously — an empty <div> would fail here.
     expect(screen.getByText('Northbound Transports')).toBeTruthy()
@@ -168,7 +174,7 @@ describe('render smoke (#185 regression)', () => {
 
   it('RulesPage renders without infinite loop', async () => {
     act(() => {
-      render(wrap(<RulesPage />))
+      render(wrap(<RulesPage />, 'rules'))
     })
     // Static page chrome renders synchronously — an empty <div> would fail here.
     expect(screen.getByText('Rule Pipeline & Routing')).toBeTruthy()
@@ -176,6 +182,20 @@ describe('render smoke (#185 regression)', () => {
     expect(screen.getByText('Create Rule')).toBeTruthy()
     // Rule rows appear after the mocked useRules query resolves.
     expect(await screen.findByText('forward-all')).toBeTruthy()
+  })
+
+  it('keeps counters readable without offering instance actions outside a route', () => {
+    render(
+      <MemoryRouter>
+        <DiagnosticsCounterTables
+          driverReads={[{ name: 'corec_driver_read_total', labels: { driver: 'plc1' }, value: 10 }]}
+          transportPublishes={[]}
+        />
+        <WriteHistoryLink />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText('plc1')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('DiagnosticsPage renders with the WS terminal and stream stubbed', async () => {
@@ -186,7 +206,7 @@ describe('render smoke (#185 regression)', () => {
     // EventLogTerminal component still mounts, proving the page wires
     // the terminal section without a real socket.
     act(() => {
-      render(wrap(<DiagnosticsPage />))
+      render(wrap(<DiagnosticsPage />, 'diagnostics'))
     })
     // Static page chrome renders synchronously — an empty <div> would fail here.
     expect(screen.getByText('Observability & Diagnostics')).toBeTruthy()
@@ -204,7 +224,11 @@ describe('render smoke (#185 regression)', () => {
     expect(await screen.findByText('plc1')).toBeTruthy()
     // The counter-table row drills into the driver's detail page.
     const driverLink = await screen.findByRole('link', { name: /View driver plc1 detail/ })
-    expect(driverLink.getAttribute('href')).toBe('/admin/drivers/plc1')
+    expect(driverLink.getAttribute('href')).toBe('/corec/test-instance/admin/drivers/plc1')
+    const transportLink = screen.getByRole('link', { name: /View transport mqtt/ })
+    expect(transportLink.getAttribute('href')).toBe(
+      '/corec/test-instance/admin/transports/mqtt%20%2F%20line%232%3F',
+    )
     // InstanceHealthBar resolved the mocked public probes.
     expect(await screen.findByText('v0.9.2-mock')).toBeTruthy()
   })

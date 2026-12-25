@@ -2,10 +2,11 @@
 // Topology-page behavior tests (flow/hover, loading states,
 // row links, per-query errors).
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { getServerInfo } from '@/api/endpoints'
 import { TopologyPage } from '@/features/admin/TopologyPage'
 import i18n from '@/i18n'
 import { useConnectionStore } from '@/stores/connectionStore'
@@ -57,11 +58,16 @@ vi.mock('@/api/endpoints', () => {
     getTransports: vi.fn().mockResolvedValue({ transports }),
     getRules: vi.fn().mockResolvedValue({ rules }),
     getStats: vi.fn().mockResolvedValue({ status: 'running', uptime: 10 }),
-    getServerInfo: vi.fn().mockResolvedValue({ name: 'corec', version: 'dev' }),
+    getServerInfo: vi.fn().mockResolvedValue({ name: 'line-7', version: 'dev' }),
     getConfigs: vi.fn().mockResolvedValue({ global: {} }),
     getConfigsRaw: vi.fn().mockResolvedValue('drivers: []\n'),
   }
 })
+
+function DriverTarget() {
+  const { id, name } = useParams()
+  return <div>{`${id}: ${name}`}</div>
+}
 
 function renderPage(initialEntry = '/corec/i1/admin/topology') {
   const qc = new QueryClient({
@@ -71,7 +77,9 @@ function renderPage(initialEntry = '/corec/i1/admin/topology') {
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
+          <Route path="/" element={<div>Instance list</div>} />
           <Route path="/corec/:id/admin/topology" element={<TopologyPage />} />
+          <Route path="/corec/:id/admin/drivers/:name" element={<DriverTarget />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -85,6 +93,55 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup()
+})
+
+describe('TopologyPage — server identity', () => {
+  function expectIdentity(name: string, version: string) {
+    expect(screen.getByText(`${i18n.t('topology.nodeId')}:`).nextElementSibling?.textContent).toBe(
+      name,
+    )
+    expect(screen.getByText(`${i18n.t('topology.version')}:`).nextElementSibling?.textContent).toBe(
+      version,
+    )
+    expect(screen.getAllByText(name)).toHaveLength(name === version ? 3 : 2)
+  }
+
+  it('shows the reported node in both places and keeps an actual dev version', async () => {
+    renderPage()
+    await waitFor(() => expectIdentity('line-7', 'dev'))
+  })
+
+  it('shows loading while server info is pending', async () => {
+    vi.mocked(getServerInfo).mockReturnValueOnce(new Promise(() => {}))
+    renderPage()
+    await waitFor(() => expectIdentity('Loading...', 'Loading...'))
+  })
+
+  it('marks a failed request as an error and keeps the topology visible', async () => {
+    vi.mocked(getServerInfo).mockRejectedValueOnce(new Error('offline'))
+    renderPage()
+    expect(await screen.findByText('Failed to load: server info')).toBeTruthy()
+    expectIdentity('Error', 'Error')
+    expect(await screen.findByTestId('topo-driver-plc1')).toBeTruthy()
+  })
+
+  it('uses localized unknowns for an unnamed server and missing version', async () => {
+    await i18n.changeLanguage('zh-CN')
+    try {
+      vi.mocked(getServerInfo).mockResolvedValueOnce({
+        name: '  ',
+        version: '',
+        status: 'running',
+        time: '',
+        uptime: '',
+      })
+      renderPage()
+      await waitFor(() => expectIdentity('未知', '未知'))
+    } finally {
+      cleanup()
+      await i18n.changeLanguage('en')
+    }
+  })
 })
 
 describe('TopologyPage — data flow', () => {
@@ -137,6 +194,22 @@ describe('TopologyPage — every row navigates', () => {
     renderPage()
     const row = await screen.findByTestId('topo-driver-plc1')
     expect(row.getAttribute('href')).toBe('/corec/i1/admin/drivers/plc1')
+  })
+
+  it('keeps links scoped to a second instance with reserved characters', async () => {
+    renderPage('/corec/site%20B%2Fline%23%3F/admin/topology')
+    const driver = await screen.findByTestId('topo-driver-plc1')
+    expect(driver.getAttribute('href')).toBe('/corec/site%20B%2Fline%23%3F/admin/drivers/plc1')
+    const rule = await screen.findByTestId('topo-rule-hot-rule')
+    expect(rule.getAttribute('href')).toBe('/corec/site%20B%2Fline%23%3F/admin/rules')
+    fireEvent.click(driver)
+    expect(await screen.findByText('site B/line#?: plc1')).toBeTruthy()
+  })
+
+  it('returns to the instance list for a blank instance id', async () => {
+    renderPage('/corec/%20/admin/topology')
+    expect(await screen.findByText('Instance list')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('transport rows link to the transport detail page', async () => {

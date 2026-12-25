@@ -63,12 +63,7 @@ vi.mock('@/api/endpoints', () => ({
 
 import * as api from '@/api/endpoints'
 
-function renderAt(
-  element: React.ReactElement,
-  path: string,
-  routePath: string,
-  client?: QueryClient,
-) {
+function renderAt(path: string, client?: QueryClient) {
   const qc =
     client ??
     new QueryClient({
@@ -81,7 +76,8 @@ function renderAt(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
-          <Route path={routePath} element={element} />
+          <Route path="/corec/:id/admin/drivers/:name" element={<DriverDetailPage />} />
+          <Route path="/corec/:id/admin/transports/:name" element={<TransportDetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -105,7 +101,7 @@ afterEach(() => {
 
 describe('detail-page quick-edit reload confirmation gate', () => {
   it('driver detail: reload button opens the shared confirm dialog; PUT only fires after confirm', async () => {
-    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name')
+    renderAt('/corec/inst-1/admin/drivers/plc1')
 
     // Page loaded with the mocked driver.
     expect((await screen.findAllByText('plc1')).length).toBeGreaterThan(0)
@@ -166,7 +162,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
       })
       .mockResolvedValueOnce(remote)
     vi.mocked(api.updateConfigs).mockRejectedValueOnce(new ApiError(412, 'stale'))
-    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name', qc)
+    renderAt('/corec/inst-1/admin/drivers/plc1', qc)
     fireEvent.click(
       await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
     )
@@ -195,7 +191,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
   it('does not turn an invalid server document into a partial entity PUT', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
     vi.mocked(api.getConfigsRaw).mockResolvedValueOnce('drivers: [')
-    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name', qc)
+    renderAt('/corec/inst-1/admin/drivers/plc1', qc)
     fireEvent.click(
       await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
     )
@@ -207,7 +203,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
 
   it('driver detail: a failed reload keeps the dialog open with the verbatim error', async () => {
     vi.mocked(api.updateConfigs).mockRejectedValueOnce(new Error('engine busy'))
-    renderAt(<DriverDetailPage />, '/admin/drivers/plc1', '/admin/drivers/:name')
+    renderAt('/corec/inst-1/admin/drivers/plc1')
 
     expect((await screen.findAllByText('plc1')).length).toBeGreaterThan(0)
     await act(async () => {
@@ -231,7 +227,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
   })
 
   it('transport detail: reload goes through the same gate and cancel sends nothing', async () => {
-    renderAt(<TransportDetailPage />, '/admin/transports/mqtt-out', '/admin/transports/:name')
+    renderAt('/corec/inst-1/admin/transports/mqtt-out')
 
     expect((await screen.findAllByText('mqtt-out')).length).toBeGreaterThan(0)
 
@@ -270,13 +266,12 @@ describe('transport dropped-commands card', () => {
       queue_size: 0,
       dropped_commands: 3,
     })
-    renderAt(
-      <TransportDetailPage />,
-      '/corec/inst-1/admin/transports/mqtt-out',
-      '/corec/:id/admin/transports/:name',
-    )
+    renderAt('/corec/inst-2/admin/transports/mqtt-out')
 
     const link = await screen.findByRole('link', { name: /View dead letters/ })
-    expect(link.getAttribute('href')).toContain('/corec/inst-1/admin/write?source=ingress')
+    expect(link.getAttribute('href')).toBe('/corec/inst-2/admin/write?source=ingress')
+    expect(screen.getByRole('link', { name: 'Transport List' }).getAttribute('href')).toBe(
+      '/corec/inst-2/admin/transports',
+    )
   })
 })

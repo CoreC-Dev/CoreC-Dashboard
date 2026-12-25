@@ -2,7 +2,7 @@ import { AlertCircle, ArrowRight, Cpu, GitBranch, Radio, Send } from 'lucide-rea
 import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import {
   useConfigRaw,
   useConfigs,
@@ -18,6 +18,7 @@ import { InlinePanelSkeleton } from '@/components/ui/page-skeleton'
 import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { getDriverConnectionSummary, getTransportConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { matchMentionsDriver } from '@/lib/ruleDependencies'
 import { formatNumber, formatUptime } from '@/lib/utils'
 
@@ -34,8 +35,12 @@ const FlowArrow: React.FC = () => (
 export const TopologyPage: React.FC = () => {
   const { t, i18n } = useTranslation()
   const { id } = useParams<{ id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
-  const { data: serverInfo, isError: serverInfoError } = useServerInfo()
+  const paths = instancePaths(id)
+  const {
+    data: serverInfo,
+    isError: serverInfoError,
+    isLoading: serverInfoLoading,
+  } = useServerInfo()
   const { data: driversData, isError: driversError, isLoading: driversLoading } = useDrivers()
   const {
     data: transportsData,
@@ -110,6 +115,16 @@ export const TopologyPage: React.FC = () => {
     return relatedTransportNames.has(name)
   }
 
+  if (!paths) return <Navigate to="/" replace />
+  const missingInfo = serverInfoLoading
+    ? t('common.loading')
+    : serverInfoError
+      ? t('common.error')
+      : t('common.unknown')
+  const identityField = (value: unknown) =>
+    typeof value === 'string' && value.trim() ? value : missingInfo
+  const nodeName = identityField(serverInfo?.name)
+
   return (
     <div className="space-y-5">
       <div>
@@ -136,13 +151,11 @@ export const TopologyPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">{t('topology.nodeId')}:</span>
-              <span className="font-mono font-semibold text-primary">
-                {serverInfo?.name || 'corec'}
-              </span>
+              <span className="font-mono font-semibold text-primary">{nodeName}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">{t('topology.version')}:</span>
-              <span className="font-mono">{serverInfo?.version || 'dev'}</span>
+              <span className="font-mono">{identityField(serverInfo?.version)}</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">{t('topology.listen')}:</span>
@@ -186,7 +199,7 @@ export const TopologyPage: React.FC = () => {
                     <Link
                       key={d.name}
                       data-testid={`topo-driver-${d.name}`}
-                      to={`${adminBase}/drivers/${encodeURIComponent(d.name)}`}
+                      to={paths.driver(d.name)}
                       onMouseEnter={() => setHoveredDriver(d.name)}
                       onMouseLeave={() => setHoveredDriver(null)}
                       className={`p-3 rounded-lg border bg-card flex items-center justify-between text-xs transition-colors hover:border-primary/40 hover:underline ${
@@ -231,9 +244,7 @@ export const TopologyPage: React.FC = () => {
             <div className="w-12 h-12 rounded-lg bg-primary text-primary-foreground flex items-center justify-center mb-3 shadow-lg">
               <Radio className="w-6 h-6 animate-pulse" />
             </div>
-            <div className="font-bold text-base text-foreground">
-              {serverInfo?.name || 'corec-node-01'}
-            </div>
+            <div className="font-bold text-base text-foreground">{nodeName}</div>
             <div className="text-xs text-primary font-mono font-medium mt-0.5">
               {t('topology.status')}: {stats?.status || '—'}
             </div>
@@ -282,7 +293,7 @@ export const TopologyPage: React.FC = () => {
                     <Link
                       key={transport.name}
                       data-testid={`topo-transport-${transport.name}`}
-                      to={`${adminBase}/transports/${encodeURIComponent(transport.name)}`}
+                      to={paths.transport(transport.name)}
                       className={`block p-3 rounded-lg border bg-card text-xs transition-colors hover:border-primary/40 hover:underline ${
                         isHighlighted('transport', transport.name)
                           ? 'border-primary/60 bg-primary/10'
@@ -367,7 +378,7 @@ export const TopologyPage: React.FC = () => {
               <Link
                 key={rule.index}
                 data-testid={`topo-rule-${rule.name}`}
-                to={`${adminBase}/rules`}
+                to={paths.rules}
                 className={`px-3 py-1.5 rounded-lg border text-xs flex items-center gap-2 transition-colors hover:underline ${
                   rule.disabled
                     ? 'border-border/40 bg-muted/20 opacity-50'

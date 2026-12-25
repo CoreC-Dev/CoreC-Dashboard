@@ -6,7 +6,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DriversPage } from '@/features/admin/DriversPage'
 import { RulesPage } from '@/features/admin/RulesPage'
@@ -14,6 +13,7 @@ import { TransportsPage } from '@/features/admin/TransportsPage'
 import i18n from '@/i18n'
 import { useConfigStore } from '@/stores/configStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 vi.mock('@/api/endpoints', () => ({
   getDrivers: vi.fn().mockResolvedValue({ drivers: [] }),
@@ -30,7 +30,7 @@ vi.setConfig({ testTimeout: 15_000 })
 
 const SERVER_YAML = ['global:', '  log-level: info', 'drivers: []', ''].join('\n')
 
-function wrap(el: React.ReactElement) {
+function wrap(el: React.ReactElement, page: 'drivers' | 'transports' | 'rules') {
   const qc = new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchInterval: false, staleTime: Infinity },
@@ -38,7 +38,7 @@ function wrap(el: React.ReactElement) {
   })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{el}</MemoryRouter>
+      <InstanceRoute page={`admin/${page}`}>{el}</InstanceRoute>
     </QueryClientProvider>
   )
 }
@@ -78,7 +78,7 @@ describe('list pages: seed-guarded Create with a visible block', () => {
   it('DriversPage: Create disabled + banner while blocked; Retry + success lifts it and opens the wizard', async () => {
     const { getConfigsRaw } = await import('@/api/endpoints')
     vi.mocked(getConfigsRaw).mockRejectedValueOnce(new Error('backend restarting'))
-    render(wrap(<DriversPage />))
+    render(wrap(<DriversPage />, 'drivers'))
 
     // Blocked: the banner explains, the Create button is disabled.
     expect(await screen.findByTestId('seed-blocked-banner')).toBeTruthy()
@@ -115,14 +115,14 @@ describe('list pages: seed-guarded Create with a visible block', () => {
   })
 
   it('TransportsPage: Create disabled with the banner while the seed is blocked', async () => {
-    render(wrap(<TransportsPage />))
+    render(wrap(<TransportsPage />, 'transports'))
 
     expect(await screen.findByTestId('seed-blocked-banner')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Create Transport' })).toBeDisabled()
   })
 
   it('RulesPage: Create disabled with the banner while the seed is blocked', async () => {
-    render(wrap(<RulesPage />))
+    render(wrap(<RulesPage />, 'rules'))
 
     expect(await screen.findByTestId('seed-blocked-banner')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Create Rule' })).toBeDisabled()

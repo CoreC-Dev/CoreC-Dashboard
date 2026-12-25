@@ -52,6 +52,7 @@ import { useResetOnOpen } from '@/hooks/useResetOnOpen'
 import { cn } from '@/lib/cn'
 import { dumpConfigYaml } from '@/lib/configYaml'
 import { validateRuleInContext } from '@/lib/entityValidation'
+import { instancePaths } from '@/lib/instancePaths'
 import { validateRuleExpression } from '@/lib/ruleExprValidator'
 import { validateTransformExpression } from '@/lib/transformExprValidator'
 import { isRuleDraftDirty } from '@/lib/wizardDirty'
@@ -77,9 +78,8 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   const workingConfig = useConfigStore((s) => s.workingConfig)
   const transportNames = useTransportNames()
   const isEdit = !!existingRule
-  // Route base for the no-transports exit link.
   const { id } = useParams<{ id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
+  const transportsPath = instancePaths(id)?.transports
 
   const [ruleName, setRuleName] = useState(existingRule?.name ?? '')
   const [match, setMatch] = useState(existingRule?.match ?? 'ALL')
@@ -336,7 +336,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
                 <span className="text-destructive"> *</span>
               </Label>
               {transportNames.length === 0 ? (
-                <NoTransportsNotice to={`${adminBase}/transports`} />
+                <NoTransportsNotice to={transportsPath} />
               ) : (
                 <Select value={target} onValueChange={setTarget}>
                   <SelectTrigger className="h-9 text-xs">
@@ -363,7 +363,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
                 <span className="text-destructive"> *</span>
               </Label>
               {transportNames.length === 0 ? (
-                <NoTransportsNotice to={`${adminBase}/transports`} />
+                <NoTransportsNotice to={transportsPath} />
               ) : (
                 <div className="space-y-1.5 rounded-md border p-3">
                   {transportNames.map((name) => (

@@ -7,6 +7,7 @@ import { useDrivers, useTransports } from '@/api/hooks'
 import { buildAdminGroups, buildMonitorItems } from '@/components/layout/navItems'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/cn'
+import { instancePaths } from '@/lib/instancePaths'
 import { useUiStore } from '@/stores/uiStore'
 
 interface PaletteEntry {
@@ -39,8 +40,9 @@ const PaletteBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, [])
 
   const entries = useMemo<PaletteEntry[]>(() => {
-    const base = instanceId ? `/corec/${instanceId}` : ''
-    const pages = [...buildMonitorItems(base), ...buildAdminGroups(base).flatMap((g) => g.items)]
+    const paths = instancePaths(instanceId)
+    if (!paths) return []
+    const pages = [...buildMonitorItems(paths), ...buildAdminGroups(paths).flatMap((g) => g.items)]
     const list: PaletteEntry[] = pages.map((item) => ({
       key: item.path,
       label: t(item.labelKey),
@@ -59,7 +61,7 @@ const PaletteBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         group: t('command.drivers'),
         icon: Cpu,
         run: () => {
-          navigate(`${base}/admin/drivers/${encodeURIComponent(driver.name)}`)
+          navigate(paths.driver(driver.name))
           onClose()
         },
       })
@@ -72,7 +74,7 @@ const PaletteBody: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         group: t('command.transports'),
         icon: Send,
         run: () => {
-          navigate(`${base}/admin/transports/${encodeURIComponent(transport.name)}`)
+          navigate(paths.transport(transport.name))
           onClose()
         },
       })

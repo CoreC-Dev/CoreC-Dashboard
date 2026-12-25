@@ -7,6 +7,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { Select, SelectContent, SelectItem } from '@/components/ui/select'
 import { useConnection } from '@/contexts/ConnectionContext'
 import { cn } from '@/lib/cn'
+import { instancePaths } from '@/lib/instancePaths'
 import { useInstanceStore } from '@/stores/instanceStore'
 
 interface InstanceSelectorProps {
@@ -33,10 +34,12 @@ const DOT_CLASS: Record<InstanceDotStatus, string> = {
  * root (the index route redirects to the dashboard).
  */
 export function switchInstanceTarget(pathname: string, targetId: string): string {
+  const paths = instancePaths(targetId)
+  if (!paths) return '/'
   const m = /^\/corec\/[^/]+\/(monitor|admin)(?:\/([^/]+))?/.exec(pathname)
-  const section = m?.[1] === 'admin' ? 'admin' : 'monitor'
+  const section = m?.[1] === 'admin' ? paths.admin : paths.monitor
   const page = m?.[2]
-  return page ? `/corec/${targetId}/${section}/${page}` : `/corec/${targetId}/${section}`
+  return page ? `${section}/${page}` : section
 }
 
 /**

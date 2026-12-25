@@ -13,7 +13,7 @@ import {
 import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useTransport } from '@/api/hooks'
 import { BackLink, formatTimestamp, Param, StatCard } from '@/components/admin/DetailPageParts'
 import { TransportTestSender } from '@/components/admin/TransportTestSender'
@@ -25,12 +25,12 @@ import { TransportEditConfigSection } from '@/features/admin/transportDetail/Edi
 import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { extractTransportYaml, getTransportConnectionFields } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { formatNumber } from '@/lib/utils'
 
 export const TransportDetailPage: React.FC = () => {
   const { t } = useTranslation()
   const { name, id } = useParams<{ name: string; id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
   const { data: transport, isLoading, error, refetch, isFetching } = useTransport(name ?? '')
   // Full config YAML (GET /configs/raw): connection params & the YAML snippet
   // are read from here; status.endpoint only gives the compact connection
@@ -48,10 +48,13 @@ export const TransportDetailPage: React.FC = () => {
     [rawYaml, transport],
   )
 
+  const paths = instancePaths(id)
+  if (!paths) return <Navigate to="/" replace />
+
   if (isLoading) {
     return (
       <div className="space-y-5">
-        <BackLink to={`${adminBase}/transports`}>
+        <BackLink to={paths.transports}>
           {t('transports.transportList', { defaultValue: 'Back to Transports' })}
         </BackLink>
         <DetailSkeleton />
@@ -62,7 +65,7 @@ export const TransportDetailPage: React.FC = () => {
   if (error || !transport) {
     return (
       <div className="space-y-5">
-        <BackLink to={`${adminBase}/transports`}>
+        <BackLink to={paths.transports}>
           {t('transports.transportList', { defaultValue: 'Back to Transports' })}
         </BackLink>
         <Card className="border-dashed bg-card">
@@ -90,7 +93,7 @@ export const TransportDetailPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <BackLink to={`${adminBase}/transports`}>
+        <BackLink to={paths.transports}>
           {t('transports.transportList', { defaultValue: 'Back to Transports' })}
         </BackLink>
         <Button
@@ -170,7 +173,7 @@ export const TransportDetailPage: React.FC = () => {
           </CardHeader>
           <CardContent className="pt-0">
             <Link
-              to={`${adminBase}/write?source=ingress`}
+              to={`${paths.write}?source=ingress`}
               className="text-xs font-medium text-primary hover:underline"
             >
               {t('transports.viewDeadLetters')} →

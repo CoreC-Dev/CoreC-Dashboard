@@ -9,6 +9,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { buildAdminGroups, buildMonitorItems, type RailItem } from '@/components/layout/navItems'
 import { SidebarNav } from '@/components/layout/SidebarNav'
 import i18n from '@/i18n'
+import { instancePaths } from '@/lib/instancePaths'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -78,7 +80,7 @@ const paths = (items: RailItem[]) => items.map((i) => i.path)
 
 describe('buildAdminGroups', () => {
   it('splits the admin section into configuration and operations halves', () => {
-    const groups = buildAdminGroups('/corec/inst-1')
+    const groups = buildAdminGroups(instancePaths('inst-1'))
 
     expect(groups).toHaveLength(2)
     expect(groups[0].labelKey).toBe('nav.adminConfig')
@@ -97,20 +99,20 @@ describe('buildAdminGroups', () => {
   })
 
   it('still covers all seven admin routes exactly once', () => {
-    const all = buildAdminGroups('').flatMap((g) => g.items)
+    const all = buildAdminGroups(instancePaths('inst-1')).flatMap((g) => g.items)
     expect(all).toHaveLength(7)
     expect(new Set(all.map((i) => i.path)).size).toBe(7)
   })
 
   it('resolves every group label and item label in both language packs', () => {
     for (const lng of ['zh-CN', 'en']) {
-      for (const group of buildAdminGroups('')) {
+      for (const group of buildAdminGroups(instancePaths('inst-1'))) {
         expect(i18n.exists(group.labelKey, { lng }), `${lng}: ${group.labelKey}`).toBe(true)
         for (const item of group.items) {
           expect(i18n.exists(item.labelKey, { lng }), `${lng}: ${item.labelKey}`).toBe(true)
         }
       }
-      for (const item of buildMonitorItems('')) {
+      for (const item of buildMonitorItems(instancePaths('inst-1'))) {
         expect(i18n.exists(item.labelKey, { lng }), `${lng}: ${item.labelKey}`).toBe(true)
       }
     }
@@ -118,12 +120,25 @@ describe('buildAdminGroups', () => {
 })
 
 describe('SidebarNav admin sub-group rendering', () => {
-  it('labels the two admin halves when expanded', () => {
+  it('keeps only the home link outside an instance route', () => {
     render(
-      <MemoryRouter initialEntries={['/corec/inst-1/monitor/dashboard']}>
+      <MemoryRouter>
         <SidebarNav collapsed={false} setCollapsed={() => {}} isMobile={false} />
       </MemoryRouter>,
     )
+    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/'])
+  })
+
+  it('labels the two admin halves when expanded', () => {
+    render(
+      <InstanceRoute page="monitor/dashboard" id="line 2/A">
+        <SidebarNav collapsed={false} setCollapsed={() => {}} isMobile={false} />
+      </InstanceRoute>,
+    )
+
+    const links = screen.getAllByRole('link').map((link) => link.getAttribute('href'))
+    expect(links).toContain('/corec/line%202%2FA/monitor/dashboard')
+    expect(links).toContain('/corec/line%202%2FA/admin/drivers')
 
     expect(screen.getByText('Configuration')).toBeTruthy()
     expect(screen.getByText('Operations & Diagnostics')).toBeTruthy()
@@ -133,9 +148,9 @@ describe('SidebarNav admin sub-group rendering', () => {
 
   it('collapses the sub-group labels to hairline dividers in icon-rail mode', () => {
     const { container } = render(
-      <MemoryRouter initialEntries={['/corec/inst-1/monitor/dashboard']}>
+      <InstanceRoute page="monitor/dashboard">
         <SidebarNav collapsed setCollapsed={() => {}} isMobile={false} />
-      </MemoryRouter>,
+      </InstanceRoute>,
     )
 
     // No text labels leak into the rail…

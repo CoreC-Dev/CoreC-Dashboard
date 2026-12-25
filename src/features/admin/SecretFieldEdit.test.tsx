@@ -57,9 +57,9 @@ function renderPage() {
   })
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/admin/transports/mqtt-out']}>
+      <MemoryRouter initialEntries={['/corec/inst-1/admin/transports/mqtt-out']}>
         <Routes>
-          <Route path="/admin/transports/:name" element={<TransportDetailPage />} />
+          <Route path="/corec/:id/admin/transports/:name" element={<TransportDetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,

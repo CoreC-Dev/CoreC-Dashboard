@@ -35,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { instancePaths } from '@/lib/instancePaths'
 import type { DeadLetterEntry } from '@/types/models'
 
 /** Cap rendered dead letters to prevent DOM overload. */
@@ -59,14 +60,6 @@ export const filterDeadLetters = (
     }
     return true
   })
-}
-
-/** Deep link into the tag explorer for a failed command, so the
- * operator can check the tag's CURRENT live value before replaying an old
- * write into the PLC (driver+tag prefill, see TagExplorerPage). */
-const tagExplorerLinkOf = (id: string | undefined, cmd: DeadLetterEntry['command']): string => {
-  const params = `driver=${encodeURIComponent(cmd.driver)}&tag=${encodeURIComponent(cmd.tag)}`
-  return id ? `/corec/${id}/monitor/tags?${params}` : `/monitor/tags?${params}`
 }
 
 interface DeadLetterReplayListProps {
@@ -100,6 +93,7 @@ export const DeadLetterReplayList: React.FC<DeadLetterReplayListProps> = ({
   const { t } = useTranslation()
   // Instance-scoped route for the per-entry "View tag" deep link.
   const { id } = useParams<{ id: string }>()
+  const paths = instancePaths(id)
   const writeMutation = useWriteTag()
 
   // Single-entry retry state (per-row button). The row button only
@@ -404,13 +398,15 @@ export const DeadLetterReplayList: React.FC<DeadLetterReplayListProps> = ({
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                         {/* Confirm the tag's live value before re-sending
                              an old write — one click, no copy/switch/paste. */}
-                        <Link
-                          to={tagExplorerLinkOf(id, entry.command)}
-                          className="flex items-center justify-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs text-primary transition-colors hover:bg-muted/40 hover:underline"
-                        >
-                          <Eye className="w-3.5 h-3.5" aria-hidden />
-                          <span>{t('alerts.viewTag')}</span>
-                        </Link>
+                        {paths && (
+                          <Link
+                            to={paths.tagExplorer(entry.command.driver, entry.command.tag)}
+                            className="flex items-center justify-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs text-primary transition-colors hover:bg-muted/40 hover:underline"
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden />
+                            <span>{t('alerts.viewTag')}</span>
+                          </Link>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"

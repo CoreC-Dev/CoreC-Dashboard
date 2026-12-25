@@ -10,6 +10,7 @@ import { ThemeSelector } from '@/components/layout/ThemeSelector'
 import { useNavIndicator } from '@/components/layout/useNavIndicator'
 import { setLocale } from '@/i18n'
 import { cn } from '@/lib/cn'
+import { instancePaths } from '@/lib/instancePaths'
 import { prefetchRoute } from '@/lib/routePrefetch'
 import { useAlertStore } from '@/stores/alertStore'
 import { useUiStore } from '@/stores/uiStore'
@@ -74,9 +75,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
   // On mobile, sidebar is always expanded (drawer shows full text)
   const eff = isMobile ? false : collapsed
 
-  const base = instanceId ? `/corec/${instanceId}` : ''
-  const monitorItems = buildMonitorItems(base)
-  const adminGroups = buildAdminGroups(base)
+  const paths = instancePaths(instanceId)
+  const monitorItems = buildMonitorItems(paths)
+  const adminGroups = buildAdminGroups(paths)
 
   // Sliding active-item indicator: measure the active nav link and overlay a
   // rounded highlight that slides between items with a small bounce.
@@ -250,6 +251,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
           {/* Command palette trigger */}
           <button
             type="button"
+            disabled={!paths}
             onClick={() => setCommandOpen(true)}
             className={cn(
               'grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200',

@@ -36,6 +36,7 @@ import {
 import { InstanceCardTopology } from '@/features/home/InstanceCardTopology'
 import { probeOneInstance } from '@/features/home/useHomepageProbe'
 import { formatRelativeTime } from '@/lib/formatters'
+import { instancePaths } from '@/lib/instancePaths'
 import { formatCompact, formatUptime } from '@/lib/utils'
 import { PROBE_ERROR_I18N_KEYS, useInstanceStore } from '@/stores/instanceStore'
 import type { CoreCInstance } from '@/types/models'
@@ -93,7 +94,7 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
 
   const accentColor = instance.color || undefined
 
-  const handleEnter = () => navigate(`/corec/${instance.id}/monitor/dashboard`)
+  const dashboard = instancePaths(instance.id)?.dashboard
 
   // ReorderInstances renumbers sortOrder by the given id order; swap
   // this card with its neighbor in the current display order. Reading the
@@ -302,7 +303,12 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
         </div>
 
         <div className="px-4 pb-4 flex items-center gap-2">
-          <Button size="sm" className="h-8 flex-1" onClick={handleEnter}>
+          <Button
+            size="sm"
+            className="h-8 flex-1"
+            disabled={!dashboard}
+            onClick={() => dashboard && navigate(dashboard)}
+          >
             <Play className="w-3.5 h-3.5 mr-1.5" />
             {t('instances.enter')}
           </Button>

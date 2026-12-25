@@ -13,7 +13,7 @@ import {
 import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import {
   useConfigRaw,
   useDriver,
@@ -32,13 +32,13 @@ import { DriverEditConfigSection } from '@/features/admin/driverDetail/EditConfi
 import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { extractDriverYaml, getDriverConnectionFields } from '@/lib/connectionInfo'
 import { ConnStateLabel, QualityLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { rulesDependingOnDriver } from '@/lib/ruleDependencies'
 import { formatNumber } from '@/lib/utils'
 
 export const DriverDetailPage: React.FC = () => {
   const { t } = useTranslation()
   const { name, id } = useParams<{ name: string; id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
   const { data: driver, isLoading, error, refetch, isFetching } = useDriver(name ?? '')
   const { data: tagsData, isLoading: tagsLoading } = useDriverTags(name ?? '')
   // Pause/resume collection: scheduler-level switch, no
@@ -72,10 +72,13 @@ export const DriverDetailPage: React.FC = () => {
   }, [config, driver])
   const [yamlOpen, setYamlOpen] = useState(false)
 
+  const paths = instancePaths(id)
+  if (!paths) return <Navigate to="/" replace />
+
   if (isLoading) {
     return (
       <div className="space-y-5">
-        <BackLink to={`${adminBase}/drivers`}>
+        <BackLink to={paths.drivers}>
           {t('drivers.driverList', { defaultValue: 'Back to Drivers' })}
         </BackLink>
         <DetailSkeleton />
@@ -86,7 +89,7 @@ export const DriverDetailPage: React.FC = () => {
   if (error || !driver) {
     return (
       <div className="space-y-5">
-        <BackLink to={`${adminBase}/drivers`}>
+        <BackLink to={paths.drivers}>
           {t('drivers.driverList', { defaultValue: 'Back to Drivers' })}
         </BackLink>
         <Card className="border-dashed bg-card">
@@ -110,16 +113,11 @@ export const DriverDetailPage: React.FC = () => {
   const st = ConnStateLabel[driver.state] ?? ConnStateLabel[0]
   // Unknown drivers return {"tags": null} (not 404); treat null/empty as "no tags".
   const tags = tagsData?.tags ? Object.values(tagsData.tags) : []
-  // The truncated-tag note points at the Tag Explorer (monitor route),
-  // pre-filtered to this driver.
-  const tagExplorerTo = id
-    ? `/corec/${id}/monitor/tags?driver=${encodeURIComponent(driver.name)}`
-    : null
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <BackLink to={`${adminBase}/drivers`}>
+        <BackLink to={paths.drivers}>
           {t('drivers.driverList', { defaultValue: 'Back to Drivers' })}
         </BackLink>
         <Button
@@ -309,7 +307,7 @@ export const DriverDetailPage: React.FC = () => {
               {relatedRules.slice(0, 10).map((r) => (
                 <Link
                   key={r.name}
-                  to={`${adminBase}/rules`}
+                  to={paths.rules}
                   className="rounded-lg border border-status-warning/30 bg-status-warning/5 px-2.5 py-1.5 font-mono text-xs text-foreground transition-colors hover:border-status-warning/60 hover:underline"
                 >
                   {r.name}
@@ -438,19 +436,14 @@ export const DriverDetailPage: React.FC = () => {
                   })}
                 </tbody>
               </table>
-              {tags.length > 200 &&
-                (tagExplorerTo ? (
-                  <Link
-                    to={tagExplorerTo}
-                    className="block border-t border-border bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground hover:text-primary hover:underline transition-colors"
-                  >
-                    {t('drivers.showingFirstTags', { count: tags.length })}
-                  </Link>
-                ) : (
-                  <div className="border-t border-border bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground">
-                    {t('drivers.showingFirstTags', { count: tags.length })}
-                  </div>
-                ))}
+              {tags.length > 200 && (
+                <Link
+                  to={paths.tagExplorer(driver.name)}
+                  className="block border-t border-border bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground hover:text-primary hover:underline transition-colors"
+                >
+                  {t('drivers.showingFirstTags', { count: tags.length })}
+                </Link>
+              )}
             </div>
           )}
         </CardContent>

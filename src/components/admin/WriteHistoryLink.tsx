@@ -7,14 +7,16 @@
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
+import { instancePaths } from '@/lib/instancePaths'
 
 export const WriteHistoryLink: React.FC = () => {
   const { t } = useTranslation()
   const { id } = useParams<{ id: string }>()
-  const base = id ? `/corec/${id}/admin` : '/admin'
+  const paths = instancePaths(id)
+  if (!paths) return null
   return (
     <Link
-      to={`${base}/diagnostics?section=writes`}
+      to={`${paths.diagnostics}?section=writes`}
       className="font-medium text-primary hover:underline"
     >
       {t('write.viewHistory')}

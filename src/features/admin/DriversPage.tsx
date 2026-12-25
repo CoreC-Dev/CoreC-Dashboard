@@ -2,7 +2,7 @@ import { AlertCircle, Cpu, ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import type React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useDrivers } from '@/api/hooks'
 import { DeleteEntityConfirm } from '@/components/admin/DeleteEntityConfirm'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
@@ -30,6 +30,7 @@ import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { jsonDeepEqual } from '@/lib/configHelpers'
 import { getDriverConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
 import { rulesDependingOnDriver, unionRulesForDependencyScan } from '@/lib/ruleDependencies'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import { useConfigStore } from '@/stores/configStore'
@@ -40,7 +41,6 @@ export const DriversPage: React.FC = () => {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
-  const adminBase = id ? `/corec/${id}/admin` : '/admin'
   const { data, refetch, isFetching, isLoading, isError, error } = useDrivers()
   const [selectedDriver, setSelectedDriver] = useState<DriverStatus | null>(null)
   const { data: rawYaml } = useConfigRaw()
@@ -152,6 +152,9 @@ export const DriversPage: React.FC = () => {
   )
   const jumpToCard = (id: string) =>
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
+  const paths = instancePaths(id)
+  if (!paths) return <Navigate to="/" replace />
 
   return (
     <div className="space-y-5">
@@ -296,6 +299,7 @@ export const DriversPage: React.FC = () => {
           ) : (
             filteredRuntimeDrivers.map((drv) => {
               const st = ConnStateLabel[drv.state] || ConnStateLabel[0]
+              const goDetail = () => navigate(paths.driver(drv.name))
               return (
                 <Card
                   key={drv.name}
@@ -304,11 +308,11 @@ export const DriversPage: React.FC = () => {
                   role="button"
                   aria-label={`${drv.name} — ${st}`}
                   className="border-border bg-card card-enter hover:border-primary/40 transition-all cursor-pointer group focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 scroll-mt-24"
-                  onClick={() => navigate(`${adminBase}/drivers/${encodeURIComponent(drv.name)}`)}
+                  onClick={goDetail}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault()
-                      navigate(`${adminBase}/drivers/${encodeURIComponent(drv.name)}`)
+                      goDetail()
                     }
                   }}
                 >

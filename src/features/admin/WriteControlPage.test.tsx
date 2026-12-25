@@ -64,8 +64,9 @@ vi.mock('@/api/endpoints', () => ({
   writeTag: vi.fn(),
 }))
 
-import { MemoryRouter, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import * as api from '@/api/endpoints'
+import { InstanceRoute } from '@/test/InstanceRoute'
 
 // Renders the live ?source= param so tests can assert URL sync on toggle.
 function UrlProbe() {
@@ -73,7 +74,7 @@ function UrlProbe() {
   return <div data-testid="url-probe">{params.get('source') ?? ''}</div>
 }
 
-function renderPage(initialPath = '/admin/write') {
+function renderPage(search = '') {
   const qc = new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchInterval: false },
@@ -82,10 +83,10 @@ function renderPage(initialPath = '/admin/write') {
   })
   const utils = render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[initialPath]}>
+      <InstanceRoute page="admin/write" search={search}>
         <WriteControlPage />
         <UrlProbe />
-      </MemoryRouter>
+      </InstanceRoute>
     </QueryClientProvider>,
   )
   return { ...utils, qc }
@@ -213,7 +214,11 @@ describe('WriteControlPage dead-letter queue source', () => {
 
   it('?source=ingress deep link activates the ingress queue', async () => {
     mockPerSourceDeadLetters()
-    const { qc } = renderPage('/admin/write?source=ingress')
+    const { qc } = renderPage('?source=ingress')
+
+    expect(screen.getByRole('link', { name: /View write history/ }).getAttribute('href')).toBe(
+      '/corec/inst-1/admin/diagnostics?section=writes',
+    )
 
     expect(screen.getByRole('button', { name: 'Ingress drops' }).getAttribute('aria-pressed')).toBe(
       'true',
@@ -254,7 +259,7 @@ describe('WriteControlPage dead-letter queue source', () => {
   it('ingress replay stages the same two-step gate and sends the clean engine command', async () => {
     mockPerSourceDeadLetters()
     vi.mocked(api.writeTag).mockResolvedValue({ success: true })
-    renderPage('/admin/write?source=ingress')
+    renderPage('?source=ingress')
 
     expect(await screen.findByText('[plc1] Tag: pump = true (bool)')).toBeTruthy()
     await act(async () => {
@@ -286,7 +291,7 @@ describe('WriteControlPage dead-letter queue source', () => {
 
   it('cleared keys are per-source: clearing ingress leaves the colliding engine entry visible', async () => {
     mockPerSourceDeadLetters()
-    renderPage('/admin/write?source=ingress')
+    renderPage('?source=ingress')
 
     expect(await screen.findByText('Ingress drop · mqtt-out')).toBeTruthy()
     await act(async () => {

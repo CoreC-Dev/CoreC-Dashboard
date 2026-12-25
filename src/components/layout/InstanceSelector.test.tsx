@@ -114,6 +114,12 @@ describe('switchInstanceTarget (route preservation)', () => {
     )
   })
 
+  it('encodes a target id as one segment without carrying the previous detail', () => {
+    expect(switchInstanceTarget('/corec/a/admin/drivers/plc%2F1', 'b #/2')).toBe(
+      '/corec/b%20%23%2F2/admin/drivers',
+    )
+  })
+
   it('keeps the admin sub-page when switching instances', () => {
     expect(switchInstanceTarget('/corec/inst-a/admin/config', 'inst-b')).toBe(
       '/corec/inst-b/admin/config',

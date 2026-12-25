@@ -7,12 +7,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DriversPage } from '@/features/admin/DriversPage'
 import i18n from '@/i18n'
 import { useConfigStore } from '@/stores/configStore'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { InstanceRoute } from '@/test/InstanceRoute'
 import type { CoreCConfig, DriverConfig } from '@/types/config'
 
 vi.setConfig({ testTimeout: 15_000 })
@@ -71,7 +71,7 @@ function wrap(el: React.ReactElement) {
   })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{el}</MemoryRouter>
+      <InstanceRoute page="admin/drivers">{el}</InstanceRoute>
     </QueryClientProvider>
   )
 }

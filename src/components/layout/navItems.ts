@@ -11,6 +11,9 @@ import {
   TerminalSquare,
 } from 'lucide-react'
 import type React from 'react'
+import type { instancePaths } from '@/lib/instancePaths'
+
+type InstancePaths = ReturnType<typeof instancePaths>
 
 export type RailItem = {
   path: string
@@ -31,12 +34,12 @@ export type NavGroup = {
   items: RailItem[]
 }
 
-/** Monitor-section nav items, scoped to the active instance via `base`. */
-export function buildMonitorItems(base: string): RailItem[] {
+export function buildMonitorItems(paths: InstancePaths): RailItem[] {
+  if (!paths) return []
   return [
-    { path: `${base}/monitor/dashboard`, labelKey: 'nav.dashboard', icon: LayoutDashboard },
-    { path: `${base}/monitor/tags`, labelKey: 'nav.tags', icon: Tag },
-    { path: `${base}/monitor/alerts`, labelKey: 'nav.alerts', icon: Bell, badge: 'alerts' },
+    { path: paths.dashboard, labelKey: 'nav.dashboard', icon: LayoutDashboard },
+    { path: paths.tags, labelKey: 'nav.tags', icon: Tag },
+    { path: paths.alerts, labelKey: 'nav.alerts', icon: Bell, badge: 'alerts' },
   ]
 }
 
@@ -46,23 +49,24 @@ export function buildMonitorItems(base: string): RailItem[] {
  * (write/topology/diagnostics), each with its own small section label —
  * the group copy lives in the packs so the renderer stays dumb.
  */
-export function buildAdminGroups(base: string): NavGroup[] {
+export function buildAdminGroups(paths: InstancePaths): NavGroup[] {
+  if (!paths) return []
   return [
     {
       labelKey: 'nav.adminConfig',
       items: [
-        { path: `${base}/admin/drivers`, labelKey: 'nav.drivers', icon: Cpu },
-        { path: `${base}/admin/transports`, labelKey: 'nav.transports', icon: Send },
-        { path: `${base}/admin/rules`, labelKey: 'nav.rules', icon: Sliders },
-        { path: `${base}/admin/config`, labelKey: 'nav.config', icon: FileCode2 },
+        { path: paths.drivers, labelKey: 'nav.drivers', icon: Cpu },
+        { path: paths.transports, labelKey: 'nav.transports', icon: Send },
+        { path: paths.rules, labelKey: 'nav.rules', icon: Sliders },
+        { path: paths.config, labelKey: 'nav.config', icon: FileCode2 },
       ],
     },
     {
       labelKey: 'nav.adminOps',
       items: [
-        { path: `${base}/admin/write`, labelKey: 'nav.write', icon: TerminalSquare },
-        { path: `${base}/admin/topology`, labelKey: 'nav.topology', icon: Network },
-        { path: `${base}/admin/diagnostics`, labelKey: 'nav.diagnostics', icon: Gauge },
+        { path: paths.write, labelKey: 'nav.write', icon: TerminalSquare },
+        { path: paths.topology, labelKey: 'nav.topology', icon: Network },
+        { path: paths.diagnostics, labelKey: 'nav.diagnostics', icon: Gauge },
       ],
     },
   ]
