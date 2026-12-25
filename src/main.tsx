@@ -2,8 +2,8 @@ import { loader } from '@monaco-editor/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { detectProxyMode } from '@/api/proxyMode'
-import './index.css'
-import './i18n'
+import '@/index.css'
+import '@/i18n'
 import App from '@/App'
 
 // Monaco core is self-hosted from /monaco/min/vs: in dev served from

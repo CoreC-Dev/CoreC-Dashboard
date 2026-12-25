@@ -17,7 +17,22 @@ test('features 禁边覆盖带域前缀的 features:X 层', () => {
   assert.equal(isForbidden('components', 'features'), true)
 })
 
-test('同域 features 自引合法，跨域直连被拦', () => {
+test('仅 api/hooks → stores 豁免，其他 api 禁边双向继承', () => {
+  assert.equal(isForbidden('api', 'stores'), true)
+  assert.equal(isForbidden('api', 'api/hooks'), false)
+  assert.equal(isForbidden('api/hooks', 'stores'), false)
+  const banned = ['hooks', 'contexts', 'components', 'components-ui', 'features', 'features:admin']
+  for (const target of banned) {
+    assert.equal(isForbidden('api', target), true)
+    assert.equal(isForbidden('api/hooks', target), true)
+  }
+  for (const importer of ['lib', 'types', 'components-ui']) {
+    assert.equal(isForbidden(importer, 'api/hooks'), true)
+  }
+})
+
+test('同域 features 自引合法，跨域直连和无域入口被拦', () => {
+  assert.equal(isForbidden('features:admin', 'features'), true)
   assert.equal(isForbidden('features:admin', 'features:admin'), false)
   assert.equal(isForbidden('features:admin', 'features:monitor'), true)
   assert.equal(isForbidden('features:admin', 'features:assistant'), true)

@@ -1,59 +1,37 @@
 #!/usr/bin/env node
-// any-ratchet.mjs —— noExplicitAny 二级守卫
-// biome noExplicitAny=error 为主门禁；本脚本统计非注释代码中的 explicit any，
-// BASELINE=0；任一新增即失败。
-// 用法：node scripts/any-ratchet.mjs   退出码 0=通过 1=失败
+// biome noExplicitAny=error 的二级守卫：只统计显式 any 类型，不计同名标识符和文本。
+// 用法：node scripts/any-ratchet.mjs [src]
 
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { SyntaxKind } from 'typescript/unstable/ast'
+import { runLint, sourceFiles, visit } from './lint-ast.mjs'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const root = resolve(__dirname, '..')
-const src = resolve(root, 'src')
 const BASELINE = 0
 
-function walk(dir, acc = []) {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.isDirectory()) walk(resolve(dir, e.name), acc)
-    else if (/\.(ts|tsx)$/.test(e.name) && !/\.(test|spec)\.(ts|tsx)$/.test(e.name)) {
-      acc.push(resolve(dir, e.name))
-    }
-  }
-  return acc
-}
-
-let count = 0
-const hits = []
-for (const f of walk(src)) {
-  const rel = relative(src, f).replace(/\\/g, '/')
-  if (rel.startsWith('test/')) continue
-  const text = readFileSync(f, 'utf8')
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (
-      trimmed.startsWith('//') ||
-      trimmed.startsWith('*') ||
-      trimmed.startsWith('/*') ||
-      trimmed.startsWith('{/*')
-    )
-      continue // 跳过注释
-    if (/\bany\b/.test(line)) {
+function main(src) {
+  let count = 0
+  const hits = []
+  for (const { source, rel } of sourceFiles(src)) {
+    visit(source, (node) => {
+      if (node.kind !== SyntaxKind.AnyKeyword) return
       count++
-      if (hits.length < 10) hits.push(`${rel}: ${trimmed.slice(0, 80)}`)
-    }
+      if (hits.length < 10) {
+        const { line, character } = source.getLineAndCharacterOfPosition(node.getStart())
+        hits.push(`${rel}:${line + 1}:${character + 1}`)
+      }
+    })
   }
-}
 
-if (count <= BASELINE) {
-  console.log(`✅ any-ratchet 通过：${count} 处 any ≤ 基线 ${BASELINE}`)
-  process.exit(0)
-} else {
+  if (count <= BASELINE) {
+    console.log(`✅ any-ratchet 通过：${count} 处 any ≤ 基线 ${BASELINE}`)
+    return
+  }
   console.error(
     `❌ any-ratchet 失败：${count} 处 any > 基线 ${BASELINE}（新增 ${count - BASELINE} 处 explicit any）`,
   )
   console.error('  示例：')
   for (const h of hits) console.error(`    - ${h}`)
-  console.error('  修复：用具体类型替换 any，或上调 BASELINE（仅当有意接受更多 any 时）。')
-  process.exit(1)
+  console.error('  修复：用具体类型替换 any。')
+  process.exitCode = 1
 }
+
+runLint(import.meta, main)
