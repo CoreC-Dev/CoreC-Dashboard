@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T05:25:30Z",
-  "updated_at": "2026-11-30T09:03:28Z",
+  "updated_at": "2026-12-25T06:17:35Z",
   "files": {
     ".editorconfig": {
       "role": "index",
@@ -29,15 +29,15 @@
     },
     ".github/workflows/ci.yml": {
       "role": "index",
-      "sha256": "e71f8021da7592fd177b3ab22d38c7664524485d3fccb0ed3367560e8bb3f9a5",
+      "sha256": "7d15ad4501c429baf0c8f3bed5d1865592288a35397bf16aa9938d23a7d01a98",
       "size": 1572,
-      "normalized_sha256": "e71f8021da7592fd177b3ab22d38c7664524485d3fccb0ed3367560e8bb3f9a5"
+      "normalized_sha256": "7d15ad4501c429baf0c8f3bed5d1865592288a35397bf16aa9938d23a7d01a98"
     },
     ".github/workflows/deploy.yml": {
       "role": "index",
-      "sha256": "4e34ed94e13a7016aef86acad92ddddf42cf8381e8defcaa67e916fa1125f8db",
+      "sha256": "c82af6203a8360e4319ff462691045debc73634b934442a0c79c0a44621168e5",
       "size": 2253,
-      "normalized_sha256": "4e34ed94e13a7016aef86acad92ddddf42cf8381e8defcaa67e916fa1125f8db"
+      "normalized_sha256": "c82af6203a8360e4319ff462691045debc73634b934442a0c79c0a44621168e5"
     },
     ".gitignore": {
       "role": "index",
@@ -65,9 +65,9 @@
     },
     "AGENTS.md": {
       "role": "index",
-      "sha256": "edd7479e6f5fcd85551936e22e28aa440bca024cdecb815acecacc6249c60990",
-      "size": 19845,
-      "normalized_sha256": "edd7479e6f5fcd85551936e22e28aa440bca024cdecb815acecacc6249c60990"
+      "sha256": "6f3902e29b43b0e4935ede558dfab4bd81563b1672f32cef905aae38a4fac278",
+      "size": 21208,
+      "normalized_sha256": "6f3902e29b43b0e4935ede558dfab4bd81563b1672f32cef905aae38a4fac278"
     },
     "ARCHITECTURE.md": {
       "role": "index",
@@ -95,9 +95,9 @@
     },
     "aoci.meta.txt": {
       "role": "index",
-      "sha256": "4e847b2679814f2d38ff8f9c44b03e026619f84d724be83634539eb369fe0199",
-      "size": 2534,
-      "normalized_sha256": "4e847b2679814f2d38ff8f9c44b03e026619f84d724be83634539eb369fe0199"
+      "sha256": "6857176df15b977c6bf3d9fc0f7dbae889ca02d90df1ffaab06b94210ca959ca",
+      "size": 2492,
+      "normalized_sha256": "6857176df15b977c6bf3d9fc0f7dbae889ca02d90df1ffaab06b94210ca959ca"
     },
     "aoci.txt": {
       "role": "index",
@@ -155,15 +155,15 @@
     },
     "package-lock.json": {
       "role": "observe",
-      "sha256": "2577753c7fdfcbf8f30f1c8b4b43846e2ad8742ffb75b66fafe575f1ca82ac57",
-      "size": 175660,
-      "normalized_sha256": "2577753c7fdfcbf8f30f1c8b4b43846e2ad8742ffb75b66fafe575f1ca82ac57"
+      "sha256": "e4ca6daf32956a2eaf4e96422e916a7682dfa4460484fc72636d68337203f628",
+      "size": 176874,
+      "normalized_sha256": "e4ca6daf32956a2eaf4e96422e916a7682dfa4460484fc72636d68337203f628"
     },
     "package.json": {
       "role": "index",
-      "sha256": "c7cd3e6b4b0dd9864a879e6ae30f8b2ca4f84f9fedc4fe6c4355503e3691ccfd",
-      "size": 2906,
-      "normalized_sha256": "c7cd3e6b4b0dd9864a879e6ae30f8b2ca4f84f9fedc4fe6c4355503e3691ccfd"
+      "sha256": "eee23580cab1be037aa1d035669168d980503e9951b34b0606fed9bc91edc2f5",
+      "size": 2907,
+      "normalized_sha256": "eee23580cab1be037aa1d035669168d980503e9951b34b0606fed9bc91edc2f5"
     },
     "public/CNAME": {
       "role": "index",
@@ -2654,67 +2654,90 @@
     "version": "managed-scope-baseline/v1",
     "policy_identity": "e0f548d87fe5462c412a1c54409871a60ddf2ae5c30609258ff8739fdfcc8e76",
     "observe_change_policy": "review_required",
-    "budget_policy_identity": "15e9b37a6c57e9bf03c9df3d0d049eb5b9a7f5540f9d34960408114e2538a32d",
+    "budget_policy_identity": "a5d25ab37cd79c37fc7227da6b36d5a8b4d0603ca539b9611418667f37944edb",
     "budget_policy": {
-      "version": "cognition-budget-policy/v1",
+      "version": "cognition-budget-policy/v2",
       "mode": "enforce",
       "whole_index": {
         "target_tokens": 200000,
         "warning_tokens": 300000,
         "max_tokens": 400000
       },
-      "r": [
-        {
-          "min_c": 1,
-          "max_c": 4,
-          "target_tokens": 25,
-          "max_tokens": 50
-        },
-        {
-          "min_c": 5,
-          "max_c": 7,
-          "target_tokens": 45,
-          "max_tokens": 90
-        },
-        {
-          "min_c": 8,
-          "max_c": 8,
-          "target_tokens": 70,
-          "max_tokens": 140
-        },
-        {
-          "min_c": 9,
-          "max_c": 9,
-          "target_tokens": 90,
-          "max_tokens": 180
-        }
-      ],
-      "s": [
-        {
-          "min_c": 1,
-          "max_c": 4,
-          "target_tokens": 20,
-          "max_tokens": 40
-        },
-        {
-          "min_c": 5,
-          "max_c": 7,
-          "target_tokens": 40,
-          "max_tokens": 80
-        },
-        {
-          "min_c": 8,
-          "max_c": 8,
-          "target_tokens": 70,
-          "max_tokens": 140
-        },
-        {
-          "min_c": 9,
-          "max_c": 9,
-          "target_tokens": 100,
-          "max_tokens": 200
-        }
-      ]
+      "fields": {
+        "f": [
+          {
+            "min_c": 1,
+            "max_c": 4,
+            "max_runes": 240,
+            "max_bytes": 480
+          },
+          {
+            "min_c": 5,
+            "max_c": 7,
+            "max_runes": 240,
+            "max_bytes": 480
+          },
+          {
+            "min_c": 8,
+            "max_c": 9,
+            "max_runes": 240,
+            "max_bytes": 480
+          }
+        ],
+        "r": [
+          {
+            "min_c": 1,
+            "max_c": 4,
+            "max_runes": 152,
+            "max_bytes": 152,
+            "target_bytes": 75
+          },
+          {
+            "min_c": 5,
+            "max_c": 7,
+            "max_runes": 272,
+            "max_bytes": 272,
+            "target_bytes": 135
+          },
+          {
+            "min_c": 8,
+            "max_c": 8,
+            "max_runes": 360,
+            "max_bytes": 422,
+            "target_bytes": 210
+          },
+          {
+            "min_c": 9,
+            "max_c": 9,
+            "max_runes": 360,
+            "max_bytes": 542,
+            "target_bytes": 270
+          }
+        ],
+        "s": [
+          {
+            "min_c": 1,
+            "max_c": 3,
+            "max_runes": 50,
+            "max_bytes": 100,
+            "target_bytes": 60
+          },
+          {
+            "min_c": 4,
+            "max_c": 7,
+            "max_runes": 200,
+            "max_bytes": 400,
+            "target_bytes": 120
+          },
+          {
+            "min_c": 8,
+            "max_c": 9,
+            "max_runes": 600,
+            "max_bytes": 1200,
+            "target_bytes": 300
+          }
+        ]
+      }
     },
     "apply_authorization_mode": "auto"
   }
