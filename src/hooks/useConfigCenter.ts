@@ -82,7 +82,6 @@ export function useConfigCenter() {
     markSaved,
     validationErrors,
     validationWarnings,
-    onApplySuccess: () => refetch(),
   })
 
   const [mode, setMode] = useState<ConfigMode>('form')
@@ -151,7 +150,6 @@ export function useConfigCenter() {
     setStatusMsg,
     onApplied: (yaml, etag) => {
       if (currentYaml.current === yaml) setYamlBaseline({ yaml, etag })
-      refetch()
     },
   })
 
@@ -275,7 +273,6 @@ export function useConfigCenter() {
       // editor content is now stale, the apply dialog's diff (baseline =
       // saved config) shows the log-level reversion explicitly.
       applyGlobalPatch('log-level', lvl)
-      void refetch()
       setStatusMsg({ type: 'success', text: t('config.logLevelUpdated', { level: lvl }) })
     } catch (err: unknown) {
       setCurrentLogLevel(prev)

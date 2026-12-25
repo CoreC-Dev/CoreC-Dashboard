@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, ExternalLink, Pencil, Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
@@ -38,7 +37,6 @@ export const TransportsPage: React.FC = () => {
   const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
   const adminBase = id ? `/corec/${id}/admin` : '/admin'
-  const queryClient = useQueryClient()
   const { data, refetch, isFetching, isLoading, isError, error } = useTransports()
   const transports = data?.transports || []
   const { data: rawYaml } = useConfigRaw()
@@ -66,7 +64,6 @@ export const TransportsPage: React.FC = () => {
     markSaved,
     validationErrors,
     validationWarnings,
-    onApplySuccess: () => queryClient.invalidateQueries({ queryKey: ['transports'] }),
   })
 
   // Create stays disabled (and the block visible) while the

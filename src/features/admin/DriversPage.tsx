@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, Cpu, ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import type React from 'react'
 import { useCallback, useMemo, useState } from 'react'
@@ -42,7 +41,6 @@ export const DriversPage: React.FC = () => {
   const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
   const adminBase = id ? `/corec/${id}/admin` : '/admin'
-  const queryClient = useQueryClient()
   const { data, refetch, isFetching, isLoading, isError, error } = useDrivers()
   const [selectedDriver, setSelectedDriver] = useState<DriverStatus | null>(null)
   const { data: rawYaml } = useConfigRaw()
@@ -74,7 +72,6 @@ export const DriversPage: React.FC = () => {
     markSaved,
     validationErrors,
     validationWarnings,
-    onApplySuccess: () => queryClient.invalidateQueries({ queryKey: ['drivers'] }),
   })
 
   const {

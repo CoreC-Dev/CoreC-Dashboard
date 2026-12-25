@@ -45,8 +45,7 @@ interface YamlApplyFlowOptions {
   getWorkingYaml: () => string | null
   /** Transient status strip setter, shared with the caller. */
   setStatusMsg: (msg: StatusMessage) => void
-  /** Called with the applied YAML after a successful apply (caller refetches
-   *  the overview and re-anchors its diff preview baseline). */
+  /** Applied YAML and server version for the editor baseline. */
   onApplied: (appliedYaml: string, etag?: string) => void
 }
 

@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
@@ -39,7 +38,6 @@ import type { RuleStat } from '@/types/models'
 export const RulesPage: React.FC = () => {
   const { t } = useTranslation()
   const { data, refetch, isFetching, isLoading, isError, error } = useRules()
-  const queryClient = useQueryClient()
   // Raw config YAML — used to pre-fill transform config for transform rules,
   // since the runtime RuleStat does not include transform fields.
   const { data: rawConfigYaml } = useConfigRaw()
@@ -66,7 +64,6 @@ export const RulesPage: React.FC = () => {
     markSaved,
     validationErrors,
     validationWarnings,
-    onApplySuccess: () => queryClient.invalidateQueries({ queryKey: ['rules'] }),
   })
 
   // Create stays disabled (and the block visible) while the

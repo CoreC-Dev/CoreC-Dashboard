@@ -40,19 +40,10 @@ interface UseApplyConfigOptions {
   validationErrors: string[] | undefined
   /** Non-blocking validation warnings (idle-mode hints), undefined = none. */
   validationWarnings?: string[]
-  /** Extra action on successful apply (e.g. invalidateQueries, refetch). */
-  onApplySuccess?: () => void
 }
 
 export function useApplyConfig(options: UseApplyConfigOptions) {
-  const {
-    getWorkingYaml,
-    getSavedYaml,
-    markSaved,
-    validationErrors,
-    validationWarnings,
-    onApplySuccess,
-  } = options
+  const { getWorkingYaml, getSavedYaml, markSaved, validationErrors, validationWarnings } = options
   const { t } = useTranslation()
   const updateConfig = useUpdateConfig()
   const conflict = useConfigConflict(updateConfig)
@@ -80,7 +71,6 @@ export function useApplyConfig(options: UseApplyConfigOptions) {
           markSaved(etag, draft.workingConfig)
           setOpen(false)
           pushToast({ kind: 'success', title: t('config.reloadSuccess') })
-          onApplySuccess?.()
         },
         onError: (err) => {
           const message = isConfigConflict(err)
