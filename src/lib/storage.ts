@@ -49,12 +49,3 @@ export const safeSessionRead = (key: string): string | null => {
     return null
   }
 }
-
-/** sessionStorage twin of safeRemove. */
-export const safeSessionRemove = (key: string): void => {
-  try {
-    sessionStorage.removeItem(key)
-  } catch {
-    /* storage disabled — nothing to remove */
-  }
-}

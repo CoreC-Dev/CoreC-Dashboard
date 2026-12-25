@@ -12,33 +12,27 @@ import { deriveAggregate, useWsStatusStore, type WsAggregate } from '@/stores/ws
  * Single source of truth for every stream-status rendering: the sidebar
  * badge (below the brand mark) and the mobile topbar dot.
  */
-export const streamBadgeTone = (
-  aggregate: WsAggregate,
-): { dot: string; text: string; labelKey: string } => {
+export const streamBadgeTone = (aggregate: WsAggregate): { dot: string; labelKey: string } => {
   switch (aggregate) {
     case 'open':
       return {
         dot: 'bg-status-running glow-running',
-        text: 'text-status-running',
         labelKey: 'monitor.realtimeStreamConnected',
       }
     case 'down':
       return {
         dot: 'bg-status-error glow-error',
-        text: 'text-status-error',
         labelKey: 'monitor.realtimeStreamDisconnected',
       }
     case 'rejected':
       return {
         dot: 'bg-status-error glow-error',
-        text: 'text-status-error',
         labelKey: 'monitor.realtimeStreamRejected',
       }
     default:
       // 'connecting' | 'idle'
       return {
         dot: 'bg-status-warning',
-        text: 'text-status-warning',
         labelKey: 'monitor.realtimeStreamConnecting',
       }
   }

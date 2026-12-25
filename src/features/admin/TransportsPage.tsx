@@ -258,7 +258,7 @@ export const TransportsPage: React.FC = () => {
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 card-stagger">
           {isLoading && transports.length === 0 ? (
-            <ListCardsSkeleton withHeader={false} className="col-span-full" />
+            <ListCardsSkeleton className="col-span-full" />
           ) : isError ? (
             <Card className="col-span-full p-8 text-center space-y-3">
               <AlertCircle className="mx-auto h-8 w-8 text-status-error" />

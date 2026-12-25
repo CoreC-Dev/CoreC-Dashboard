@@ -44,16 +44,14 @@ export const AppShell: React.FC = () => {
           <Link to="/" className="flex items-center shrink-0" aria-label={t('aria.corecHome')}>
             <img src="/logo-animated.svg" alt="CoreC" className="w-8 h-8 shrink-0" />
           </Link>
-          {isMobile && (
-            <span
-              role="status"
-              className={cn(
-                'w-2.5 h-2.5 rounded-full shrink-0 ml-auto transition-colors duration-300',
-                tone.dot,
-              )}
-              aria-label={t(tone.labelKey)}
-            />
-          )}
+          <span
+            role="status"
+            className={cn(
+              'w-2.5 h-2.5 rounded-full shrink-0 ml-auto transition-colors duration-300',
+              tone.dot,
+            )}
+            aria-label={t(tone.labelKey)}
+          />
         </header>
       )}
 

@@ -45,21 +45,13 @@ export function TableSkeleton({
 /** Card-grid list placeholder (drivers, transports, rule groups). */
 export function ListCardsSkeleton({
   cards = 6,
-  withHeader = true,
   className,
 }: {
   cards?: number
-  withHeader?: boolean
   className?: string
 }): React.ReactElement {
   return (
     <div className={cn('space-y-5', className)} aria-busy="true" aria-hidden>
-      {withHeader && (
-        <div className="space-y-2">
-          <Skeleton className="h-7 w-48" />
-          <Skeleton className="h-4 w-72" />
-        </div>
-      )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {Array.from({ length: cards }, (_, i) => (
           <div key={i} className="rounded-3xl squircle border border-border bg-card p-5">
