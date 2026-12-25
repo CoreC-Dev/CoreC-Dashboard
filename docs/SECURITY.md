@@ -16,7 +16,7 @@
 - **安全响应头**：`server.mjs` `serveStatic` 加 `X-Content-Type-Options: nosniff` / `Referrer-Policy: strict-origin-when-cross-origin` / `X-Frame-Options: DENY` / `Permissions-Policy`。HSTS 未加。
 - **dompurify**：`package.json` `overrides` 强制经 `monaco-editor` 传递的 dompurify 至安全版；Monaco 资源自托管。
 - **ErrorBoundary**：仅 DEV 输出完整 error 对象与 componentStack，生产日志脱敏（`src/components/ErrorBoundary.tsx`）。
-- **公网无鉴权**：仪表盘无登录，能访问 URL 者可操作仪表盘。
+- **访问边界**：Dashboard 不提供用户登录；动态代理能从服务所在网络访问客户端指定的上游。不要把自托管服务作为未认证的公网代理。通过 `DASHBOARD_HOST=127.0.0.1` 限制监听，入口网关对页面、API 和 WebSocket 统一认证并终止 TLS，限制代理进程的出站目标。Pages 仅提供静态站点，生产直连使用 HTTPS/WSS。
 
 ## 报告
 

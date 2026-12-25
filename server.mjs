@@ -17,7 +17,9 @@ import { request as httpsRequest } from 'node:https'
 import { extname, join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
-const PORT = parseInt(process.argv[2] || '8080', 10)
+const HOST = process.env.DASHBOARD_HOST || '0.0.0.0'
+const PORT = Number(process.argv[2] || '8080')
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('Invalid port')
 const DIST = resolve(process.argv[3] || './dist')
 const COREC = process.argv[4] || 'http://127.0.0.1:9090'
 const PROXY_PREFIX = '/corec-api'
@@ -382,7 +384,7 @@ async function serveStatic(req, res) {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-  // 未设 HSTS（部署经 HTTP 自定义域，见 deploy.yml）。
+  // HSTS is set by the TLS terminator.
   const p = safeStaticPath(req.url)
   if (!p) {
     res.writeHead(403)
@@ -423,7 +425,24 @@ async function serveStatic(req, res) {
   }
 }
 
+// This checks the local SPA only. CoreC readiness is a separate, per-instance probe.
+async function readiness(res) {
+  const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }
+  try {
+    const index = await readFile(join(DIST, 'index.html'))
+    if (!index.length) throw new Error('Empty SPA')
+    res.writeHead(200, headers)
+    res.end(JSON.stringify({ status: 'ready', revision }))
+  } catch {
+    res.writeHead(503, headers)
+    res.end(JSON.stringify({ status: 'not_ready', revision }))
+  }
+}
+
+const version = await readFile(new URL('./REVISION', import.meta.url), 'utf8').catch(() => '')
+const revision = /^[a-f0-9]{40}(-dirty)?$/.test(version.trim()) ? version.trim() : 'dev'
 const server = createServer((req, res) => {
+  if (req.url?.split('?')[0] === '/healthz/ready') return readiness(res)
   // Route: /corec-api/* → fixed CoreC reverse proxy (single-backend deploy).
   if (req.url === PROXY_PREFIX || req.url.startsWith(`${PROXY_PREFIX}/`)) {
     return proxyToCoreC(req, res)
@@ -446,9 +465,9 @@ server.on('upgrade', (req, socket, head) => {
   socket.destroy()
 })
 
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, HOST, () => {
   console.log(
-    `CoreC-Dashboard listening on http://0.0.0.0:${PORT} ` +
-      `(static: ${DIST}, proxy: ${PROXY_PREFIX}/* → ${COREC}, ws: upgrade)`,
+    `CoreC-Dashboard listening on http://${HOST}:${server.address().port} ` +
+      `(static: ${DIST}, proxy: ${PROXY_PREFIX}/* → ${corecUrl.origin}, ws: upgrade)`,
   )
 })

@@ -44,7 +44,7 @@ async function startServer(t, { dist, target, vite = false, ca }) {
         '--strictPort',
       ]
     : ['server.mjs', port, dist, target]
-  const env = { ...process.env, COREC_TARGET: target }
+  const env = { ...process.env, COREC_TARGET: target, DASHBOARD_HOST: '127.0.0.1' }
   if (ca) env.NODE_EXTRA_CA_CERTS = ca
   const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(async () => {
@@ -101,6 +101,26 @@ test('serves the SPA and static assets, reports an unreachable upstream', async 
   assert.ok([403, 404, 400].includes(traversal.status), `traversal status ${traversal.status}`)
   const body = await traversal.text()
   assert.ok(!body.includes('root:'), 'traversal must not serve system files')
+})
+
+test('reports local readiness without conflating it with upstream availability', async (t) => {
+  const dist = await tempDir(t)
+  await writeFile(join(dist, 'asset.txt'), 'startup sentinel')
+  const base = await startServer(t, { dist, target: `http://127.0.0.1:${await freePort()}` })
+  const index = join(dist, 'index.html')
+  for (const [contents, status] of [
+    [null, 503],
+    ['', 503],
+    ['<!doctype html><title>ready</title>', 200],
+    [null, 503],
+  ]) {
+    if (contents === null) await rm(index, { force: true })
+    else await writeFile(index, contents)
+    const response = await fetch(`${base}/healthz/ready?probe=local`)
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal((await response.json()).status, status === 200 ? 'ready' : 'not_ready')
+  }
 })
 
 async function testCertificate(t) {
