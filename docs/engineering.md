@@ -24,6 +24,19 @@ npm run test:coverage     # 覆盖率门禁（v8 provider）
 ```
 - 配置：`vitest.config.ts`（jsdom + `src/test/setup.ts` + v8 coverage）。
 
+### 跨仓交付演练
+
+在 Dashboard 根目录运行，要求同级有 CoreC 源码及其 Go 测试环境：
+
+```bash
+export COREC_DELIVERY_FIXTURES="$(mktemp -d)"
+(cd ../CoreC && go test -race ./e2e -run '^TestE2E_OutageReplay$' -count=1 -timeout=90s) && \
+  npx vitest run src/delivery.integration.test.tsx
+unset COREC_DELIVERY_FIXTURES
+```
+
+Go 测试核对 Modbus 序号、MQTT 确认、HTTP 备用接收与磁盘回放。前端读取故障和重启回放两组真实响应，检查传输卡片、诊断请求中的证据和引用；模型响应由测试替身提供。未设置环境变量时跳过这组跨仓用例。
+
 ## Lint / 格式化
 ```bash
 npm run lint      # biome check src scripts server.mjs vite.config.ts
@@ -38,6 +51,8 @@ node server.mjs <port> <dist-dir> <corec-url>
 # 默认：node server.mjs 8080 dist http://127.0.0.1:9090
 ```
 `server.mjs`：静态托管 `dist/`（含 SPA fallback 与路径穿越防护）+ 双路反代——`/corec-api/*` → 固定 CoreC 目标、`/corec-proxy/*`（`X-CoreC-Target` 头）与 `/corec-ws` → 按实例动态代理；转发 WebSocket upgrade；安全响应头。
+
+支持 HTTP/HTTPS 上游及对应的 WS/WSS 升级，使用 Node 默认的证书验证。私有 CA 通过 `NODE_EXTRA_CA_CERTS` 在启动前配置。开发服务器的固定上游可用 `COREC_TARGET` 指定；生产服务器使用命令行参数。代理须保留 `ETag` 和 `If-Match`，以防基于旧配置的提交覆盖新修改。
 
 ## 部署
 - **GitHub Pages 静态 SPA**（`deploy.yml`：push `main` → 复用 `ci.yml` 全门禁 → build → deploy-pages；自定义域走 HTTP + `public/CNAME`）：无 server.mjs，启动探测 `/corec-proxy/` 404 → **直连模式**，浏览器直接 fetch 远程 CoreC（CSP `connect-src *`）。
