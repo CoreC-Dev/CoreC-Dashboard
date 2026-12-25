@@ -2,13 +2,11 @@ import { ApiError, apiRequest, extractApiError } from '@/api/client'
 import {
   type AlertsResponse,
   alertsResponseSchema,
-  type ConfigAuditResponse,
   type ConfigBackupCreateResult,
   type ConfigBackupRestoreResult,
   type ConfigBackupsResponse,
   type ConfigProjection,
   type ConfigSummaryResponse,
-  configAuditResponseSchema,
   configBackupsResponseSchema,
   configProjectionSchema,
   createdBackupSchema,
@@ -213,33 +211,12 @@ export const testTransport = (name: string) =>
 export { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
 
 export const getTags = () => apiRequest<GlobalTagsResponse>('/tags')
-/** Server-side filtered /tags: driver snapshot / name prefix / substring. */
-export const getTagsFiltered = (params: { driver?: string; prefix?: string; tag?: string }) => {
-  const q = new URLSearchParams()
-  if (params.driver) q.set('driver', params.driver)
-  if (params.prefix) q.set('prefix', params.prefix)
-  if (params.tag) q.set('tag', params.tag)
-  const qs = q.toString()
-  return apiRequest<GlobalTagsResponse>(`/tags${qs ? `?${qs}` : ''}`)
-}
 export const writeTag = (cmd: WriteCommand) =>
   apiRequest<WriteResponse>('/write', {
     method: 'POST',
     body: JSON.stringify(cmd),
   })
 
-/** Batch write: sequential, per-command results. */
-export interface BatchWriteResponse {
-  results: WriteResponse[]
-  succeeded: number
-  failed: number
-}
-
-export const writeTagBatch = (cmds: WriteCommand[]) =>
-  apiRequest<BatchWriteResponse>('/write/batch', {
-    method: 'POST',
-    body: JSON.stringify({ writes: cmds }),
-  })
 /**
  * Dead-letter queue view. `?source=` selects the queue:
  * - 'engine' (default): the write pipeline's retry-exhausted commands
@@ -249,10 +226,6 @@ export const writeTagBatch = (cmds: WriteCommand[]) =>
  */
 export const getDeadLetters = (source?: 'engine' | 'ingress') =>
   apiRequest<DeadLetterResponse>(`/write/failed${source ? `?source=${source}` : ''}`)
-
-/** Config change audit trail: newest-first successful mutations. */
-export const getConfigAudit = async (): Promise<ConfigAuditResponse> =>
-  configAuditResponseSchema.parse(await apiRequest<unknown>('/configs/audit'))
 
 export const getAlerts = async (): Promise<AlertsResponse> =>
   alertsResponseSchema.parse(await apiRequest<unknown>('/alerts'))
@@ -265,14 +238,6 @@ export const ackAlert = (key: string) =>
   })
 
 export const getRules = () => apiRequest<RulesListResponse>('/rules')
-// Resource-level DELETE: single-resource removal; the
-// backend splices internally and runs the full PUT /configs safety chain.
-export const deleteDriver = (name: string) =>
-  apiRequest<void>(`/drivers/${encodeURIComponent(name)}`, { method: 'DELETE' })
-export const deleteTransport = (name: string) =>
-  apiRequest<void>(`/transports/${encodeURIComponent(name)}`, { method: 'DELETE' })
-export const deleteRule = (name: string) =>
-  apiRequest<void>(`/rules/${encodeURIComponent(name)}`, { method: 'DELETE' })
 // Rule name is the stable identifier across config reloads (an index can
 // shift when rules are reordered); the backend resolves it server-side.
 export const toggleRule = (name: string, disabled: boolean) =>
