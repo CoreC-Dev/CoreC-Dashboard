@@ -26,7 +26,7 @@ WebSocket 经 `api/websocket.ts`（退避+抖动+重连上限+环形缓冲限流
 全路由懒加载（`App.tsx`）；`vite.config.ts` manualChunks 充分拆分。大列表用 `@tanstack/react-virtual` 虚拟化 + `memo` 行 + `useDeferredValue` 搜索（参考 `TagExplorerPage`）。未虚拟化的列表/dialog 需封顶 `.slice`。
 
 ## 提交
-Conventional Commits；单一职责；重构与行为变更不混提；提交直接落 `main`（CI 全门禁约束）。
+Conventional Commits；单一职责；重构与行为变更不混提。`main` 发布依赖完整门禁，分支修改通过 PR 或手动触发检查。
 
 ## 测试
 - 框架：Vitest + jsdom（全局，`src/test/setup.ts`）；组件测试用 @testing-library/react + jest-dom。
@@ -38,4 +38,4 @@ Conventional Commits；单一职责；重构与行为变更不混提；提交直
   ```
   纯函数测试（无 DOM 渲染）不需要 cleanup。
 - Mock 约定：`globalThis.fetch` 用 `vi.fn()` mock；无 msw、无 user-event。Biome 强制单引号。
-- 覆盖率门禁：`npm run test:coverage`（v8 provider），阈值在 `vitest.config.ts` 中配置。CI（`ci.yml`）的 Coverage 步骤执行该门禁。
+- 覆盖率门禁：`npm run test:coverage`（v8 provider），阈值在 `vitest.config.ts` 中配置。CI 通过 `npm run gates` 执行该门禁。

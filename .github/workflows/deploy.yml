@@ -1,20 +1,3 @@
-# Build and deploy CoreC-Dashboard to GitHub Pages on every push to main.
-#
-# CI 门禁（ci.yml）先行：lint/typecheck/docs-lint/结构测试/自定义 linter/any 棘轮/build/test/coverage 全过才部署。
-# Architecture: the Dashboard is a static SPA. On GitHub Pages (no server.mjs),
-# it connects DIRECTLY to the remote CoreC backend (proxyMode auto-detects: 404
-# on /corec-proxy/ → direct mode, CSP connect-src *). On server.mjs deployments,
-# it routes through the same-origin proxy.
-#
-# Custom domain (HTTP):
-#   1. Add your domain to repo Settings → Pages → Custom domain.
-#   2. UNCHECK "Enforce HTTPS" so the page is served over plain HTTP.
-#      (Required because the Dashboard fetches a remote CoreC over HTTP;
-#      an HTTPS page would trigger Mixed Content blocking.)
-#   3. A CNAME file (public/CNAME) must contain your domain — Vite copies
-#      it into dist/ so GitHub Pages picks it up.
-#   4. Configure DNS: CNAME record → <user>.github.io (or A records for apex).
-
 name: Deploy to GitHub Pages
 
 on:
@@ -24,51 +7,40 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: dashboard-pages-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ci:
-    name: 质量门禁（复用 ci.yml）
     uses: ./.github/workflows/ci.yml
-
-  build:
-    name: Build static assets
-    needs: ci
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
-        with:
-          path: dist
+    with:
+      pages: ${{ github.ref == 'refs/heads/main' }}
 
   deploy:
-    name: Deploy to GitHub Pages
-    needs: build
+    if: github.ref == 'refs/heads/main'
+    needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy
+      - name: Refuse to deploy a superseded main run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo 'Newer main exists; skipping deployment.'
+            echo 'SUPERSEDED=true' >> "$GITHUB_ENV"
+          fi
+      - name: Deploy verified SPA
+        if: env.SUPERSEDED != 'true'
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

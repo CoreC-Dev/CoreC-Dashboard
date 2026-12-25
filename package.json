@@ -20,6 +20,7 @@
     "any:ratchet": "node scripts/any-ratchet.mjs",
     "lint:all": "npm run lint && npm run docs:lint && npm run structure:lint && npm run custom:lint && npm run any:ratchet && npm run contract:check",
     "gates": "npm run lint:all && npm run build && npm run test:scripts && npm run test:coverage --",
+    "integration": "bash scripts/check-integration.sh",
     "package:self-hosted": "node scripts/package-self-hosted.mjs",
     "preview": "vite preview",
     "prepare": "husky",

@@ -1,61 +1,71 @@
-# CI —— 持续集成质量门禁
-# PR + 全分支触发；deploy.yml 通过 workflow_call 复用本工作流。
-# 门禁：biome lint → typecheck → docs-lint → 结构测试 → 自定义 linter → any 棘轮 → build → test → coverage
 name: CI
 
 on:
   pull_request:
-  push:
-    branches-ignore: [main] # main 由 deploy.yml 经 workflow_call 触发
-  workflow_call: # 供 deploy.yml 复用
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      pages:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: dashboard-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
-    name: 质量门禁
+    name: Quality, integration and packaging
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: CoreC-Dashboard
+    env:
+      HUSKY: '0'
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version-file: .nvmrc
+          path: CoreC-Dashboard
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: CoreC-Dev/CoreC
+          ref: 1fa1096e6bbe2bf5a3edfd8a496243a394d1b3b4
+          path: CoreC
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: CoreC/go.mod
+          cache-dependency-path: CoreC/go.sum
+      - name: Validate workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: CoreC-Dashboard/.nvmrc
           cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint（biome）
-        run: npm run lint
-
-      - name: Type-check（tsc -b）
-        run: npm run typecheck
-
-      - name: Docs lint（链接/必填节/索引）
-        run: npm run docs:lint
-
-      - name: 结构测试（分层依赖方向）
-        run: npm run structure:lint
-
-      - name: 自定义 linter（文件大小/console.log/相对导入）
-        run: npm run custom:lint
-
-      - name: any 棘轮（noExplicitAny 基线）
-        run: npm run any:ratchet
-
-      - name: Build
-        run: npm run build
-
-      - name: Test
-        run: npm test
-
-      - name: Coverage（基线门禁）
-        run: npm run test:coverage
+          cache-dependency-path: CoreC-Dashboard/package-lock.json
+      - run: npm ci
+      - name: Check contracts, generate receipts and run all gates once
+        run: npm run integration -- --gates
+      - name: Smoke-test self-hosted archive from the same build
+        run: |
+          npm run package:self-hosted
+          cd release
+          sha256sum --check --strict "corec-dashboard-$GITHUB_SHA.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.pages
+        with:
+          name: corec-dashboard-${{ github.sha }}
+          path: |
+            CoreC-Dashboard/release/corec-dashboard-${{ github.sha }}.tar.gz
+            CoreC-Dashboard/release/corec-dashboard-${{ github.sha }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
+        if: inputs.pages
+        with:
+          path: CoreC-Dashboard/dist

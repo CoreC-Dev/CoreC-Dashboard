@@ -13,11 +13,13 @@ React · Vite（rolldown）· TypeScript · Tailwind · React Router · TanStack
 ## 快速开始
 
 ```bash
-npm install
+npm ci
 npm run dev      # 开发
 npm run build    # 构建
 npm test         # 测试
 npm run lint     # lint
+npm run gates    # 完整单仓门禁
+npm run integration -- --gates  # 同级 CoreC 源码及 Go race 环境下复现 CI
 ```
 
 ## 文档
