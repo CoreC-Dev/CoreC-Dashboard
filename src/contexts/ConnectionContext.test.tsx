@@ -66,7 +66,7 @@ const defaultInfo = () =>
 
 /**
  * Wire the probe responses. `stats` decides the connection verdict;
- * `info` (GET /) only enriches serverInfo and may fail freely.
+ * `info` (GET /) only enriches the active instance cache and may fail freely.
  */
 function mockProbe({ stats, info }: { stats?: Response | Error; info?: Response | Error } = {}) {
   const statsOutcome = stats ?? jsonRes({ drivers: 0 })
@@ -86,7 +86,6 @@ function ConnectionConsumer() {
       <span data-testid="isConnected">{String(ctx.isConnected)}</span>
       <span data-testid="isConnecting">{String(ctx.isConnecting)}</span>
       <span data-testid="error">{ctx.error ?? ''}</span>
-      <span data-testid="serverInfoName">{ctx.serverInfo?.name ?? ''}</span>
       <button type="button" data-testid="reconnect" onClick={ctx.reconnect}>
         reconnect
       </button>
@@ -97,7 +96,6 @@ function ConnectionConsumer() {
 const isConnected = () => screen.getByTestId('isConnected').textContent
 const isConnecting = () => screen.getByTestId('isConnecting').textContent
 const errorText = () => screen.getByTestId('error').textContent
-const serverInfoName = () => screen.getByTestId('serverInfoName').textContent
 
 function setInstances(instances: CoreCInstance[]): void {
   useInstanceStore.setState({ instances, probing: {}, probeErrors: {} })
@@ -169,7 +167,7 @@ describe('ConnectionProvider', () => {
     })
     expect(isConnecting()).toBe('false')
     expect(errorText()).toBe('')
-    expect(serverInfoName()).toBe('test')
+    expect(useInstanceStore.getState().instances[0]?.lastKnownInfo?.name).toBe('test')
     expect(useInstanceStore.getState().probeErrors['inst-1']).toBeNull()
 
     // The probe is authenticated — the Bearer token travels with the
@@ -225,7 +223,8 @@ describe('ConnectionProvider', () => {
   })
 
   it('stays connected when /stats succeeds but the info enrichment fails', async () => {
-    setInstances([instance])
+    const cachedInfo = { name: 'cached', version: 'v1' }
+    setInstances([{ ...instance, lastKnownInfo: cachedInfo }])
     mockProbe({ info: jsonRes({}, 500) })
 
     renderProvider()
@@ -234,8 +233,9 @@ describe('ConnectionProvider', () => {
       expect(isConnected()).toBe('true')
     })
     expect(errorText()).toBe('')
-    // GET / is best-effort enrichment — no serverInfo, but still connected.
-    expect(serverInfoName()).toBe('')
+    // GET / is best-effort enrichment — failure keeps the connection healthy
+    // and retains the last known info already cached for the instance.
+    expect(useInstanceStore.getState().instances[0]?.lastKnownInfo).toEqual(cachedInfo)
   })
 
   it('missing instance reports the localized not-found error', async () => {
@@ -293,7 +293,7 @@ describe('ConnectionProvider', () => {
     renderProvider()
 
     await waitFor(() => {
-      expect(serverInfoName()).toBe('test')
+      expect(useInstanceStore.getState().instances[0]?.lastKnownInfo?.name).toBe('test')
     })
     expect(statsCallCount()).toBe(1)
 

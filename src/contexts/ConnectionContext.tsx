@@ -21,8 +21,6 @@ export interface ConnectionContextValue {
   isConnecting: boolean
   /** Last connection error message. */
   error: string | null
-  /** Server info from the last successful probe. */
-  serverInfo: { name?: string; version?: string; status?: string; uptime?: string } | null
   /** Manually re-trigger the connection probe. */
   reconnect: () => void
 }
@@ -200,7 +198,6 @@ export const ConnectionProvider: React.FC<{
   const [isConnected, setIsConnected] = useState(false)
   const [isConnecting, setIsConnecting] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [serverInfo, setServerInfo] = useState<ConnectionContextValue['serverInfo']>(null)
   const [probeNonce, setProbeNonce] = useState(0)
   // Set when the API key is rejected (probe or any query/mutation 401);
   // the provider then renders the re-enter-key overlay instead of the app.
@@ -303,8 +300,8 @@ export const ConnectionProvider: React.FC<{
     // The probe hits GET /stats, which sits inside CoreC's Bearer
     // auth group (hub/route/router.go) — one request proves both the
     // address (network reachable) and the API key (200 vs 401). GET /
-    // (public) is fetched in parallel purely to enrich serverInfo and the
-    // homepage card; its failure does not affect the connection verdict.
+    // (public) is fetched in parallel as best-effort homepage-card enrichment;
+    // its failure does not affect the connection verdict.
     Promise.allSettled([
       apiRequest('/stats', { signal: ctrl.signal }),
       getServerInfo({ signal: ctrl.signal }),
@@ -326,7 +323,6 @@ export const ConnectionProvider: React.FC<{
         setError(null)
         setAuthExpired(false)
         const info = infoRes.status === 'fulfilled' ? infoRes.value : null
-        setServerInfo(info)
         setProbeResult(instanceId, true, info ?? undefined)
       })
       .finally(() => {
@@ -372,10 +368,9 @@ export const ConnectionProvider: React.FC<{
       isConnected,
       isConnecting,
       error,
-      serverInfo,
       reconnect,
     }),
-    [instance, isConnected, isConnecting, error, serverInfo, reconnect],
+    [instance, isConnected, isConnecting, error, reconnect],
   )
 
   return (

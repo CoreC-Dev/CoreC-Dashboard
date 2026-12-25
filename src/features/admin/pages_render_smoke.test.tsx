@@ -116,7 +116,6 @@ const _connCtx = {
   isConnected: true,
   isConnecting: false,
   error: null,
-  serverInfo: { name: 'test', version: 'dev' },
   reconnect: vi.fn(),
 }
 vi.mock('@/contexts/ConnectionContext', () => ({

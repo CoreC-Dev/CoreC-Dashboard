@@ -29,7 +29,6 @@ type MockConnection = {
   isConnected: boolean
   isConnecting: boolean
   error: string | null
-  serverInfo: unknown
   reconnect: () => void
 }
 const mockConnection = vi.hoisted(
@@ -46,7 +45,6 @@ const mockConnection = vi.hoisted(
       isConnected: false,
       isConnecting: false,
       error: 'Connection timed out',
-      serverInfo: null,
       reconnect: vi.fn(),
     }) as MockConnection,
 )

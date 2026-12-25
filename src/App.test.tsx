@@ -46,7 +46,6 @@ vi.mock('@/contexts/ConnectionContext', () => ({
     isConnected: true,
     isConnecting: false,
     error: null,
-    serverInfo: null,
     reconnect: vi.fn(),
   }),
 }))
