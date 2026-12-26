@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
-import { appPage, batch, draft, missingAck, streams, write } from './browser.mjs'
+import { appPage, batch, draft, missingAck, motion, streams, write } from './browser.mjs'
 import { verifyConfig } from './config.mjs'
 import { consent, replay } from './consent.mjs'
 import { until, withStations } from './stations.mjs'
@@ -88,6 +88,8 @@ try {
     })
     try {
       for (const [mode, width, run] of [
+        ['auto', 1440, motion],
+        ['auto', 320, motion],
         ['auto', 1366, streams],
         ['direct', 390, streams],
         ['auto', 1366, write],

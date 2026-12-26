@@ -54,6 +54,52 @@ export async function appPage(browser, services, mode, width = 1366) {
   return page
 }
 
+// Try a quick reversal as well as a settled close. The normal and reduced paths
+// must both leave the next keystroke at the opener, not at the top of the page.
+export async function motion(page) {
+  const narrow = page.viewportSize().width < 768
+  const reducedMotion = narrow ? 'reduce' : 'no-preference'
+  await page.emulateMedia({ colorScheme: narrow ? 'dark' : 'light', reducedMotion })
+  await page.addInitScript(() => {
+    window.surfaceMotion = []
+    for (const type of ['animationstart', 'transitionrun']) {
+      document.addEventListener(type, (event) => {
+        if (event.target.matches('[role="dialog"]'))
+          window.surfaceMotion.push(event.animationName || event.propertyName)
+      })
+    }
+  })
+  await page.goto(`${page.site}/#/`)
+  const add = button(page, 'Add New CoreC').first()
+  const dialog = page.getByRole('dialog')
+  await add.focus()
+  for (const settle of [false, true]) {
+    await page.keyboard.press('Enter')
+    await dialog.locator('input:focus').first().waitFor()
+    if (settle) {
+      await dialog.evaluate(async (el) => {
+        await new Promise(requestAnimationFrame)
+        await Promise.allSettled(el.getAnimations().map((a) => a.finished))
+      })
+    }
+    const overflow = await dialog.evaluate((el) =>
+      Math.max(el.scrollWidth - el.clientWidth, document.documentElement.scrollWidth - innerWidth),
+    )
+    assert.equal(overflow, 0, 'dialog or viewport overflows')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    await until(() => add.evaluate((el) => el === document.activeElement), 'restore opener')
+  }
+  const motion = await page.evaluate(() => window.surfaceMotion)
+  if (reducedMotion === 'reduce') {
+    assert.ok(
+      !motion.some((p) => ['scale', 'translate', 'transform', 'surface-retire'].includes(p)),
+    )
+  } else {
+    assert.ok(motion.includes('surface-retire'), 'surface removed before exit')
+  }
+}
+
 // A 101 alone does not mean Chromium accepted the protocol, nor does a
 // static REST snapshot prove that the stream has produced any frames.
 export async function streams(page, mode, points) {
