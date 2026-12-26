@@ -88,6 +88,7 @@
     "enter": "进入",
     "moveUp": "上移",
     "moveDown": "下移",
+    "movedTo": "已将 {{name}} 移到第 {{position}} 位，共 {{total}} 个实例。",
     "testConnection": "测试连接",
     "testRunning": "正在测试连接…",
     "testSuccess": "API 可达 · 访问已验证 · v{{version}}",

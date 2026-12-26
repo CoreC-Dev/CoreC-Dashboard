@@ -177,7 +177,7 @@ function ImportSession({ open, onOpenChange }: InstanceImportDialogProps) {
           }}
           onDragLeave={() => setDragOver(false)}
           onDrop={handleDrop}
-          className={`w-full cursor-pointer rounded-md border-2 border-dashed p-4 text-center transition-colors ${dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'}`}
+          className={`w-full cursor-pointer rounded-md border-2 border-dashed p-4 text-center [&>*]:pointer-events-none ${dragOver ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'}`}
         >
           <Upload className="w-5 h-5 mx-auto mb-1.5 text-muted-foreground" />
           <p className="text-sm text-muted-foreground">{t('instances.importDrop')}</p>

@@ -61,10 +61,20 @@ const INSTANCE_COLORS = [
 ]
 
 export function InstanceDialog(props: InstanceDialogProps) {
-  return props.open ? <InstanceForm key={props.instance?.id} {...props} /> : null
+  // Keep the Radix root mounted through exit, not the form across visits.
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent
+        inert={!props.open}
+        className="sm:max-w-[500px] gap-3 max-h-[calc(100dvh-2rem)] [overflow-wrap:anywhere]"
+      >
+        <InstanceForm key={props.instance?.id} {...props} />
+      </DialogContent>
+    </Dialog>
+  )
 }
 
-function InstanceForm({ instance, onOpenChange, onSubmit }: InstanceDialogProps) {
+function InstanceForm({ open, instance, onOpenChange, onSubmit }: InstanceDialogProps) {
   const { t } = useTranslation()
   const id = useId()
   const [showSecret, setShowSecret] = useState(false)
@@ -94,6 +104,7 @@ function InstanceForm({ instance, onOpenChange, onSubmit }: InstanceDialogProps)
   })
   const suggested = useRef('')
   useEffect(() => {
+    if (!open) return
     const sub = watch((_values, { name }) => {
       if (name !== 'baseUrl' && name !== 'secret' && name !== 'useProxy') return
       request.current?.abort()
@@ -106,7 +117,7 @@ function InstanceForm({ instance, onOpenChange, onSubmit }: InstanceDialogProps)
       request.current?.abort()
       sub.unsubscribe()
     }
-  }, [watch, getValues, setValue])
+  }, [open, watch, getValues, setValue])
 
   const submit = (action: 'test' | 'connect' | 'save') => (event: React.SyntheticEvent) => {
     // Claim this attempt before async validation, not just before fetch.
@@ -165,170 +176,168 @@ function InstanceForm({ instance, onOpenChange, onSubmit }: InstanceDialogProps)
   }
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px] gap-3 max-h-[calc(100dvh-2rem)] [overflow-wrap:anywhere]">
-        <DialogHeader className="pr-6">
-          <DialogTitle>{t(instance ? 'instances.editTitle' : 'instances.addTitle')}</DialogTitle>
-          <DialogDescription>{t('instances.addDesc')}</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={submit('connect')} noValidate className="min-w-0 space-y-3 text-sm">
-          <div className="space-y-1">
-            <label htmlFor={`${id}-url`}>{t('instances.serverUrl')}</label>
-            <Input
-              id={`${id}-url`}
-              placeholder="http://127.0.0.1:9090"
-              inputMode="url"
-              required
-              aria-invalid={!!errors.baseUrl}
-              aria-describedby={errors.baseUrl ? `${id}-url-error` : undefined}
-              {...register('baseUrl')}
-            />
-            {errors.baseUrl && (
-              <p role="alert" id={`${id}-url-error`} className="text-status-error">
-                {errors.baseUrl.message}
-              </p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${id}-key`}>{t('instances.secretToken')}</label>
-            <div className="relative">
-              <Controller
-                name="secret"
-                control={control}
-                render={({ field }) => (
-                  <Input
-                    {...field}
-                    id={`${id}-key`}
-                    name="corec-api-secret"
-                    type={showSecret ? 'text' : 'password'}
-                    required
-                    placeholder="********"
-                    autoComplete="off"
-                    data-1p-ignore
-                    spellCheck={false}
-                    className="pr-11"
-                    aria-invalid={!!errors.secret}
-                    aria-describedby={`${id}-hint ${id}-storage${errors.secret ? ` ${id}-error` : ''}`}
-                  />
-                )}
-              />
-              <button
-                type="button"
-                className="absolute right-0 inset-y-0 w-10 rounded-md grid place-items-center focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => setShowSecret((current) => !current)}
-                aria-label={t(showSecret ? 'instances.hideSecret' : 'instances.showSecret')}
-              >
-                {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
-            {errors.secret && (
-              <p role="alert" id={`${id}-error`} className="text-status-error">
-                {errors.secret.message}
-              </p>
-            )}
-            <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-              {t('instances.secretHint')}
+    <>
+      <DialogHeader className="pr-6">
+        <DialogTitle>{t(instance ? 'instances.editTitle' : 'instances.addTitle')}</DialogTitle>
+        <DialogDescription>{t('instances.addDesc')}</DialogDescription>
+      </DialogHeader>
+      <form onSubmit={submit('connect')} noValidate className="min-w-0 space-y-3 text-sm">
+        <div className="space-y-1">
+          <label htmlFor={`${id}-url`}>{t('instances.serverUrl')}</label>
+          <Input
+            id={`${id}-url`}
+            placeholder="http://127.0.0.1:9090"
+            inputMode="url"
+            required
+            aria-invalid={!!errors.baseUrl}
+            aria-describedby={errors.baseUrl ? `${id}-url-error` : undefined}
+            {...register('baseUrl')}
+          />
+          {errors.baseUrl && (
+            <p role="alert" id={`${id}-url-error`} className="text-status-error">
+              {errors.baseUrl.message}
             </p>
-            <p id={`${id}-storage`} className="text-xs text-muted-foreground">
-              {t('instances.secretStorageNote')}
-            </p>
-          </div>
-          <div className="space-y-1">
-            <label htmlFor={`${id}-name`}>
-              {t('instances.name')} · {t('wizard.optional')}
-            </label>
-            <Input
-              id={`${id}-name`}
-              placeholder={t('instances.namePlaceholder')}
-              {...register('name')}
-            />
-          </div>
-          <details className="space-y-2">
-            <summary className="cursor-pointer py-1 font-medium">
-              {t('instances.advanced')} ·{' '}
-              {t(
-                {
-                  auto: 'instances.proxyModeAuto',
-                  proxy: 'instances.proxyModeProxy',
-                  direct: 'instances.proxyModeDirect',
-                }[watch('useProxy')],
+          )}
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`${id}-key`}>{t('instances.secretToken')}</label>
+          <div className="relative">
+            <Controller
+              name="secret"
+              control={control}
+              render={({ field }) => (
+                <Input
+                  {...field}
+                  id={`${id}-key`}
+                  name="corec-api-secret"
+                  type={open && showSecret ? 'text' : 'password'}
+                  required
+                  placeholder="********"
+                  autoComplete="off"
+                  data-1p-ignore
+                  spellCheck={false}
+                  className="pr-11"
+                  aria-invalid={!!errors.secret}
+                  aria-describedby={`${id}-hint ${id}-storage${errors.secret ? ` ${id}-error` : ''}`}
+                />
               )}
-            </summary>
-            <label className="block" htmlFor={`${id}-mode`}>
-              {t('instances.proxyMode')}
-            </label>
-            <select
-              className="w-full min-h-10 rounded-md border border-border bg-card px-2"
-              id={`${id}-mode`}
-              aria-describedby={`${id}-mode-help`}
-              {...register('useProxy')}
+            />
+            <button
+              type="button"
+              className="press-icon absolute right-0 inset-y-0 w-10 rounded-md grid place-items-center focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setShowSecret((current) => !current)}
+              aria-label={t(showSecret ? 'instances.hideSecret' : 'instances.showSecret')}
             >
-              <option value="auto">{t('instances.proxyModeAuto')}</option>
-              <option value="proxy">{t('instances.proxyModeProxy')}</option>
-              <option value="direct">{t('instances.proxyModeDirect')}</option>
-            </select>
-            <p id={`${id}-mode-help`} className="text-xs text-muted-foreground">
-              {t('instances.proxyModeHint')}
+              {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+          {errors.secret && (
+            <p role="alert" id={`${id}-error`} className="text-status-error">
+              {errors.secret.message}
             </p>
-            <fieldset className="min-w-0">
-              <legend>{t('instances.color')}</legend>
-              <div className="flex flex-wrap gap-2 pt-2">
-                {INSTANCE_COLORS.map((color) => (
-                  <button
-                    key={color.value}
-                    type="button"
-                    aria-pressed={watch('color') === color.value}
-                    onClick={() => setValue('color', color.value)}
-                    title={t(color.labelKey)}
-                    aria-label={t(color.labelKey)}
-                    className="size-8 rounded-full border-2 border-transparent aria-pressed:border-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                    style={{ backgroundColor: color.value || 'var(--muted)' }}
-                  />
-                ))}
-              </div>
-            </fieldset>
-            <label className="block" htmlFor={`${id}-tags`}>
-              {t('instances.tags')}
-            </label>
-            <Input
-              id={`${id}-tags`}
-              {...register('tags')}
-              placeholder={t('instances.tagsPlaceholder')}
-            />
-            <label className="block" htmlFor={`${id}-notes`}>
-              {t('instances.notes')}
-            </label>
-            <Textarea
-              id={`${id}-notes`}
-              {...register('notes')}
-              placeholder={t('instances.notesPlaceholder')}
-            />
-          </details>
-          <div role="status" aria-live="polite">
-            {testing && t('instances.testRunning')}
-            {result &&
-              (result.ok ? (
-                <ProbeSummary info={result.info} />
-              ) : (
-                <p className="text-status-error">{t(PROBE_ERROR_I18N_KEYS[result.kind])}</p>
+          )}
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            {t('instances.secretHint')}
+          </p>
+          <p id={`${id}-storage`} className="text-xs text-muted-foreground">
+            {t('instances.secretStorageNote')}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`${id}-name`}>
+            {t('instances.name')} · {t('wizard.optional')}
+          </label>
+          <Input
+            id={`${id}-name`}
+            placeholder={t('instances.namePlaceholder')}
+            {...register('name')}
+          />
+        </div>
+        <details className="space-y-2">
+          <summary className="cursor-pointer py-1 font-medium">
+            {t('instances.advanced')} ·{' '}
+            {t(
+              {
+                auto: 'instances.proxyModeAuto',
+                proxy: 'instances.proxyModeProxy',
+                direct: 'instances.proxyModeDirect',
+              }[watch('useProxy')],
+            )}
+          </summary>
+          <label className="block" htmlFor={`${id}-mode`}>
+            {t('instances.proxyMode')}
+          </label>
+          <select
+            className="w-full min-h-10 rounded-md border border-border bg-card px-2"
+            id={`${id}-mode`}
+            aria-describedby={`${id}-mode-help`}
+            {...register('useProxy')}
+          >
+            <option value="auto">{t('instances.proxyModeAuto')}</option>
+            <option value="proxy">{t('instances.proxyModeProxy')}</option>
+            <option value="direct">{t('instances.proxyModeDirect')}</option>
+          </select>
+          <p id={`${id}-mode-help`} className="text-xs text-muted-foreground">
+            {t('instances.proxyModeHint')}
+          </p>
+          <fieldset className="min-w-0">
+            <legend>{t('instances.color')}</legend>
+            <div className="flex flex-wrap gap-2 pt-2">
+              {INSTANCE_COLORS.map((color) => (
+                <button
+                  key={color.value}
+                  type="button"
+                  aria-pressed={watch('color') === color.value}
+                  onClick={() => setValue('color', color.value)}
+                  title={t(color.labelKey)}
+                  aria-label={t(color.labelKey)}
+                  className="choice-control size-8 rounded-full border-2 border-transparent aria-pressed:border-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  style={{ backgroundColor: color.value || 'var(--muted)' }}
+                />
               ))}
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button type="submit" className="w-full" disabled={testing}>
-              {t(instance ? 'common.save' : 'instances.connectAdd')}
-            </Button>
-            <Button type="button" variant="outline" disabled={testing} onClick={submit('test')}>
-              {t('instances.testConnection')}
-            </Button>
-            <Button type="button" variant="outline" onClick={submit('save')}>
-              {t('instances.saveLater')}
-            </Button>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t('common.cancel')}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+            </div>
+          </fieldset>
+          <label className="block" htmlFor={`${id}-tags`}>
+            {t('instances.tags')}
+          </label>
+          <Input
+            id={`${id}-tags`}
+            {...register('tags')}
+            placeholder={t('instances.tagsPlaceholder')}
+          />
+          <label className="block" htmlFor={`${id}-notes`}>
+            {t('instances.notes')}
+          </label>
+          <Textarea
+            id={`${id}-notes`}
+            {...register('notes')}
+            placeholder={t('instances.notesPlaceholder')}
+          />
+        </details>
+        <div role="status" aria-live="polite">
+          {testing && t('instances.testRunning')}
+          {result &&
+            (result.ok ? (
+              <ProbeSummary info={result.info} />
+            ) : (
+              <p className="text-status-error">{t(PROBE_ERROR_I18N_KEYS[result.kind])}</p>
+            ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="submit" className="w-full" disabled={testing}>
+            {t(instance ? 'common.save' : 'instances.connectAdd')}
+          </Button>
+          <Button type="button" variant="outline" disabled={testing} onClick={submit('test')}>
+            {t('instances.testConnection')}
+          </Button>
+          <Button type="button" variant="outline" onClick={submit('save')}>
+            {t('instances.saveLater')}
+          </Button>
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            {t('common.cancel')}
+          </Button>
+        </div>
+      </form>
+    </>
   )
 }

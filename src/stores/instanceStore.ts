@@ -235,7 +235,10 @@ export const useInstanceStore = create<InstanceState>((set, get) => ({
   reorderInstances: (orderedIds) => {
     const map = new Map(orderedIds.map((id, idx) => [id, idx + 1]))
     const next = get()
-      .instances.map((i) => ({ ...i, sortOrder: map.get(i.id) ?? i.sortOrder }))
+      .instances.map((i) => {
+        const sortOrder = map.get(i.id) ?? i.sortOrder
+        return sortOrder === i.sortOrder ? i : { ...i, sortOrder }
+      })
       .sort((a, b) => a.sortOrder - b.sortOrder)
     const persisted = persistInstances(next)
     set({ instances: next, persistFailed: !persisted })

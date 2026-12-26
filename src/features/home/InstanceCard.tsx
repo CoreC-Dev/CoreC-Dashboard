@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, MoreVertical, Pencil, Play, RefreshCw, Trash2 } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import {
@@ -30,9 +30,14 @@ import type { CoreCInstance } from '@/types/models'
 export interface InstanceCardProps {
   instance: CoreCInstance
   onEdit: (instance: CoreCInstance) => void
+  onMove?: (from: number, to: number, name: string) => void
 }
 
-export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: InstanceCardProps) {
+export const InstanceCard = memo(function InstanceCard({
+  instance,
+  onEdit,
+  onMove,
+}: InstanceCardProps) {
   const { t } = useTranslation()
   const { id, lastConnectedAt, lastKnownInfo } = instance
   const probing = useInstanceStore((s) => s.probing[id] ?? false)
@@ -40,6 +45,7 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
   const position = useInstanceStore((s) => s.instances.findIndex((i) => i.id === id))
   const total = useInstanceStore((s) => s.instances.length)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const actions = useRef<HTMLButtonElement>(null)
   const paths = instancePaths(id)
   const stats = lastKnownInfo?.stats
   const status = error
@@ -64,6 +70,7 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
     const target = idx + direction
     if (idx === -1 || target < 0 || target >= ids.length) return
     ;[ids[idx], ids[target]] = [ids[target], ids[idx]]
+    onMove?.(idx, target, instance.name)
     reorderInstances(ids)
   }
 
@@ -83,6 +90,7 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
                 variant="ghost"
                 size="icon"
                 className="h-9 w-9 shrink-0"
+                ref={actions}
                 aria-label={t('common.moreActions')}
               >
                 <MoreVertical size={16} />
@@ -157,7 +165,7 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
                 className="absolute inset-0 rounded-full bg-status-warning/40 radar-ping"
               />
             )}
-            <span className={`block size-2.5 rounded-full ${color}`} />
+            <span className={`block size-2.5 rounded-full transition-colors ${color}`} />
           </span>
           <span>{label}</span>
           {lastConnectedAt && error !== 'unauthorized' && (
@@ -211,7 +219,14 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
         )}
       </article>
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialogContent className="sm:max-w-[400px] max-h-[90dvh] overflow-auto [overflow-wrap:anywhere]">
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            if (document.activeElement !== document.body || !actions.current) return
+            event.preventDefault()
+            actions.current.focus({ preventScroll: true })
+          }}
+          className="sm:max-w-[400px] max-h-[90dvh] overflow-auto [overflow-wrap:anywhere]"
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>{t('instances.deleteTitle')}</AlertDialogTitle>
             <AlertDialogDescription>

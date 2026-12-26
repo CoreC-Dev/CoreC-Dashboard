@@ -26,6 +26,7 @@ import {
 import { InstanceCard } from '@/features/home/InstanceCard'
 import { InstanceDialog, type InstanceDialogProps } from '@/features/home/InstanceDialog'
 import { useHomepageProbe } from '@/features/home/useHomepageProbe'
+import { useInstanceMove } from '@/features/home/useInstanceMove'
 import i18n, { setLocale } from '@/i18n'
 import { useInstanceStore } from '@/stores/instanceStore'
 import { THEME_I18N_KEYS, THEME_VARIANTS, useThemeStore } from '@/stores/themeStore'
@@ -37,6 +38,7 @@ const HELP_URL = 'https://github.com/CoreC-Dev/CoreC/blob/main/docs/guide/quicks
 export const InstancePanel: React.FC = () => {
   const { t } = useTranslation()
   const instances = useInstanceStore((s) => s.instances)
+  const { grid, prepareMove, announcement } = useInstanceMove(instances)
   const addInstance = useInstanceStore((s) => s.addInstance)
   const updateInstance = useInstanceStore((s) => s.updateInstance)
   const [searchParams, setSearchParams] = useSearchParams()
@@ -112,9 +114,9 @@ export const InstancePanel: React.FC = () => {
         />
       </div>
 
-      <header className="min-h-14 py-1 border-b border-border bg-card/80 backdrop-blur-md px-4 flex flex-wrap items-center justify-between sticky top-0 z-30">
+      <header className="min-h-14 py-1 border-b border-border bg-card px-4 flex flex-wrap items-center justify-between sticky top-0 z-30">
         <div className="flex items-center space-x-2.5">
-          <img src="/logo-animated.svg" alt="CoreC" className="w-8 h-8 shrink-0" />
+          <img src="/logo.svg" alt="CoreC" className="w-8 h-8 shrink-0" />
           <span className="font-extrabold text-lg tracking-tight">CoreC</span>
           <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
             Dashboard
@@ -130,9 +132,9 @@ export const InstancePanel: React.FC = () => {
                 className="h-8 w-8 text-muted-foreground hover:text-foreground"
               >
                 {resolvedTheme === 'dark' ? (
-                  <Moon className="w-4 h-4" />
+                  <Moon className="icon-morph w-4 h-4" />
                 ) : (
-                  <Sun className="w-4 h-4" />
+                  <Sun className="icon-morph w-4 h-4" />
                 )}
               </Button>
             </DropdownMenuTrigger>
@@ -147,7 +149,7 @@ export const InstancePanel: React.FC = () => {
                 className="flex items-center justify-between"
               >
                 <span>{t(THEME_I18N_KEYS.system)}</span>
-                {theme === 'system' && <Check className="w-3.5 h-3.5" />}
+                {theme === 'system' && <Check className="choice-complete w-3.5 h-3.5" />}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {THEME_VARIANTS.map((variant) => (
@@ -157,7 +159,7 @@ export const InstancePanel: React.FC = () => {
                   className="flex items-center justify-between"
                 >
                   <span>{t(THEME_I18N_KEYS[variant])}</span>
-                  {theme === variant && <Check className="w-3.5 h-3.5" />}
+                  {theme === variant && <Check className="choice-complete w-3.5 h-3.5" />}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -198,7 +200,7 @@ export const InstancePanel: React.FC = () => {
         </div>
       </header>
 
-      <main className="max-w-[1400px] mx-auto p-4 md:p-8">
+      <main className="page-enter max-w-[1400px] mx-auto p-4 md:p-8">
         {/* localStorage writes failed (quota/private mode) */}
         {persistFailed && (
           <div
@@ -210,7 +212,7 @@ export const InstancePanel: React.FC = () => {
         )}
         {instances.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
-            <img src="/logo-animated.svg" alt="CoreC" className="w-32 h-32 mb-4" />
+            <img src="/logo.svg" alt="CoreC" className="w-32 h-32 mb-4" />
             <h2 className="text-xl font-semibold mb-2">{t('instances.emptyTitle')}</h2>
             <p className="text-sm text-muted-foreground mb-2 max-w-md">
               {t('instances.emptyDesc')}
@@ -259,17 +261,23 @@ export const InstancePanel: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 card-stagger">
+            <p role="status" className="sr-only">
+              {announcement}
+            </p>
+            <div
+              ref={grid}
+              className="inventory-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5"
+            >
               {instances.map((instance) => (
-                <div key={instance.id} className="card-enter">
-                  <InstanceCard instance={instance} onEdit={handleEdit} />
+                <div key={instance.id} className="instance-item min-w-0">
+                  <InstanceCard instance={instance} onEdit={handleEdit} onMove={prepareMove} />
                 </div>
               ))}
 
               <button
                 type="button"
                 onClick={handleAdd}
-                className="rounded-3xl squircle border-2 border-dashed border-border hover:border-primary/50 hover:bg-muted/40 transition-all flex flex-col items-center justify-center min-h-[180px] gap-2 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                className="pressable rounded-3xl squircle border-2 border-dashed border-border hover:border-primary/50 hover:bg-muted/40 group flex flex-col items-center justify-center min-h-[180px] gap-2 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <div className="w-10 h-10 rounded-full bg-muted flex items-center justify-center transition-colors group-hover:bg-primary/10">
                   <Plus className="w-5 h-5" />

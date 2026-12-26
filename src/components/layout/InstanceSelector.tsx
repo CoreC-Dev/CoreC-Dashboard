@@ -1,7 +1,7 @@
 import * as SelectPrimitive from '@radix-ui/react-select'
 import { ChevronDown, Server } from 'lucide-react'
 import type React from 'react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { siteHost } from '@/components/layout/RouteIdentity'
@@ -68,6 +68,7 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
   // to the fields this switcher needs via useMemo — a `.map(...)` selector
   // would return a fresh array every getSnapshot() and trigger a render loop
   // under zustand v5's Object.is snapshot comparison.
+  const [opened, setOpened] = useState(false)
   const allInstances = useInstanceStore((s) => s.instances)
   const probing = useInstanceStore((s) => s.probing)
   const probeErrors = useInstanceStore((s) => s.probeErrors)
@@ -101,6 +102,9 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
   return (
     <Select
       value={instance.id}
+      onOpenChange={(open) => {
+        if (open) setOpened(true)
+      }}
       onValueChange={(id) => {
         const inst = instances.find((i) => i.id === id)
         if (!inst) return
@@ -110,8 +114,9 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
       <SelectPrimitive.Trigger asChild>
         <button
           type="button"
+          onFocus={() => setOpened(true)}
           className={cn(
-            'grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200',
+            'pressable grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted',
             eff
               ? 'w-9 h-9 rounded-full'
               : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
@@ -123,7 +128,7 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
             <Server className="w-[18px] h-[18px]" />
             <span
               className={cn(
-                'absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-1 ring-card',
+                'absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ring-1 ring-card transition-colors',
                 statusColor,
               )}
             />
@@ -131,28 +136,31 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
           {!eff && (
             <>
               <span className="text-sm font-medium truncate text-left flex-1">{instance.name}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+              <ChevronDown className="trigger-chevron w-3.5 h-3.5 text-muted-foreground shrink-0" />
             </>
           )}
         </button>
       </SelectPrimitive.Trigger>
+      {/* Radix builds even closed lists in a fragment. Defer large inventories
+          until used, then leave the collection intact for typeahead. */}
       <SelectContent side="right" align="start" className="w-56">
-        {instances.map((inst) => (
-          <SelectItem key={inst.id} value={inst.id}>
-            <span className="flex items-center gap-2">
-              <span
-                aria-hidden
-                className={cn('w-1.5 h-1.5 rounded-full shrink-0', DOT_CLASS[inst.status])}
-              />
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                <bdi>{inst.name}</bdi>
-                <span className="block text-xs text-muted-foreground">
-                  {inst.host} · {t(STATUS_LABEL[inst.status])}
+        {opened &&
+          instances.map((inst) => (
+            <SelectItem key={inst.id} value={inst.id}>
+              <span className="flex items-center gap-2">
+                <span
+                  aria-hidden
+                  className={cn('w-1.5 h-1.5 rounded-full shrink-0', DOT_CLASS[inst.status])}
+                />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  <bdi>{inst.name}</bdi>
+                  <span className="block text-xs text-muted-foreground">
+                    {inst.host} · {t(STATUS_LABEL[inst.status])}
+                  </span>
                 </span>
               </span>
-            </span>
-          </SelectItem>
-        ))}
+            </SelectItem>
+          ))}
       </SelectContent>
     </Select>
   )
