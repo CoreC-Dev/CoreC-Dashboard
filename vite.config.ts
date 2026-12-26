@@ -27,6 +27,11 @@ function dynamicProxyPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use('/corec-proxy', (req, res) => {
         const targetRaw = req.headers['x-corec-target'] as string | undefined
+        if (!targetRaw && req.method === 'HEAD' && req.url === '/') {
+          res.writeHead(204, { 'Cache-Control': 'no-store' })
+          res.end()
+          return
+        }
         if (!targetRaw) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: 'Missing X-CoreC-Target header' }))

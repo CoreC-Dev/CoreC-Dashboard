@@ -9,7 +9,8 @@ import App from '@/App'
 // Monaco core is self-hosted from /monaco/min/vs: in dev served from
 // node_modules/monaco-editor, in production copied to dist/monaco/min/vs
 // at build time (both by the monaco self-host plugin in vite.config).
-loader.config({ paths: { vs: '/monaco/min/vs' } })
+// Resolve next to the document on both root and subdirectory deployments.
+loader.config({ paths: { vs: new URL('./monaco/min/vs', document.baseURI).href } })
 
 // Detect proxy mode before rendering: probes /corec-proxy/
 // to determine if server.mjs is running. On static hosts (GitHub Pages) it

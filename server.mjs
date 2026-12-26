@@ -383,6 +383,7 @@ async function serveStatic(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
   // HSTS is set by the TLS terminator.
   const p = safeStaticPath(req.url)
@@ -446,6 +447,14 @@ const server = createServer((req, res) => {
   // Route: /corec-api/* → fixed CoreC reverse proxy (single-backend deploy).
   if (req.url === PROXY_PREFIX || req.url.startsWith(`${PROXY_PREFIX}/`)) {
     return proxyToCoreC(req, res)
+  }
+  if (
+    req.method === 'HEAD' &&
+    req.url === `${DYNAMIC_PROXY_PREFIX}/` &&
+    !req.headers['x-corec-target']
+  ) {
+    res.writeHead(204, { 'Cache-Control': 'no-store' })
+    return res.end()
   }
   // Route: /corec-proxy/* → dynamic per-instance proxy (multi-instance deploy).
   if (req.url === DYNAMIC_PROXY_PREFIX || req.url.startsWith(`${DYNAMIC_PROXY_PREFIX}/`)) {

@@ -87,6 +87,8 @@ test('serves the SPA and static assets, reports an unreachable upstream', async 
   // SPA history-fallback: an unknown client route serves index.html.
   const spa = await fetch(`${base}/some/client/route`)
   assert.equal(spa.status, 200)
+  assert.equal(spa.headers.get('x-frame-options'), 'DENY')
+  assert.equal(spa.headers.get('content-security-policy'), "frame-ancestors 'none'")
   assert.ok((await spa.text()).includes('<!doctype html>'))
 
   // Proxy prefix reaches the (nonexistent) upstream → 502, NOT a static
@@ -242,6 +244,10 @@ test('loopback reverse proxies', async (t) => {
           vite,
           ca: trusted ? ca : undefined,
         })
+        const probe = await fetch(`${base}/corec-proxy/`, { method: 'HEAD' })
+        assert.equal(probe.status, 204)
+        assert.equal(probe.headers.get('cache-control'), 'no-store')
+        assert.equal((await fetch(`${base}/corec-proxy/configs`)).status, 400)
         for (const dynamic of [false, true]) {
           await checkConfig(base, upstream.target, dynamic)
           await checkStream(base, upstream, dynamic)

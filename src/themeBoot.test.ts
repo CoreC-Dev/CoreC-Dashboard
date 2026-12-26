@@ -42,6 +42,11 @@ function cspScriptSrc(source: string): string {
 
 const script = extractInlineScript(html)
 
+it('allows local Monaco workers without allowing blob scripts on the page', () => {
+  expect(html).toContain("worker-src 'self' blob:;")
+  expect(cspScriptSrc(html)).not.toMatch(/blob:|unsafe-inline|unsafe-eval/)
+})
+
 // jsdom has no matchMedia; the bootstrap reads prefers-color-scheme when the
 // saved theme is system/invalid.
 function stubPrefersDark(dark: boolean) {
