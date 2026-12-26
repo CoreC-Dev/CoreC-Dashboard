@@ -1,54 +1,57 @@
-import { Sparkles } from 'lucide-react'
-import type React from 'react'
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
+import { Activity, Send, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { useDrivers, useTagSnapshot } from '@/api/hooks'
+import { commandLabel } from '@/components/admin/WriteConfirmation'
+import { WriteHistoryLink } from '@/components/admin/WriteHistoryLink'
+import { TagFreshness } from '@/components/monitor/TagFreshness'
 import { TagTable } from '@/components/monitor/TagTable'
 import { TagToolbar } from '@/components/monitor/TagToolbar'
 import { TagTrendPanel } from '@/components/monitor/TagTrendPanel'
 import { TagWriteDialog } from '@/components/monitor/TagWriteDialog'
+import { Button } from '@/components/ui/button'
 import { useTagExplorerStream } from '@/hooks/useTagExplorerStream'
+import { useFilteredTags, useTagFilters } from '@/hooks/useTagFilters'
 import { useTagWrite } from '@/hooks/useTagWrite'
-import {
-  matchesQualityFilter,
-  type QualityFilter,
-  TAG_SNAPSHOT_POLL_MS,
-  tagKey,
-  toSeconds,
-  trendSample,
-} from '@/lib/tagExplorer'
-import type { DataPoint } from '@/types/models'
+import { useTagWriteAccess } from '@/hooks/useTagWriteAccess'
+import { instancePaths } from '@/lib/instancePaths'
+import { isNumericType, TAG_SNAPSHOT_POLL_MS, tagKey, trendSample } from '@/lib/tagExplorer'
+import { useConnectionStore } from '@/stores/connectionStore'
+import { useInstanceStore } from '@/stores/instanceStore'
+import type { DataPoint, DriverStatus } from '@/types/models'
 
-export const TagExplorerPage: React.FC = () => {
+const noDrivers: DriverStatus[] = []
+
+export function TagExplorerPage() {
   const { t } = useTranslation()
-  const { data: snapshot, refetch, isFetching, isLoading, isError, error } = useTagSnapshot()
-  const { data: driversData } = useDrivers()
-
-  // Deep-link prefill — the dead-letter "View tag" link lands here with
-  // ?driver=…&tag=… so the operator checks the current live value without
-  // re-typing the tag they were just staring at. Read once at mount; the link
-  // always navigates cross-route, so a fresh mount is the only entry path.
-  const [searchParams] = useSearchParams()
-  const [selectedDriver, setSelectedDriver] = useState<string>(
-    () => searchParams.get('driver') || 'all',
-  )
-
-  // Transient "new tags discovered" notice — set by the stream's
-  // snapshot reconcile, auto-dismisses after a few seconds.
+  const { id } = useParams<{ id: string }>()
+  const paths = instancePaths(id)
+  const name = useInstanceStore((state) => id && state.getInstance(id)?.name)
+  const connected = useConnectionStore((state) => state.isConnected)
+  const {
+    data: snapshot,
+    refetch,
+    dataUpdatedAt,
+    isFetching,
+    isLoading,
+    isError,
+    error,
+  } = useTagSnapshot()
+  const driverQuery = useDrivers()
+  const drivers = driverQuery.data?.drivers ?? noDrivers
+  const filters = useTagFilters()
   const [discoveryNotice, setDiscoveryNotice] = useState<number | null>(null)
-  const handleTagsDiscovered = useCallback((count: number) => {
-    setDiscoveryNotice(count)
-  }, [])
   useEffect(() => {
     if (discoveryNotice === null) return
-    const id = window.setTimeout(() => setDiscoveryNotice(null), 8000)
-    return () => window.clearTimeout(id)
+    const timer = window.setTimeout(() => setDiscoveryNotice(null), 8000)
+    return () => window.clearTimeout(timer)
   }, [discoveryNotice])
 
   const {
     tagMap,
     flashTick,
+    stream,
     trendSamples,
     setTrendSamples,
     discardPendingTrend,
@@ -58,265 +61,160 @@ export const TagExplorerPage: React.FC = () => {
     setTrendPaused,
   } = useTagExplorerStream({
     snapshot,
-    selectedDriver,
-    // The stream's snapshot reconcile reports discovered tags so the
-    // page can surface the transient notice below.
-    onTagsDiscovered: handleTagsDiscovered,
+    selectedDriver: filters.selectedDriver,
+    allDrivers: !filters.selectedDriver,
+    onTagsDiscovered: setDiscoveryNotice,
+    onReconnect: () => {
+      if (connected) void refetch()
+    },
   })
-
-  // Poll the whole cache even when the stream is filtered by driver.
   useEffect(() => {
-    const iv = setInterval(() => {
+    if (!connected) return
+    const timer = window.setInterval(() => {
       void refetch()
     }, TAG_SNAPSHOT_POLL_MS)
-    return () => clearInterval(iv)
-  }, [refetch])
+    return () => window.clearInterval(timer)
+  }, [connected, refetch])
 
-  // Search/filter/sort state. The tag URL param prefills the search box.
-  const [searchTerm, setSearchTerm] = useState(() => searchParams.get('tag') ?? '')
-  // Defer the search term so the expensive filter+sort in filteredTags runs at
-  // a lower priority than the input's keystroke rendering. The <Input> below
-  // keeps using the immediate `searchTerm` for responsive typing, while the
-  // heavy filteredTags memo recomputes on the deferred value — preventing the
-  // rAF-flushed tag map from cascading into a 60×/sec filter+sort per keystroke.
-  const deferredSearchTerm = useDeferredValue(searchTerm)
-  const [selectedGroup, setSelectedGroup] = useState<string>('all')
-  // Quality filter + stale-only toggle — the "problem points" hunt.
-  const [selectedQuality, setSelectedQuality] = useState<QualityFilter>('all')
-  const [staleOnly, setStaleOnly] = useState(false)
-  const [sortKey, setSortKey] = useState<'tag' | 'timestamp' | null>(null)
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
-
-  const drivers = driversData?.drivers || []
-  // Defer the tagMap so the expensive Object.values + filter + sort
-  // recomputation runs at lower priority. Without this, every WS flush
-  // (up to 60x/sec) creates a new tagMap reference, causing tagsList
-  // and filteredTags to recompute every frame and re-render all visible
-  // virtual rows. useDeferredValue coalesces rapid successive updates
-  // so the list only recomputes when the browser is idle, keeping the
-  // UI responsive under high-frequency /tags/stream traffic.
-  const deferredTagMap = useDeferredValue(tagMap)
-  const tagsList = useMemo(() => Object.values(deferredTagMap), [deferredTagMap])
-
-  const uniqueGroups = useMemo(() => {
-    const groups = new Set<string>()
-    for (const pt of tagsList) {
-      if (pt.group) groups.add(pt.group)
-    }
-    return Array.from(groups).sort()
-  }, [tagsList])
-
-  const toggleSort = useCallback((key: 'tag' | 'timestamp') => {
-    setSortKey((prev) => {
-      if (prev !== key) {
-        setSortDir('asc')
-        return key
-      }
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
-      return prev
-    })
-  }, [])
-
-  const filteredTags = useMemo(() => {
-    const term = deferredSearchTerm.toLowerCase()
-    const filtered = tagsList.filter((pt) => {
-      if (selectedDriver !== 'all' && pt.driver !== selectedDriver) return false
-      if (selectedGroup !== 'all' && pt.group !== selectedGroup) return false
-      // Shared quality/staleness predicate (unit-tested in lib).
-      if (!matchesQualityFilter(pt, selectedQuality, staleOnly)) return false
-      if (term) {
-        const match =
-          pt.tag.toLowerCase().includes(term) ||
-          pt.driver.toLowerCase().includes(term) ||
-          pt.group?.toLowerCase().includes(term)
-        if (!match) return false
-      }
-      return true
-    })
-    if (!sortKey) return filtered
-    return [...filtered].sort((a, b) => {
-      let cmp = 0
-      if (sortKey === 'tag') {
-        cmp = a.tag.localeCompare(b.tag)
-      } else {
-        cmp = toSeconds(a.timestamp) - toSeconds(b.timestamp)
-      }
-      return sortDir === 'asc' ? cmp : -cmp
-    })
-  }, [
-    tagsList,
-    deferredSearchTerm,
-    selectedDriver,
-    selectedGroup,
-    selectedQuality,
-    staleOnly,
-    sortKey,
-    sortDir,
-  ])
-
-  const openTrend = useCallback(
-    (point: DataPoint) => {
-      // Discard samples staged for the previous tag so a pending RAF does
-      // not flush them into the new tag's chart (stale-sample leak).
-      discardPendingTrend()
-      // setTrendTag updates the internal ref synchronously so the WS
-      // onmessage callback sees the new tag on the very next message.
-      setTrendTag(point)
-      const sample = trendSample(point)
-      setTrendSamples(sample ? [sample] : [])
-    },
-    [discardPendingTrend, setTrendSamples, setTrendTag],
+  const { choices, ...table } = useFilteredTags(tagMap, drivers, filters)
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const toggleDetails = useCallback(
+    (key: string) => setExpandedKey((prev) => (prev === key ? null : key)),
+    [],
   )
-
-  const closeTrend = useCallback(() => {
-    // Discard staged samples so a pending RAF doesn't flush them into a chart
-    // that's about to unmount / already cleared.
+  const selected = expandedKey ? tagMap[expandedKey] : undefined
+  const blocked = useTagWriteAccess(
+    id,
+    selected,
+    drivers,
+    !!snapshot?.complete && !isError && !driverQuery.isError,
+  )
+  const write = useTagWrite(id)
+  const noData = Object.keys(tagMap).length === 0
+  const showError = noData && (isError || (!connected && !snapshot))
+  const countUnknown = noData && (!snapshot?.complete || isError)
+  const openTrend = (point: DataPoint) => {
     discardPendingTrend()
-    // setTrendTag clears the internal ref synchronously so the WS callback
-    // stops staging samples immediately.
+    setTrendTag(point)
+    const sample = trendSample(point)
+    setTrendSamples(sample ? [sample] : [])
+  }
+  const closeTrend = () => {
+    discardPendingTrend()
     setTrendTag(null)
     setTrendSamples([])
-  }, [discardPendingTrend, setTrendTag, setTrendSamples])
-
-  const handleRefresh = () => {
-    // A plain refetch is enough — every new snapshot object reconciles the
-    // live map.
-    refetch()
+    setTrendPaused(false)
   }
 
-  // Whether ANY filter is active — the table's empty state tells an
-  // unfiltered zero-tag instance apart from a filter that matched nothing.
-  const hasActiveFilters =
-    searchTerm !== '' ||
-    selectedDriver !== 'all' ||
-    selectedGroup !== 'all' ||
-    selectedQuality !== 'all' ||
-    staleOnly
-  const clearFilters = useCallback(() => {
-    setSearchTerm('')
-    setSelectedDriver('all')
-    setSelectedGroup('all')
-    setSelectedQuality('all')
-    setStaleOnly(false)
-  }, [])
-
-  const write = useTagWrite()
-  // Stable row-action handler so memoized TagRow rows whose `point`/`start`/
-  // `flashTick` haven't changed can skip re-rendering. `write.openWrite` is a
-  // useCallback with stable identity, so passing it directly preserves the
-  // memo guarantee (an inline arrow would hand every row a new reference).
-  const handleWriteClick = useCallback(
-    (point: DataPoint) => write.openWrite(point),
-    [write.openWrite],
-  )
-
-  // Live-updating point for the trend detail panel. tagMap is updated by the
-  // WS stream (rAF-batched), so looking up the selected tag here gives the
-  // freshest value/quality/timestamp without extra state. Falls back to the
-  // snapshot captured at open-time if the tag isn't in the live map yet.
-  const trendLivePoint = trendTag ? (tagMap[tagKey(trendTag)] ?? trendTag) : null
-
-  // The WS subscription may already be streaming points before the REST
-  // snapshot resolves. Only show the loading/error placeholder when we have
-  // nothing to render yet — once tagMap has entries (from either source) the
-  // live table takes over.
-  const showLoading = isLoading && filteredTags.length === 0
-  const showError = isError && filteredTags.length === 0
-
   return (
-    <div className={trendTag ? 'flex flex-col md:flex-row gap-4 md:items-stretch' : 'space-y-5'}>
-      <div className={trendTag ? 'flex-1 min-w-0 space-y-4' : 'space-y-5'}>
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t('nav.tags')}</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            {t('tags.explorerDesc', { defaultValue: 'Browse & write tags in real time' })}
-          </p>
-        </div>
-
-        <TagToolbar
-          searchTerm={searchTerm}
-          onSearchChange={setSearchTerm}
-          selectedDriver={selectedDriver}
-          onDriverChange={setSelectedDriver}
-          selectedGroup={selectedGroup}
-          onGroupChange={setSelectedGroup}
-          selectedQuality={selectedQuality}
-          onQualityChange={setSelectedQuality}
-          staleOnly={staleOnly}
-          onStaleOnlyChange={setStaleOnly}
-          drivers={drivers}
-          uniqueGroups={uniqueGroups}
-          filteredCount={filteredTags.length}
-          isFetching={isFetching}
-          onRefresh={handleRefresh}
-        />
-
-        {!showError && (isError || snapshot?.complete === false) && (
-          <p className="text-sm text-status-warning">
-            {t(isError ? 'tags.snapshotFailed' : 'tags.snapshotPartial')}
-          </p>
-        )}
-
-        {discoveryNotice !== null && (
-          <div
-            role="status"
-            className="flex items-center gap-2 rounded-xl border border-status-running/30 bg-status-running/10 px-4 py-2 text-sm text-status-running"
-          >
-            <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
-            <span>{t('tags.newTagsDiscovered', { count: discoveryNotice })}</span>
-          </div>
-        )}
-
-        <TagTable
-          filteredTags={filteredTags}
-          flashTick={flashTick}
-          onOpen={openTrend}
-          onWrite={handleWriteClick}
-          sortKey={sortKey}
-          sortDir={sortDir}
-          onToggleSort={toggleSort}
-          showLoading={showLoading}
-          showError={showError}
-          error={error}
-          isFetching={isFetching}
-          onRetry={() => refetch()}
-          hasActiveFilters={hasActiveFilters}
-          onClearFilters={clearFilters}
-        />
-      </div>
-
-      {/*
-       * Trend panel — right column on desktop, bottom sheet on mobile.
-       * Clicking a tag row splits the page: tag list on the left,
-       * live trend chart + details on the right. No fixed overlay.
-       */}
-      {trendTag && (
-        <>
-          <div
-            className="md:hidden fixed inset-0 z-40 bg-black/30"
-            onClick={closeTrend}
-            aria-hidden
-          />
-          <TagTrendPanel
-            trendTag={trendTag}
-            trendLivePoint={trendLivePoint}
-            trendSamples={trendSamples}
-            trendPaused={trendPaused}
-            onTogglePause={() => setTrendPaused((p) => !p)}
-            onClose={closeTrend}
-          />
-        </>
-      )}
-
-      <TagWriteDialog
-        selectedTagForWrite={write.selectedTagForWrite}
-        writeValue={write.writeValue}
-        writeError={write.writeError}
-        isPending={write.isPending}
-        onValueChange={write.setWriteValue}
-        onClose={write.closeWrite}
-        onSubmit={write.submitWrite}
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      <header className="space-y-1">
+        <h1 className="text-2xl font-bold tracking-tight">{t('nav.tags')}</h1>
+        <p className="text-sm text-muted-foreground">
+          {t('tags.instance')}: {name && `${name} · `}
+          {id} · {t('tags.explorerDesc')}
+        </p>
+      </header>
+      <TagFreshness
+        stream={stream}
+        updatedAt={dataUpdatedAt}
+        snapshotFailed={isError && !showError}
+        partial={snapshot?.complete === false}
       />
+      <TagToolbar
+        {...filters}
+        {...choices}
+        filteredCount={countUnknown ? null : table.filteredTags.length}
+        isFetching={isFetching}
+        onRefresh={() => {
+          void refetch()
+        }}
+      />
+      {discoveryNotice !== null && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-status-running/30 px-4 py-2 text-sm"
+        >
+          <Sparkles className="size-4 shrink-0" aria-hidden />
+          {t('tags.newTagsDiscovered', { count: discoveryNotice })}
+        </div>
+      )}
+      {write.result && !write.selectedTagForWrite && (
+        <div role="status" className="space-y-1 rounded-xl border p-3 text-sm">
+          <strong>{write.result.message}</strong>
+          <p className="whitespace-pre-wrap font-mono">{commandLabel(write.result.command)}</p>
+          <WriteHistoryLink command={write.result.command} />
+        </div>
+      )}
+      <TagTable
+        {...table}
+        flashTick={flashTick}
+        expandedKey={expandedKey}
+        onToggleDetails={toggleDetails}
+        showLoading={isLoading && noData}
+        incomplete={countUnknown}
+        showError={showError}
+        error={error}
+        isFetching={isFetching}
+        onRetry={() => refetch()}
+        onClearFilters={filters.onClearFilters}
+        details={
+          selected && (
+            <>
+              <div>
+                {t('tags.instance')}: {name && `${name} · `}
+                {id}
+              </div>
+              <div>
+                {t('common.group')}: {selected.group || '—'} · {t('common.type')}: {selected.type}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isNumericType(selected.type) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-auto min-h-10 gap-1 whitespace-normal"
+                    onClick={() => openTrend(selected)}
+                  >
+                    <Activity className="size-4 shrink-0" aria-hidden />
+                    {t('tags.openTrend')}
+                  </Button>
+                )}
+                {paths && (
+                  <Link className="py-2 text-primary underline" to={paths.driver(selected.driver)}>
+                    {t('tags.openDriver')}
+                  </Link>
+                )}
+                {blocked ? (
+                  <span className="text-sm text-muted-foreground">{blocked}</span>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-auto min-h-10 gap-1 whitespace-normal"
+                    onClick={() => write.openWrite(selected)}
+                  >
+                    <Send className="size-4 shrink-0" aria-hidden />
+                    {t('tags.write')}
+                  </Button>
+                )}
+              </div>
+            </>
+          )
+        }
+      />
+      {trendTag && (
+        <TagTrendPanel
+          instanceId={id}
+          trendTag={trendTag}
+          trendLivePoint={tagMap[tagKey(trendTag)] ?? null}
+          trendSamples={trendSamples}
+          trendPaused={trendPaused}
+          onTogglePause={() => setTrendPaused((p) => !p)}
+          onClose={closeTrend}
+        />
+      )}
+      <TagWriteDialog write={write} />
     </div>
   )
 }

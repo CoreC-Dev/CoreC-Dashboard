@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
-// TagExplorerPage — end-to-end page tests with the endpoint layer
-// and the WebSocket class mocked; real react-query wiring inside a real
-// QueryClient. The stale-only toggle narrows the rendered set. The
-// virtualized rows need layout jsdom doesn't provide, so assertions ride on
-// the reactive result count and the table's empty states. i18n in English.
+// Exercise the real query, URL filters and rows with a controlled socket and REST layer.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, configure, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TagExplorerPage } from '@/features/monitor/TagExplorerPage'
@@ -198,6 +194,30 @@ describe('TagExplorerPage — dead-letter deep-link prefill', () => {
     expect(socketArgs[0]?.[1]).toEqual({ driver: 'plc1' })
   })
 
+  it('matches an exact tuple rather than a substring, and clears one selected filter at a time', async () => {
+    vi.mocked(api.getTagSnapshot).mockResolvedValueOnce({
+      ...seed,
+      points: [
+        point({ tag: 'temp', device: 'a/b', value: 111, group: 'all' }),
+        point({ tag: 'temp', device: 'c', value: 222, group: 'all' }),
+        point({ tag: 'temp-extra', device: 'a/b', value: 333, group: 'all' }),
+      ],
+    })
+    renderPage('/corec/inst1/monitor/tags?driver=plc1&device=a%2Fb&tag=temp&group=all&quality=good')
+    await screen.findByText('Points: 1')
+    expect(screen.getByText('111')).toBeTruthy()
+    expect(screen.queryByText('222')).toBeNull()
+    expect(screen.queryByText('333')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Remove filter: Device: a\/b/ }))
+    await screen.findByText('Points: 2')
+    expect(screen.getByText('222')).toBeTruthy()
+    expect(screen.getByText('Group: all')).toBeTruthy()
+    expect(screen.getByText('Quality: Good')).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a/b' } })
+    await screen.findByText('333')
+    expect(screen.queryByText('222')).toBeNull()
+  })
+
   it('a tag param without a driver still prefills the search only', async () => {
     renderPage('/corec/inst1/monitor/tags?tag=temp')
 
@@ -222,6 +242,52 @@ describe('TagExplorerPage — snapshot discovery', () => {
     fireEvent.click(refresh)
     await screen.findByText(/Snapshot refresh failed/)
     expect(screen.getByText('Points: 3')).toBeTruthy()
+  })
+
+  it('distinguishes a snapshot, handshake and valid frame; a reconnect refreshes the snapshot once', async () => {
+    renderPage()
+    await screen.findByText('Points: 3')
+    expect(screen.getByText(/Snapshot received:/)).toBeTruthy()
+    const receive = socketArgs[0][2] as (payload: unknown) => void
+    const status = socketArgs[0][3] as (state: string) => void
+    act(() => {
+      status('open')
+      receive({})
+    })
+    expect(screen.getByText(/waiting for a valid sample/)).toBeTruthy()
+    expect(screen.queryByText(/Last valid sample received/)).toBeNull()
+    act(() => receive(point({ tag: 'pump', value: -111.25, type: 'float32' })))
+    await screen.findByText('-111.25')
+    expect(screen.getByText('Tag stream: receiving samples')).toBeTruthy()
+    act(() => status('closed'))
+    expect(screen.getByText(/Tag stream unavailable/)).toBeTruthy()
+    expect(screen.getByText(/Last valid sample received/)).toBeTruthy()
+    expect(screen.getByText(/Showing last known values/)).toBeTruthy()
+    act(() => {
+      status('connecting')
+      status('open')
+    })
+    await waitFor(() => expect(api.getTagSnapshot).toHaveBeenCalledTimes(2))
+    expect(screen.getByText(/waiting for a valid sample/)).toBeTruthy()
+  })
+
+  it('distinguishes an empty partial inventory from an empty instance and supports drivers named all', async () => {
+    vi.mocked(api.getTagSnapshot).mockResolvedValueOnce({ ...seed, points: [], complete: false })
+    renderPage('/corec/inst1/monitor/tags?driver=all')
+    await screen.findByText(/returned a partial snapshot/)
+    expect(screen.getByText('Points: unknown')).toBeTruthy()
+    expect(screen.queryByText(/No tags yet|No tags match/)).toBeNull()
+    expect(socketArgs[0]?.[1]).toEqual({ driver: 'all' })
+  })
+
+  it('does not report an empty installation when the first snapshot fails', async () => {
+    vi.mocked(api.getTagSnapshot).mockRejectedValueOnce(new Error('offline'))
+    renderPage()
+    await screen.findByText('offline')
+    expect(screen.getByText('Points: unknown')).toBeTruthy()
+    expect(screen.queryByText(/No tags yet/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Points: 3')
   })
 
   it('a refresh that finds backend-added tags surfaces the discovery notice', async () => {

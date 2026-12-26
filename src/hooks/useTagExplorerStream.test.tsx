@@ -221,6 +221,26 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     expect(result.current.flashTick).toEqual({})
   })
 
+  it('ignores late and off-scope frames, retaining the newest reading across a subscription change', async () => {
+    const { result, rerender } = renderHook(
+      (driver: string) => useTagExplorerStream({ snapshot: undefined, selectedDriver: driver }),
+      { initialProps: 'plc1' },
+    )
+    const first = socketArgs[0][2] as (point: DataPoint) => void
+    act(() => first({ ...TREND_POINT, driver: 'plc2' }))
+    expect(result.current.stream.lastFrameAt).toBeNull()
+    act(() => {
+      first({ ...TREND_POINT, value: 222, timestamp: '2026-01-01T12:00:02Z' })
+      first(TREND_POINT)
+    })
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.tagMap[tagKey(TREND_POINT)]?.value).toBe(222)
+    rerender('plc2')
+    act(() => first({ ...TREND_POINT, value: 111, timestamp: '2026-01-01T12:00:03Z' }))
+    expect(result.current.stream.lastFrameAt).toBeNull()
+    expect(result.current.tagMap[tagKey(TREND_POINT)]?.value).toBe(222)
+  })
+
   it('accepts newer samples and refreshed staleness but not an older value', () => {
     const { result, rerender } = renderReconcile()
     const a = pt('temp', 1)

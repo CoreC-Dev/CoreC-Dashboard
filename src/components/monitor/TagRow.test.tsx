@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
-// TagRow — pure presentational row for the virtualized tag table. The
-// device cell must render the sub-device (or '-') so same-name tags on
-// different devices are distinguishable. i18n forced to English.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TagRow } from '@/components/monitor/TagRow'
 import i18n from '@/i18n'
-import { COLS } from '@/lib/tagExplorer'
+import { tagKey } from '@/lib/tagExplorer'
 import type { DataPoint } from '@/types/models'
 
+const now = Date.parse('2026-03-15T08:00:00Z')
 const point = (over: Partial<DataPoint> = {}): DataPoint => ({
   driver: 'plc1',
   device: 'meter-01',
@@ -17,244 +15,118 @@ const point = (over: Partial<DataPoint> = {}): DataPoint => ({
   value: 42.5,
   type: 'float32',
   quality: 0,
-  timestamp: '2026-01-01T12:00:00Z',
+  timestamp: new Date(now - 180_000).toISOString(),
   ...over,
 })
 
-const noop = () => {}
+const toggle = vi.fn()
+function row(over: Partial<DataPoint> = {}, tick = 0, expanded = false) {
+  return (
+    <table>
+      <tbody>
+        <TagRow
+          point={point(over)}
+          now={Date.now()}
+          flashTick={tick}
+          onToggle={toggle}
+          details={expanded ? <button type="button">Write</button> : null}
+        />
+      </tbody>
+    </table>
+  )
+}
 
 beforeAll(async () => {
   await i18n.changeLanguage('en')
 })
-
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
+  toggle.mockClear()
 })
 
-describe('TagRow — device column', () => {
-  it('renders the sub-device in the dedicated device cell', () => {
-    render(
-      <table>
-        <tbody>
-          <TagRow point={point()} start={0} flashTick={0} onOpen={noop} onWrite={noop} />
-        </tbody>
-      </table>,
-    )
-
-    expect(screen.getByText('meter-01')).toBeTruthy()
-    // Neighboring identity cells still render.
-    expect(screen.getByText('plc1')).toBeTruthy()
-    expect(screen.getByText('temperature')).toBeTruthy()
-  })
-
-  it("falls back to '-' when the tag has no sub-device (single-device drivers)", () => {
-    render(
-      <table>
-        <tbody>
-          <TagRow
-            point={point({ device: undefined })}
-            start={0}
-            flashTick={0}
-            onOpen={noop}
-            onWrite={noop}
-          />
-        </tbody>
-      </table>,
-    )
-
-    expect(screen.getByText('-')).toBeTruthy()
-  })
-
-  it('includes the device in the accessible row name and keeps the write button independent', () => {
-    const onOpen = vi.fn()
-    render(
-      <table>
-        <tbody>
-          <TagRow point={point()} start={0} flashTick={0} onOpen={onOpen} onWrite={noop} />
-        </tbody>
-      </table>,
-    )
-    const row = screen.getByRole('row', { name: /plc1:meter-01:temperature/ })
-    fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' })
-    expect(onOpen).not.toHaveBeenCalled()
-    fireEvent.keyDown(row, { key: 'Enter' })
-    expect(onOpen).toHaveBeenCalledTimes(1)
-  })
-
-  it('uses the shared COLS.device width so header and cells stay aligned', () => {
+describe('TagRow', () => {
+  it('keeps a complete path and value with unit, quality, staleness and absolute time, with no fixed height or ellipsis', () => {
+    const driver = 'plc1:'.repeat(30)
+    const device = 'station/'.repeat(20)
     const { container } = render(
-      <table>
-        <tbody>
-          <TagRow point={point()} start={0} flashTick={0} onOpen={noop} onWrite={noop} />
-        </tbody>
-      </table>,
+      row({
+        driver,
+        device,
+        value: -1234567.89012,
+        quality: 2,
+        metadata: { unit: 'kPa' },
+        is_stale: true,
+      }),
     )
-    const cells = container.querySelectorAll('td')
-    expect(cells).toHaveLength(9)
-    expect(cells[2].getAttribute('style')).toContain(COLS.device)
+    for (const label of [
+      driver,
+      device,
+      'temperature',
+      '-1234567.89012',
+      'kPa',
+      'Uncertain',
+      'Stale',
+    ])
+      expect(screen.getByText(label)).toBeTruthy()
+    expect(container.querySelector('time')?.dateTime).toBe(point().timestamp)
+    expect(container.querySelector('time')?.textContent).toContain(
+      new Date(point().timestamp).toLocaleString(),
+    )
+    expect(container.querySelector('.truncate, .overflow-hidden')).toBeNull()
+    expect(container.querySelector('tr')?.style.height).toBe('')
+    expect(screen.getByRole('rowheader')).toHaveTextContent(device)
   })
-})
 
-describe('TagRow — honest timestamps', () => {
-  // Pin the clock: the point timestamp and the expected title are both
-  // derived from Date.now(); without freezing it, a second boundary between
-  // the two evaluations flips the assertion. Frozen now ⇒ both sides compute
-  // the same instant.
-  beforeEach(() => {
+  it('only reveals actions inside an explicit, named disclosure keyed by the whole tuple', () => {
+    const view = render(row())
+    const button = screen.getByRole('button', { name: /Details.*plc1.*meter-01.*temperature/ })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Write')).toBeNull()
+    fireEvent.click(button)
+    expect(toggle).toHaveBeenCalledExactlyOnceWith(tagKey(point()))
+    view.rerender(row({}, 0, true))
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(document.getElementById(button.getAttribute('aria-controls') ?? '')).toContainElement(
+      screen.getByText('Write'),
+    )
+    fireEvent.click(screen.getByText('Write'))
+    expect(toggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('distinguishes no value, unsafe integers, and false', () => {
+    const view = render(row({ value: null, device: undefined }))
+    expect(screen.getByText('No reading')).toBeTruthy()
+    expect(screen.getByText('—')).toBeTruthy()
+    view.rerender(row({ type: 'uint64', value: 2 ** 53 }))
+    expect(screen.getByText(/Approximate only/)).toBeTruthy()
+    view.rerender(row({ type: 'bool', value: false }))
+    expect(screen.getByText('FALSE')).toBeTruthy()
+  })
+
+  it('ages a frozen value without a frame and does not present a future timestamp as fresh', () => {
     vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-03-15T08:00:00Z'))
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  const row = (over: Partial<DataPoint> = {}) =>
-    render(
-      <table>
-        <tbody>
-          <TagRow point={point(over)} start={0} flashTick={0} onOpen={noop} onWrite={noop} />
-        </tbody>
-      </table>,
+    vi.setSystemTime(now)
+    const view = render(row())
+    expect(screen.getByText('3m ago')).toHaveAttribute(
+      'title',
+      new Date(point().timestamp).toLocaleString(),
     )
-
-  it('renders a relative age for a minutes-old value instead of a bare clock time', () => {
-    row({ timestamp: new Date(Date.now() - 3 * 60_000).toISOString() })
-    const cell = screen.getByText('3m ago')
-    // The full date-time rides along for the hover tooltip.
-    expect(cell.getAttribute('title')).toBe(new Date(Date.now() - 3 * 60_000).toLocaleString())
+    vi.setSystemTime(now + 420_000)
+    view.rerender(row())
+    expect(screen.getByText('10m ago')).toHaveClass('text-muted-foreground')
+    view.rerender(row({ timestamp: new Date(now + 720_000).toISOString() }))
+    expect(screen.getByText(/future timestamp/)).toBeTruthy()
+    expect(screen.queryByText('just now')).toBeNull()
   })
 
-  it('dims the timestamp cell past the 5-minute horizon', () => {
-    row({ timestamp: new Date(Date.now() - 10 * 60_000).toISOString() })
-    const cell = screen.getByText('10m ago')
-    expect(cell.className).toContain('opacity-60')
-  })
-
-  it('a sub-minute-fresh value reads "just now" and stays fully opaque', () => {
-    row({ timestamp: new Date(Date.now() - 5_000).toISOString() })
-    const cell = screen.getByText('just now')
-    expect(cell.className).not.toContain('opacity-60')
-  })
-})
-
-describe('TagRow — narrow-screen columns', () => {
-  it('hides the group and type cells below md, matching the header', () => {
-    const { container } = render(
-      <table>
-        <tbody>
-          <TagRow point={point()} start={0} flashTick={0} onOpen={noop} onWrite={noop} />
-        </tbody>
-      </table>,
-    )
-    const cells = Array.from(container.querySelectorAll('td'))
-    // group is the 4th cell, type the 6th (tag/driver/device/group/value/type…)
-    expect(cells[3].className).toContain('hidden md:block')
-    expect(cells[5].className).toContain('hidden md:block')
-    // The tag cell flexes to absorb the freed width on narrow screens.
-    expect(cells[0].className).toContain('max-md:flex-1')
-    // Value / quality / timestamp / actions stay visible at every width
-    // (exact class match — 'overflow-hidden' must not false-positive).
-    for (const idx of [4, 6, 7, 8]) {
-      expect(cells[idx].classList.contains('hidden')).toBe(false)
-    }
-  })
-})
-
-describe('TagRow — direction is information, not an alarm color', () => {
-  // jsdom ships no Web Animations API — stub el.animate so the flash
-  // effect runs its real state logic without the actual tween.
-  beforeEach(() => {
-    Object.defineProperty(HTMLElement.prototype, 'animate', {
-      configurable: true,
-      writable: true,
-      value: vi.fn().mockReturnValue({ cancel: vi.fn() }),
-    })
-  })
-
-  const renderRow = (value: number, tick: number) =>
-    render(
-      <table>
-        <tbody>
-          <TagRow
-            point={point({ value })}
-            start={0}
-            flashTick={tick}
-            onOpen={noop}
-            onWrite={noop}
-          />
-        </tbody>
-      </table>,
-    )
-
-  it('a FALLING value flashes neutral primary and shows ▼ — never red', () => {
-    const view = renderRow(50, 1)
-    // First flash has no previous value → no direction yet.
-    expect(screen.queryByText('▼')).toBeNull()
-
-    view.rerender(
-      <table>
-        <tbody>
-          <TagRow
-            point={point({ value: 40 })}
-            start={0}
-            flashTick={2}
-            onOpen={noop}
-            onWrite={noop}
-          />
-        </tbody>
-      </table>,
-    )
-
-    expect(screen.getByText('▼')).toBeTruthy()
-    const overlay = view.container.querySelector('div.pointer-events-none')
-    // Neutral tint for both directions — red stays reserved for bad
-    // quality/errors, green for healthy status.
-    expect(overlay?.className).toContain('bg-primary/10')
-    expect(overlay?.className).not.toContain('bg-status-error')
-    expect(overlay?.className).not.toContain('bg-status-running')
-  })
-
-  it('a RISING value shows ▲ with the same neutral flash', () => {
-    const view = renderRow(10, 1)
-
-    view.rerender(
-      <table>
-        <tbody>
-          <TagRow
-            point={point({ value: 12.5 })}
-            start={0}
-            flashTick={2}
-            onOpen={noop}
-            onWrite={noop}
-          />
-        </tbody>
-      </table>,
-    )
-
+  it('uses a neutral direction indicator and separate bad-quality label', () => {
+    const view = render(row({ value: 50 }, 1))
+    view.rerender(row({ value: 40, quality: 1 }, 2))
+    expect(screen.getByText('▼')).toHaveClass('text-primary')
+    expect(screen.getByText('Bad')).toBeTruthy()
+    expect(view.container.querySelector('div.pointer-events-none')).toHaveClass('bg-primary/10')
+    view.rerender(row({ value: 55 }, 3))
     expect(screen.getByText('▲')).toBeTruthy()
-    const overlay = view.container.querySelector('div.pointer-events-none')
-    expect(overlay?.className).toContain('bg-primary/10')
-    expect(overlay?.className).not.toContain('bg-status-running')
-  })
-
-  it('a quality-error badge keeps its red — the direction arrow does not steal it', () => {
-    const view = renderRow(10, 1)
-    view.rerender(
-      <table>
-        <tbody>
-          <TagRow
-            point={point({ value: 3, quality: 1 })}
-            start={0}
-            flashTick={2}
-            onOpen={noop}
-            onWrite={noop}
-          />
-        </tbody>
-      </table>,
-    )
-
-    // Bad quality reads red (QualityLabel color); the ▼ arrow reads
-    // primary — direction and quality use separate palettes.
-    expect(screen.getByText('▼').className).toContain('text-primary')
   })
 })

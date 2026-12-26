@@ -5,67 +5,74 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import type { QualityFilter } from '@/lib/tagExplorer'
-import type { DriverStatus } from '@/types/models'
 
 interface TagToolbarProps {
   searchTerm: string
+  exactTag: boolean
   onSearchChange: (value: string) => void
   selectedDriver: string
   onDriverChange: (value: string) => void
+  selectedDevice: string | null
+  onDeviceChange: (value: string | null) => void
   selectedGroup: string
   onGroupChange: (value: string) => void
-  /** Active quality filter ('all' | 'good' | 'bad' | 'uncertain'). */
   selectedQuality: QualityFilter
   onQualityChange: (value: QualityFilter) => void
-  /** "stale tags only" toggle (revives the dead tags.staleOnly key). */
   staleOnly: boolean
   onStaleOnlyChange: (value: boolean) => void
-  drivers: DriverStatus[]
+  drivers: string[]
+  devices: string[]
   uniqueGroups: string[]
-  filteredCount: number
+  filteredCount: number | null
   isFetching: boolean
   onRefresh: () => void
+  onClearFilters: () => void
 }
 
-/** Search input + driver/group/quality filter dropdowns + stale-only toggle
- *  + result count + refresh. */
-function FilterChip({
+const selectClass =
+  'min-h-10 min-w-0 max-w-full grow rounded-md border border-input bg-card px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'
+
+function NameFilter({
   label,
-  clearLabel,
-  onClear,
+  all,
+  names,
+  selected,
+  onChange,
 }: {
   label: string
-  clearLabel: string
-  onClear: () => void
+  all: string
+  names: string[]
+  selected: string | null
+  onChange: (name: string | null) => void
 }) {
+  const { t } = useTranslation()
+  const choices = selected !== null && !names.includes(selected) ? [selected, ...names] : names
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/60 py-0.5 pl-2.5 pr-1 text-xs text-foreground/80">
-      <span className="max-w-[12rem] truncate">{label}</span>
-      <button
-        type="button"
-        onClick={onClear}
-        aria-label={clearLabel}
-        className="rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <X className="h-3 w-3" />
-      </button>
-    </span>
+    <select
+      aria-label={label}
+      className={selectClass}
+      value={selected === null ? '' : `:${selected}`}
+      onChange={(e) => onChange(e.target.value ? e.target.value.slice(1) : null)}
+    >
+      <option value="">{all}</option>
+      {choices.map((name) => (
+        <option key={name} value={`:${name}`}>
+          {name || t('tags.noDevice')}
+        </option>
+      ))}
+    </select>
   )
 }
 
 export function TagToolbar({
   searchTerm,
+  exactTag,
   onSearchChange,
   selectedDriver,
   onDriverChange,
+  selectedDevice,
+  onDeviceChange,
   selectedGroup,
   onGroupChange,
   selectedQuality,
@@ -73,178 +80,153 @@ export function TagToolbar({
   staleOnly,
   onStaleOnlyChange,
   drivers,
+  devices,
   uniqueGroups,
   filteredCount,
   isFetching,
   onRefresh,
+  onClearFilters,
 }: TagToolbarProps) {
   const { t } = useTranslation()
   const staleId = useId()
-
-  const hasActiveFilters =
-    searchTerm !== '' ||
-    selectedDriver !== 'all' ||
-    selectedGroup !== 'all' ||
-    selectedQuality !== 'all' ||
-    staleOnly
-
-  const qualityLabel = (q: QualityFilter) =>
-    q === 'good' ? t('common.good') : q === 'bad' ? t('common.bad') : t('common.uncertain')
-
-  const clearAll = () => {
-    onSearchChange('')
-    onDriverChange('all')
-    onGroupChange('all')
-    onQualityChange('all')
-    onStaleOnlyChange(false)
+  const qualities = {
+    all: t('tags.allQualities'),
+    good: t('common.good'),
+    bad: t('common.bad'),
+    uncertain: t('common.uncertain'),
   }
+  const filters: { label: string; clear: () => void }[] = []
+  if (searchTerm)
+    filters.push({
+      label: `${t(exactTag ? 'common.tag' : 'common.search')} “${searchTerm}”`,
+      clear: () => onSearchChange(''),
+    })
+  if (selectedDriver)
+    filters.push({
+      label: `${t('common.driver')}: ${selectedDriver}`,
+      clear: () => onDriverChange(''),
+    })
+  if (selectedDevice !== null)
+    filters.push({
+      label: `${t('common.device')}: ${selectedDevice || t('tags.noDevice')}`,
+      clear: () => onDeviceChange(null),
+    })
+  if (selectedGroup)
+    filters.push({
+      label: `${t('common.group')}: ${selectedGroup}`,
+      clear: () => onGroupChange(''),
+    })
+  if (selectedQuality !== 'all')
+    filters.push({
+      label: `${t('common.quality')}: ${qualities[selectedQuality]}`,
+      clear: () => onQualityChange('all'),
+    })
+  if (staleOnly) filters.push({ label: t('tags.staleOnly'), clear: () => onStaleOnlyChange(false) })
 
   return (
-    <Card className="border-border bg-card">
-      <CardContent className="p-4 flex flex-col md:flex-row items-center justify-between gap-3">
-        <div className="flex flex-1 flex-wrap items-center gap-2 w-full">
-          <div className="relative flex-1 min-w-[10rem]">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
-            <Input
-              placeholder={t('common.search')}
-              value={searchTerm}
-              onChange={(e) => onSearchChange(e.target.value)}
-              className="pl-9 h-9 text-xs"
-            />
-          </div>
-
-          {/* Driver Filter */}
-          <Select value={selectedDriver} onValueChange={onDriverChange}>
-            <SelectTrigger className="h-9 w-auto text-xs" aria-label={t('tags.allDrivers')}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('tags.allDrivers')}</SelectItem>
-              {drivers.map((d) => (
-                <SelectItem key={d.name} value={d.name}>
-                  {d.name} ({d.type})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {/* Group Filter */}
-          <Select value={selectedGroup} onValueChange={onGroupChange}>
-            <SelectTrigger
-              className="h-9 w-auto text-xs"
-              aria-label={t('tags.allGroups', { defaultValue: 'All groups' })}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">
-                {t('tags.allGroups', { defaultValue: 'All groups' })}
-              </SelectItem>
-              {uniqueGroups.map((g) => (
-                <SelectItem key={g} value={g}>
-                  {g}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {/* Quality filter — narrow the table to bad/uncertain quality tags. */}
-          <Select
-            value={selectedQuality}
-            onValueChange={(v) => onQualityChange(v as QualityFilter)}
-          >
-            <SelectTrigger className="h-9 w-auto text-xs" aria-label={t('tags.qualityFilter')}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('tags.allQualities')}</SelectItem>
-              <SelectItem value="good">{t('common.good')}</SelectItem>
-              <SelectItem value="bad">{t('common.bad')}</SelectItem>
-              <SelectItem value="uncertain">{t('common.uncertain')}</SelectItem>
-            </SelectContent>
-          </Select>
-
-          {/* Stale-only toggle — 复用存量键 tags.staleOnly. */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Checkbox
-              id={staleId}
-              checked={staleOnly}
-              onCheckedChange={(v) => onStaleOnlyChange(v === true)}
-              aria-label={t('tags.staleOnly')}
-            />
-            <label htmlFor={staleId} className="text-xs text-muted-foreground cursor-pointer">
-              {t('tags.staleOnly')}
-            </label>
-          </div>
-
-          {/* Active-filter summary — the controls above are compact, so it is
-           * easy to forget a filter is on and read the result count as the
-           * total. Chips name every active condition and clear it in place. */}
-          {hasActiveFilters && (
-            <div className="flex basis-full flex-wrap items-center gap-1.5 pt-1">
-              {searchTerm && (
-                <FilterChip
-                  label={`“${searchTerm}”`}
-                  clearLabel={t('common.close')}
-                  onClear={() => onSearchChange('')}
-                />
-              )}
-              {selectedDriver !== 'all' && (
-                <FilterChip
-                  label={selectedDriver}
-                  clearLabel={t('common.close')}
-                  onClear={() => onDriverChange('all')}
-                />
-              )}
-              {selectedGroup !== 'all' && (
-                <FilterChip
-                  label={selectedGroup}
-                  clearLabel={t('common.close')}
-                  onClear={() => onGroupChange('all')}
-                />
-              )}
-              {selectedQuality !== 'all' && (
-                <FilterChip
-                  label={qualityLabel(selectedQuality)}
-                  clearLabel={t('common.close')}
-                  onClear={() => onQualityChange('all')}
-                />
-              )}
-              {staleOnly && (
-                <FilterChip
-                  label={t('tags.staleOnly')}
-                  clearLabel={t('common.close')}
-                  onClear={() => onStaleOnlyChange(false)}
-                />
-              )}
-              {filteredCount > 0 && (
-                <button
-                  type="button"
-                  onClick={clearAll}
-                  className="px-1 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
-                >
-                  {t('tags.clearFilters')}
-                </button>
-              )}
-            </div>
-          )}
+    <Card className="min-w-0 border-border bg-card">
+      <CardContent className="flex min-w-0 flex-wrap items-center gap-2 p-3 [overflow-wrap:anywhere]">
+        <div className="relative min-w-0 grow basis-48">
+          <Search aria-hidden className="absolute left-3 top-3 size-4 text-muted-foreground" />
+          <Input
+            aria-label={t('tags.search')}
+            placeholder={t('common.search')}
+            value={searchTerm}
+            onChange={(e) => onSearchChange(e.target.value)}
+            className="h-10 pl-9 text-sm"
+          />
         </div>
-
-        <div className="flex items-center space-x-2 shrink-0">
-          <div className="text-xs text-muted-foreground font-mono">
-            {t('tags.total', { count: filteredCount })}
-          </div>
+        <NameFilter
+          label={t('common.driver')}
+          all={t('tags.allDrivers')}
+          names={drivers}
+          selected={selectedDriver || null}
+          onChange={(value) => onDriverChange(value ?? '')}
+        />
+        {(devices.some(Boolean) || selectedDevice !== null) && (
+          <NameFilter
+            label={t('common.device')}
+            all={t('tags.allDevices')}
+            names={devices}
+            selected={selectedDevice}
+            onChange={onDeviceChange}
+          />
+        )}
+        <NameFilter
+          label={t('common.group')}
+          all={t('tags.allGroups')}
+          names={uniqueGroups}
+          selected={selectedGroup || null}
+          onChange={(value) => onGroupChange(value ?? '')}
+        />
+        <select
+          aria-label={t('tags.qualityFilter')}
+          value={selectedQuality}
+          className={selectClass}
+          onChange={(e) => onQualityChange(e.target.value as QualityFilter)}
+        >
+          {Object.entries(qualities).map(([quality, label]) => (
+            <option key={quality} value={quality}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <div className="flex min-h-10 items-center gap-2">
+          <Checkbox
+            id={staleId}
+            checked={staleOnly}
+            onCheckedChange={(checked) => onStaleOnlyChange(checked === true)}
+          />
+          <label htmlFor={staleId} className="cursor-pointer py-2 text-sm">
+            {t('tags.staleOnly')}
+          </label>
+        </div>
+        <div className="ml-auto flex max-w-full flex-wrap items-center gap-2 text-sm">
+          <span className="tabular-nums">
+            {filteredCount === null
+              ? t('tags.countUnknown')
+              : t('tags.total', { count: filteredCount })}
+          </span>
           <Button
+            type="button"
             variant="outline"
             size="sm"
             onClick={onRefresh}
             disabled={isFetching}
-            className="h-9 text-xs"
+            className="h-auto min-h-10 max-w-full whitespace-normal"
           >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching ? 'animate-spin' : ''}`} />
-            <span>{t('common.refresh')}</span>
+            <RefreshCw
+              aria-hidden
+              className={`mr-1.5 size-3.5 shrink-0 ${isFetching ? 'animate-spin' : ''}`}
+            />
+            {t('common.refresh')}
           </Button>
         </div>
+        {filters.length > 0 && (
+          <div className="flex min-w-0 basis-full flex-wrap items-center gap-1.5 text-xs">
+            {filters.map(({ label, clear }) => (
+              <button
+                key={label}
+                type="button"
+                onClick={clear}
+                aria-label={t('tags.removeFilter', { label })}
+                className="inline-flex min-h-9 max-w-full items-center gap-2 rounded-xl border bg-muted/60 px-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="min-w-0 whitespace-pre-wrap">{label}</span>
+                <X aria-hidden className="size-4 shrink-0" />
+              </button>
+            ))}
+            {filteredCount !== 0 && (
+              <button
+                type="button"
+                onClick={onClearFilters}
+                className="min-h-9 px-2 underline underline-offset-2"
+              >
+                {t('tags.clearFilters')}
+              </button>
+            )}
+          </div>
+        )}
       </CardContent>
     </Card>
   )

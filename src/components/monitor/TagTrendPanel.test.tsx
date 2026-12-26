@@ -89,7 +89,7 @@ describe('TagTrendPanel — gap samples excluded from stats and count', () => {
     })
 
     // 2 valued samples, not 3 — the gap marker is not a sample.
-    expect(screen.getByText('Live trend · last 2 / 100 samples')).toBeTruthy()
+    expect(screen.getByText('Trend · last 2 / 100 samples')).toBeTruthy()
     expect(document.body.textContent).not.toContain('NaN')
     expect(document.body.textContent).not.toContain('undefined')
   })
@@ -98,8 +98,8 @@ describe('TagTrendPanel — gap samples excluded from stats and count', () => {
     renderPanel({ trendSamples: [{ time: 10 }] })
 
     // Honest zero count — a gap marker is not a sample.
-    expect(screen.getByText('Live trend · last 0 / 100 samples')).toBeTruthy()
-    expect(screen.queryByText('Current')).toBeNull()
+    expect(screen.getByText('Trend · last 0 / 100 samples')).toBeTruthy()
+    expect(screen.queryByText('Last sample')).toBeNull()
     const csv = screen.getByRole('button', { name: 'Export CSV' })
     expect(csv).toBeDisabled()
   })
@@ -123,8 +123,10 @@ describe('TagTrendPanel — back to live', () => {
     expect(screen.getByRole('button', { name: 'Back to live' })).toBeDisabled()
   })
 
-  it('the fullscreen dialog carries its own Back to live control', () => {
-    renderPanel({ trendSamples: [{ time: 10, value: 1 }] })
+  it('keeps the full device identity, precision and Back to live control in fullscreen', () => {
+    renderPanel({ trendSamples: [{ time: 10, value: -1.23456789 }] })
+    expect(screen.getByText(/plc1 \/ meter-01/)).toBeTruthy()
+    expect(screen.getAllByText('-1.23456789').length).toBeGreaterThan(0)
 
     act(() => {
       fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }))

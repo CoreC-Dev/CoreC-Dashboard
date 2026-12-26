@@ -8,20 +8,36 @@ import {
   tagKey,
   trendSample,
 } from '@/lib/tagExplorer'
-import type { DataPoint } from '@/types/models'
+import type { DataPoint, WSStatus } from '@/types/models'
 import { dataPointSchema, type TagSnapshot } from '@/types/tagSnapshot'
 
 interface UseTagExplorerStreamOptions {
   snapshot: TagSnapshot | undefined
-  /** Active driver filter ('all' = every driver); drives the WS params. */
+  /** Explicit scope distinguishes a driver literally named “all” from the unfiltered view. */
   selectedDriver: string
+  allDrivers?: boolean
   /** Called with the number of tags a snapshot reconcile DISCOVERED
    * (filled keys the live map lacked) — the initial seed does not fire
    * it. Wire it to a transient "new tags" notice. */
   onTagsDiscovered?: (count: number) => void
+  onReconnect?: () => void
+}
+
+export interface TagStreamState {
+  status: WSStatus
+  /** Last valid point received on this subscription, not a handshake. */
+  lastFrameAt: number | null
+  receivedSinceOpen: boolean
+}
+
+const initialStream: TagStreamState = {
+  status: 'connecting',
+  lastFrameAt: null,
+  receivedSinceOpen: false,
 }
 
 interface UseTagExplorerStreamResult {
+  stream: TagStreamState
   /** Live tag map keyed by the same tuple as the snapshot. */
   tagMap: Record<string, DataPoint>
   /** Per-row flash tick; bumping retriggers the row's flash animation. */
@@ -57,8 +73,15 @@ interface UseTagExplorerStreamResult {
 export function useTagExplorerStream({
   snapshot,
   selectedDriver,
+  allDrivers = selectedDriver === 'all',
   onTagsDiscovered,
+  onReconnect,
 }: UseTagExplorerStreamOptions): UseTagExplorerStreamResult {
+  const [stream, setStream] = useState<TagStreamState>(initialStream)
+  const reconnectRef = useRef(onReconnect)
+  useEffect(() => {
+    reconnectRef.current = onReconnect
+  }, [onReconnect])
   const [tagMap, setTagMap] = useState<Record<string, DataPoint>>({})
   const currentTags = useRef(tagMap)
   const streamTimes = useRef(new Map<string, number>())
@@ -207,17 +230,34 @@ export function useTagExplorerStream({
     let ws: CoreCWebSocket<unknown> | null = null
     const statusStore = useWsStatusStore.getState()
     const sink = statusStore.registerStream(id)
+    let disposed = false
+    let needsSnapshot = false
+    let lastFrameAt: number | null = null
+    let receivedSinceOpen = false
+    setStream(initialStream)
     statusStore.attachReconnect(id, () => ws?.reconnect())
     ws = new CoreCWebSocket<unknown>(
       '/tags/stream',
-      selectedDriver !== 'all' ? { driver: selectedDriver } : {},
+      allDrivers ? {} : { driver: selectedDriver },
       (raw) => {
+        if (disposed) return
         const parsed = dataPointSchema.safeParse(raw)
         if (!parsed.success) return
         const point = parsed.data
-        if (selectedDriver !== 'all' && point.driver !== selectedDriver) return
+        if (!allDrivers && point.driver !== selectedDriver) return
         statusStore.touchStream(id)
+        const now = Date.now()
+        if (
+          !receivedSinceOpen ||
+          Math.floor(now / 1000) !== Math.floor((lastFrameAt ?? 0) / 1000)
+        ) {
+          setStream({ status: 'open', lastFrameAt: now, receivedSinceOpen: true })
+        }
+        receivedSinceOpen = true
+        lastFrameAt = now
         const key = tagKey(point)
+        const previous = pendingTagsRef.current.get(key) ?? currentTags.current[key]
+        if (previous && Date.parse(point.timestamp) < Date.parse(previous.timestamp)) return
         streamTimes.current.set(key, performance.now())
         pendingTagsRef.current.set(key, point)
         pendingFlashRef.current.set(key, (pendingFlashRef.current.get(key) ?? 0) + 1)
@@ -229,10 +269,22 @@ export function useTagExplorerStream({
           if (sample) pendingTrendRef.current.push(sample)
         }
       },
-      sink,
+      (status) => {
+        if (disposed) return
+        sink(status)
+        if (status !== 'open') {
+          if (status !== 'connecting' || receivedSinceOpen) needsSnapshot = true
+          receivedSinceOpen = false
+        } else if (needsSnapshot) {
+          needsSnapshot = false
+          reconnectRef.current?.()
+        }
+        setStream({ status, lastFrameAt, receivedSinceOpen })
+      },
       (dropped) => statusStore.reportDropped(id, dropped),
     )
     return () => {
+      disposed = true
       ws?.destroy()
       statusStore.unregisterStream(id)
       // Cancel a pending frame so we never setState after unmount/re-sub.
@@ -244,9 +296,10 @@ export function useTagExplorerStream({
       // leak into the new driver's trend session.
       discardPendingTrend()
     }
-  }, [selectedDriver, scheduleFlush, discardPendingTrend])
+  }, [allDrivers, selectedDriver, scheduleFlush, discardPendingTrend])
 
   return {
+    stream,
     tagMap,
     flashTick,
     trendSamples,
