@@ -11,6 +11,7 @@
 
 import type { TFunction } from 'i18next'
 import type React from 'react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
 import {
@@ -20,7 +21,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { HttpHeadersEditor } from '@/components/wizard/HttpHeadersEditor'
 import { TopicTemplatePreview } from '@/components/wizard/TopicTemplatePreview'
+import { headerMap, headerRows } from '@/lib/httpHeaders'
 import type { SettingsField } from '@/lib/settingsRegistry'
 
 /**
@@ -52,15 +55,30 @@ export const RegistryFieldGrid: React.FC<{
   currentName?: string
 }> = ({ fields, settings, onChange, transportNames, currentName }) => {
   const { t } = useTranslation()
+  const gridId = useId()
   return (
     <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
       {fields.map((field) => {
+        if (field.key === 'headers') {
+          return (
+            <HttpHeadersEditor
+              key={field.key}
+              rows={headerRows(settings[field.key])}
+              onChange={(rows) => onChange(field.key, headerMap(rows) ?? rows)}
+            />
+          )
+        }
         // Composite 'object' field: render sub-fields as a full-width sub-grid.
         if (field.type === 'object' && field.subFields) {
           const objValue = (settings[field.key] as Record<string, unknown> | undefined) ?? {}
+          const helpId = field.help ? `${gridId}-${field.key}-help` : undefined
           return (
-            <div key={field.key} className="col-span-2 space-y-2">
-              <label className="text-xs font-medium leading-none">{t(field.label)}</label>
+            <fieldset
+              key={field.key}
+              aria-describedby={helpId}
+              className="col-span-2 min-w-0 space-y-2"
+            >
+              <legend className="text-xs font-medium leading-none">{t(field.label)}</legend>
               <div className="rounded-lg border border-border bg-muted/10 p-3">
                 <RegistryFieldGrid
                   fields={field.subFields}
@@ -73,11 +91,11 @@ export const RegistryFieldGrid: React.FC<{
                 />
               </div>
               {field.help && (
-                <p className="text-xs text-muted-foreground leading-tight">
+                <p id={helpId} className="text-xs text-muted-foreground leading-tight">
                   {translateFieldHelp(t, field.help)}
                 </p>
               )}
-            </div>
+            </fieldset>
           )
         }
         return (
@@ -106,6 +124,10 @@ const RegistryFieldInput: React.FC<{
   const label = t(field.label)
   const help = field.help ? translateFieldHelp(t, field.help) : undefined
   const placeholder = field.placeholder ?? ''
+  const id = useId()
+  const helpId = help ? `${id}-help` : undefined
+  const controlProps = { id, 'aria-describedby': helpId, className: 'h-8 text-xs' }
+  const inputProps = { ...controlProps, placeholder, required: field.required }
 
   const renderControl = () => {
     // Dynamic select (e.g. fallback transport list)
@@ -113,13 +135,14 @@ const RegistryFieldInput: React.FC<{
       const options = (transportNames ?? []).filter((n) => n !== currentName)
       return (
         <Select
+          required={field.required}
           value={value !== undefined && value !== null ? String(value) : undefined}
           onValueChange={(v) => onChange(v)}
         >
-          <SelectTrigger className="h-8 text-xs">
+          <SelectTrigger {...controlProps}>
             <SelectValue placeholder={placeholder || t('common.none')} />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent aria-labelledby={`${id}-label`}>
             {options.map((opt) => (
               <SelectItem key={opt} value={opt} className="text-xs">
                 {opt}
@@ -133,47 +156,40 @@ const RegistryFieldInput: React.FC<{
     switch (field.type) {
       case 'text':
       case 'duration':
+      case 'password':
         return (
           <Input
-            type="text"
+            {...inputProps}
+            type={field.type === 'password' ? 'password' : 'text'}
             value={(value as string) ?? ''}
             onChange={(e) => onChange(e.target.value)}
-            placeholder={placeholder}
-            className="h-8 text-xs"
           />
         )
       case 'number':
         return (
           <Input
+            {...inputProps}
             type="number"
             value={value === undefined || value === null ? '' : String(value)}
             onChange={(e) => {
               const v = e.target.value
               onChange(v === '' ? undefined : Number(v))
             }}
-            placeholder={placeholder}
             min={field.min}
             max={field.max}
-            className="h-8 text-xs"
-          />
-        )
-      case 'password':
-        return (
-          <Input
-            type="password"
-            value={(value as string) ?? ''}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={placeholder}
-            className="h-8 text-xs"
           />
         )
       case 'boolean':
         return (
-          <Select value={value ? 'true' : 'false'} onValueChange={(v) => onChange(v === 'true')}>
-            <SelectTrigger className="h-8 text-xs">
+          <Select
+            required={field.required}
+            value={value ? 'true' : 'false'}
+            onValueChange={(v) => onChange(v === 'true')}
+          >
+            <SelectTrigger {...controlProps}>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent aria-labelledby={`${id}-label`}>
               <SelectItem value="true">{t('common.enabled')}</SelectItem>
               <SelectItem value="false">{t('common.disabled')}</SelectItem>
             </SelectContent>
@@ -182,16 +198,17 @@ const RegistryFieldInput: React.FC<{
       case 'enum':
         return (
           <Select
+            required={field.required}
             value={value !== undefined && value !== null ? String(value) : undefined}
             onValueChange={(v) => {
               if (typeof field.default === 'number') onChange(Number(v))
               else onChange(v)
             }}
           >
-            <SelectTrigger className="h-8 text-xs">
+            <SelectTrigger {...controlProps}>
               <SelectValue placeholder={placeholder || t('common.select')} />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent aria-labelledby={`${id}-label`}>
               {field.options?.map((opt) => (
                 <SelectItem key={opt} value={opt} className="text-xs">
                   {opt}
@@ -207,12 +224,22 @@ const RegistryFieldInput: React.FC<{
 
   return (
     <div className="space-y-1">
-      <label className="text-xs font-medium leading-none flex items-center gap-0.5">
-        {label}
-        {field.required && <span className="text-destructive">*</span>}
-      </label>
+      <div className="text-xs font-medium leading-none flex items-center gap-0.5">
+        <label id={`${id}-label`} htmlFor={id}>
+          {label}
+        </label>
+        {field.required && (
+          <span aria-hidden="true" className="text-destructive">
+            *
+          </span>
+        )}
+      </div>
       {renderControl()}
-      {help && <p className="text-xs text-muted-foreground leading-tight">{help}</p>}
+      {help && (
+        <p id={helpId} className="text-xs text-muted-foreground leading-tight">
+          {help}
+        </p>
+      )}
       {field.key === 'topic-template' && (
         <TopicTemplatePreview value={(value as string) ?? ''} onChange={(v) => onChange(v)} />
       )}

@@ -334,7 +334,6 @@ export const TRANSPORT_SETTINGS_REGISTRY: Record<string, TypeFieldRegistry> = {
             key: 'headers',
             label: 'settings.headers',
             type: 'text',
-            placeholder: 'Authorization:Bearer token,X-Custom:value',
             help: 'settings.headersHelp',
           },
         ],

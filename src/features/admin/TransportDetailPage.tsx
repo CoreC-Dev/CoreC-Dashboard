@@ -126,11 +126,7 @@ export const TransportDetailPage: React.FC = () => {
         </CardHeader>
       </Card>
 
-      {/* Connectivity probe — publishes one synthetic data point
-           through the running transport (POST /transports/{name}/test);
-           the wizard cannot offer this because the instance must already
-           be registered (config saved & applied). */}
-      <TransportTestSender name={transport.name} />
+      <TransportTestSender transport={transport} />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard

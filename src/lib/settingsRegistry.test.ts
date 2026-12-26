@@ -115,7 +115,7 @@ describe('settingsRegistry — field metadata (all driver types)', () => {
     expect(port.min).toBe(1)
     expect(port.max).toBe(65535)
     const slaveId = allFields.find((f) => f.key === 'slave-id')!
-    expect(slaveId.min).toBe(0)
+    expect(slaveId.min).toBe(1)
     expect(slaveId.max).toBe(247)
   })
 

@@ -4,8 +4,8 @@
  * Multi-step wizard for creating or editing a driver configuration.
  *   Step 1 — Driver Type: choose protocol (modbus-tcp/rtu/tls/s7/opcua/...)
  *   Step 2 — Connection: driver name + connection settings (from registry)
- *   Step 3 — Tags: TagListEditor
- *   Step 4 — Advanced: tags-file, tags-interval
+ *   Step 3 — Tags: manual, server file, or both
+ *   Step 4 — Advanced: tags-interval
  *   Step 5 — Preview & Save: YAML preview + validation → configStore.upsertDriver
  *
  * The wizard is a Dialog (modal) triggered from DriversPage. On finish,
@@ -18,7 +18,7 @@
  * would require a full recreate).
  */
 import type React from 'react'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DriverConnectionTest } from '@/components/admin/DriverConnectionTest'
 import { Input } from '@/components/ui/input'
@@ -67,6 +67,13 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
   const [driverName, setDriverName] = useState(existingDriver?.name ?? '')
   const [settings, setSettings] = useState<Record<string, unknown>>(existingDriver?.settings ?? {})
   const [tags, setTags] = useState(existingDriver?.tags ?? [])
+  const fileId = useId()
+  const initialSource = existingDriver?.['tags-file']
+    ? existingDriver.tags?.length
+      ? 'both'
+      : 'file'
+    : 'manual'
+  const [source, setSource] = useState(initialSource)
   const [tagsFile, setTagsFile] = useState(existingDriver?.['tags-file'] ?? '')
   const [tagsInterval, setTagsInterval] = useState(existingDriver?.['tags-interval'] ?? '')
   const [currentStep, setCurrentStep] = useState(0)
@@ -77,6 +84,7 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
     setDriverName(existingDriver?.name ?? '')
     setSettings(existingDriver?.settings ?? {})
     setTags(existingDriver?.tags ?? [])
+    setSource(initialSource)
     setTagsFile(existingDriver?.['tags-file'] ?? '')
     setTagsInterval(existingDriver?.['tags-interval'] ?? '')
     setCurrentStep(0)
@@ -96,33 +104,22 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
     }
   }
 
-  const previewYaml = useMemo(() => {
-    if (!selectedType) return ''
-    const config: DriverConfig = {
-      name: driverName || '<driver-name>',
+  const driver = useMemo<DriverConfig | null>(() => {
+    if (!selectedType) return null
+    return {
+      name: driverName.trim() || '<driver-name>',
       type: selectedType,
       settings,
-      tags,
-      ...(tagsFile ? { 'tags-file': tagsFile } : {}),
-      ...(tagsInterval ? { 'tags-interval': tagsInterval } : {}),
-    }
-    return dumpConfigYaml({ drivers: [config] })
-  }, [selectedType, driverName, settings, tags, tagsFile, tagsInterval])
-
-  // Validates the driver merged into the full working config to catch
-  // cross-entity issues (duplicate names, missing transports, etc.).
-  const contextValidation = useMemo(() => {
-    if (!selectedType || !driverName.trim()) return null
-    const driver: DriverConfig = {
-      name: driverName.trim(),
-      type: selectedType,
-      settings,
-      tags,
-      ...(tagsFile.trim() ? { 'tags-file': tagsFile.trim() } : {}),
+      tags: source === 'file' ? [] : tags,
+      ...(source !== 'manual' && tagsFile.trim() ? { 'tags-file': tagsFile.trim() } : {}),
       ...(tagsInterval.trim() ? { 'tags-interval': tagsInterval.trim() } : {}),
     }
-    return validateDriverInContext(workingConfig, driver)
-  }, [selectedType, driverName, settings, tags, tagsFile, tagsInterval, workingConfig])
+  }, [selectedType, driverName, settings, source, tags, tagsFile, tagsInterval])
+  const previewYaml = useMemo(() => (driver ? dumpConfigYaml({ drivers: [driver] }) : ''), [driver])
+  const contextValidation = useMemo(
+    () => (driver && driverName.trim() ? validateDriverInContext(workingConfig, driver) : null),
+    [driver, driverName, workingConfig],
+  )
 
   const hasContextErrors = contextValidation !== null && !contextValidation.valid
 
@@ -144,18 +141,11 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
     return { ok: false, reason: t('wizard.missingRequired', { fields: formatMissing(missing) }) }
   }
 
-  const step2Valid = tags.length > 0 || !!tagsFile.trim()
+  const missingPath = source !== 'manual' && !tagsFile.trim()
+  const step2Valid = !missingPath && (source === 'file' || tags.length > 0)
 
   const handleFinish = () => {
-    if (!selectedType || !driverName.trim()) return
-    const driver: DriverConfig = {
-      name: driverName.trim(),
-      type: selectedType,
-      settings,
-      tags,
-      ...(tagsFile.trim() ? { 'tags-file': tagsFile.trim() } : {}),
-      ...(tagsInterval.trim() ? { 'tags-interval': tagsInterval.trim() } : {}),
-    }
+    if (!driver || !driverName.trim() || !step2Valid) return
     const ok = upsertDriver(driver)
     if (ok) {
       onOpenChange(false)
@@ -274,10 +264,51 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
       title: t('driverWizard.stepTags'),
       subtitle: t('driverWizard.stepTagsDesc'),
       canProceed: () =>
-        step2Valid ? true : { ok: false as const, reason: t('wizard.tagsRequired') },
+        step2Valid
+          ? true
+          : {
+              ok: false as const,
+              reason: missingPath ? t('driverWizard.pathRequired') : t('wizard.tagsRequired'),
+            },
       render: () => (
         <div className="space-y-3">
-          <TagListEditor tags={tags} onChange={setTags} required={true} />
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">{t('driverWizard.source')}</legend>
+            <div className="flex flex-wrap gap-3">
+              {(['manual', 'file', 'both'] as const).map((option) => (
+                <label key={option} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name={fileId}
+                    value={option}
+                    checked={source === option}
+                    onChange={() => setSource(option)}
+                  />
+                  {t(`driverWizard.${option}`)}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {source !== 'manual' && (
+            <div className="space-y-1.5">
+              <Label htmlFor={fileId}>{t('driverWizard.tagsFile')}</Label>
+              <Input
+                id={fileId}
+                required
+                aria-describedby={`${fileId}-help`}
+                value={tagsFile}
+                onChange={(e) => setTagsFile(e.target.value)}
+                placeholder="./tags/plc-modbus-tags.yaml"
+              />
+              <p id={`${fileId}-help`} className="text-xs text-muted-foreground">
+                {t('driverWizard.tagsFileHelp')}
+              </p>
+            </div>
+          )}
+          {source !== 'file' && <TagListEditor tags={tags} onChange={setTags} required={true} />}
+          {((source === 'file' && tags.length > 0) || (source === 'manual' && tagsFile.trim())) && (
+            <p className="text-xs text-status-warning">{t('driverWizard.sourceExcluded')}</p>
+          )}
         </div>
       ),
     },
@@ -287,15 +318,6 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
       subtitle: t('driverWizard.stepAdvancedDesc'),
       render: () => (
         <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label>{t('driverWizard.tagsFile')}</Label>
-            <Input
-              value={tagsFile}
-              onChange={(e) => setTagsFile(e.target.value)}
-              placeholder="./tags/plc-modbus-tags.yaml"
-            />
-            <p className="text-xs text-muted-foreground">{t('driverWizard.tagsFileHelp')}</p>
-          </div>
           <div className="space-y-1.5">
             <Label>{t('driverWizard.tagsInterval')}</Label>
             <Input
@@ -338,6 +360,7 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
       canFinish={!hasContextErrors}
       // A draft with unsaved input confirms before the wizard closes.
       isDirty={() =>
+        source !== initialSource ||
         isDriverDraftDirty({
           currentStep,
           isEdit,

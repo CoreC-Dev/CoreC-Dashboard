@@ -19,7 +19,13 @@ import * as api from '@/api/endpoints'
 
 const connected: DriverTestResult = {
   outcome: 'completed',
-  data: { ok: true, connected: true, latency_ms: 12, driver_type: 'modbus-tcp' },
+  data: {
+    ok: true,
+    connected: true,
+    state: 'connected',
+    latency_ms: 12,
+    driver_type: 'modbus-tcp',
+  },
 }
 
 const failed: DriverTestResult = {
@@ -81,6 +87,21 @@ describe('DriverConnectionTest', () => {
 
     expect(api.postDriverTest).toHaveBeenCalledWith('modbus-tcp', { host: '10.0.0.5' }, 'probe-1')
     expect(await screen.findByText('Connected in 12 ms')).toBeTruthy()
+  })
+
+  it.each([
+    [undefined, true, /started.*not verified/i],
+    ['connecting', false, /still connecting/i],
+    ['timeout', false, /timed out/i],
+  ] as const)('does not certify a response with state %s', async (state, legacy, label) => {
+    vi.mocked(api.postDriverTest).mockResolvedValue({
+      outcome: 'completed',
+      data: { state, ok: legacy, connected: legacy, latency_ms: 12, driver_type: 'modbus-tcp' },
+    })
+    renderWithClient(<DriverConnectionTest type="modbus-tcp" settings={{}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(await screen.findByText(label)).toBeTruthy()
+    expect(screen.queryByText('Connected in 12 ms')).toBeNull()
   })
 
   it('shows the verbatim server error and an actionable hint on a failed probe', async () => {

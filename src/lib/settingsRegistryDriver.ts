@@ -78,7 +78,7 @@ export const DRIVER_SETTINGS_REGISTRY: Record<string, TypeFieldRegistry> = {
             label: 'settings.slaveId',
             type: 'number',
             default: 1,
-            min: 0,
+            min: 1,
             max: 247,
             help: 'settings.slaveIdHelp',
           },

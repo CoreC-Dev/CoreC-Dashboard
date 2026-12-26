@@ -26,6 +26,7 @@ import { useResetOnOpen } from '@/hooks/useResetOnOpen'
 import { cn } from '@/lib/cn'
 import { dumpConfigYaml } from '@/lib/configYaml'
 import { validateTransportInContext } from '@/lib/entityValidation'
+import { headerMap, headerRows } from '@/lib/httpHeaders'
 import {
   buildDefaultSettings,
   getTransportFieldRegistry,
@@ -174,6 +175,8 @@ export const TransportWizard: React.FC<TransportWizardProps> = ({
 
   const hasContextErrors = contextValidation !== null && !contextValidation.valid
 
+  const headersValid =
+    !Array.isArray(settings.headers) && headerMap(headerRows(settings.headers)) !== null
   const step0Valid = selectedType !== null
 
   // The hint names the exact missing fields.
@@ -185,6 +188,7 @@ export const TransportWizard: React.FC<TransportWizardProps> = ({
     if (name && !isEdit && !isTransportNameUnique(name)) {
       return { ok: false, reason: t('transportWizard.nameExists') }
     }
+    if (!headersValid) return { ok: false, reason: t('settings.headerFix') }
     const missing: string[] = []
     if (!name) missing.push(t('transportWizard.transportName'))
     missing.push(...missingRequiredSettingLabels(registry, settings).map((labelKey) => t(labelKey)))
@@ -193,7 +197,7 @@ export const TransportWizard: React.FC<TransportWizardProps> = ({
   }
 
   const handleFinish = () => {
-    if (!selectedType || !transportName.trim()) return
+    if (!selectedType || !transportName.trim() || !headersValid) return
     const transport = buildTransportConfig(transportName.trim(), selectedType)
     const ok = upsertTransport(transport)
     if (ok) {
@@ -360,7 +364,7 @@ export const TransportWizard: React.FC<TransportWizardProps> = ({
       onNext={(idx) => setCurrentStep(idx)}
       onPrevious={(idx) => setCurrentStep(idx)}
       onFinish={handleFinish}
-      canFinish={!hasContextErrors}
+      canFinish={headersValid && !hasContextErrors}
       // A draft with unsaved input confirms before the wizard closes.
       isDirty={() =>
         isTransportDraftDirty({

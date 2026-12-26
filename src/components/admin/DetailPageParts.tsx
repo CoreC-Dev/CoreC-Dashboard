@@ -23,8 +23,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { HttpHeadersEditor } from '@/components/wizard/HttpHeadersEditor'
 import { TopicTemplatePreview } from '@/components/wizard/TopicTemplatePreview'
 import type { EntityEditConfigState } from '@/hooks/useEntityEditConfig'
+import { decodeHeaderRows, headerMap } from '@/lib/httpHeaders'
 import { isZeroTime } from '@/lib/utils'
 
 export const formatTimestamp = (ts: string, fallback = '—'): string => {
@@ -204,85 +206,93 @@ export const EntityEditConfigCard: React.FC<EntityEditConfigCardProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 md:grid-cols-3">
-                {fields.map((f) => (
-                  <div key={f.key} className="space-y-1.5">
-                    <label
-                      htmlFor={`${fieldIdPrefix}${f.key}`}
-                      className="text-xs font-medium text-muted-foreground"
-                    >
-                      {labelFor(f)}
-                    </label>
-                    {f.kind === 'select' && f.options ? (
-                      <Select
-                        value={edit.values[f.key] ?? ''}
-                        onValueChange={(v) => edit.setField(f.key, v)}
+                {fields.map((f) =>
+                  f.key === 'headers' ? (
+                    <HttpHeadersEditor
+                      key={f.key}
+                      rows={decodeHeaderRows(edit.values[f.key])}
+                      onChange={(rows) => edit.setField(f.key, JSON.stringify(rows))}
+                    />
+                  ) : (
+                    <div key={f.key} className="space-y-1.5">
+                      <label
+                        htmlFor={`${fieldIdPrefix}${f.key}`}
+                        className="text-xs font-medium text-muted-foreground"
                       >
-                        <SelectTrigger id={`${fieldIdPrefix}${f.key}`} className="h-9 text-xs">
-                          <SelectValue placeholder="—" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {f.options.map((opt) => (
-                            <SelectItem key={opt} value={opt} className="text-xs">
-                              {opt}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : f.kind === 'password' ? (
-                      <div className="relative">
+                        {labelFor(f)}
+                      </label>
+                      {f.kind === 'select' && f.options ? (
+                        <Select
+                          value={edit.values[f.key] ?? ''}
+                          onValueChange={(v) => edit.setField(f.key, v)}
+                        >
+                          <SelectTrigger id={`${fieldIdPrefix}${f.key}`} className="h-9 text-xs">
+                            <SelectValue placeholder="—" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {f.options.map((opt) => (
+                              <SelectItem key={opt} value={opt} className="text-xs">
+                                {opt}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : f.kind === 'password' ? (
+                        <div className="relative">
+                          <Input
+                            id={`${fieldIdPrefix}${f.key}`}
+                            type={revealed.has(f.key) ? 'text' : 'password'}
+                            value={edit.values[f.key] ?? ''}
+                            placeholder={
+                              edit.secretSavedKeys.has(f.key)
+                                ? labels.savedSecretPlaceholder
+                                : f.placeholder
+                            }
+                            onChange={(e) => edit.setField(f.key, e.target.value)}
+                            autoComplete="new-password"
+                            className="h-9 text-xs pr-9"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => toggleReveal(f.key)}
+                            aria-label={
+                              revealed.has(f.key)
+                                ? labels.hideSecretAriaLabel
+                                : labels.showSecretAriaLabel
+                            }
+                            title={
+                              revealed.has(f.key)
+                                ? labels.hideSecretAriaLabel
+                                : labels.showSecretAriaLabel
+                            }
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          >
+                            {revealed.has(f.key) ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      ) : (
                         <Input
                           id={`${fieldIdPrefix}${f.key}`}
-                          type={revealed.has(f.key) ? 'text' : 'password'}
+                          type={f.kind === 'number' ? 'number' : 'text'}
                           value={edit.values[f.key] ?? ''}
-                          placeholder={
-                            edit.secretSavedKeys.has(f.key)
-                              ? labels.savedSecretPlaceholder
-                              : f.placeholder
-                          }
+                          placeholder={f.placeholder}
                           onChange={(e) => edit.setField(f.key, e.target.value)}
-                          autoComplete="new-password"
-                          className="h-9 text-xs pr-9"
+                          className="h-9 text-xs"
                         />
-                        <button
-                          type="button"
-                          onClick={() => toggleReveal(f.key)}
-                          aria-label={
-                            revealed.has(f.key)
-                              ? labels.hideSecretAriaLabel
-                              : labels.showSecretAriaLabel
-                          }
-                          title={
-                            revealed.has(f.key)
-                              ? labels.hideSecretAriaLabel
-                              : labels.showSecretAriaLabel
-                          }
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                        >
-                          {revealed.has(f.key) ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    ) : (
-                      <Input
-                        id={`${fieldIdPrefix}${f.key}`}
-                        type={f.kind === 'number' ? 'number' : 'text'}
-                        value={edit.values[f.key] ?? ''}
-                        placeholder={f.placeholder}
-                        onChange={(e) => edit.setField(f.key, e.target.value)}
-                        className="h-9 text-xs"
-                      />
-                    )}
-                    {f.key === 'topic-template' && (
-                      <TopicTemplatePreview
-                        value={edit.values[f.key] ?? ''}
-                        onChange={(v) => edit.setField(f.key, v)}
-                      />
-                    )}
-                  </div>
-                ))}
+                      )}
+                      {f.key === 'topic-template' && (
+                        <TopicTemplatePreview
+                          value={edit.values[f.key] ?? ''}
+                          onChange={(v) => edit.setField(f.key, v)}
+                        />
+                      )}
+                    </div>
+                  ),
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -303,7 +313,7 @@ export const EntityEditConfigCard: React.FC<EntityEditConfigCardProps> = ({
                 <Button
                   size="sm"
                   onClick={edit.handleReload}
-                  disabled={edit.isReloading}
+                  disabled={edit.isReloading || !headerMap(decodeHeaderRows(edit.values.headers))}
                   className="h-8 text-xs"
                 >
                   {edit.isReloading ? (

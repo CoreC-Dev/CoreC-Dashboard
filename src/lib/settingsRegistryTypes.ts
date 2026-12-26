@@ -110,7 +110,7 @@ export const MODBUS_CONNECTION_FIELDS = (
     label: 'settings.slaveId',
     type: 'number',
     default: 1,
-    min: 0,
+    min: 1,
     max: 247,
     help: 'settings.slaveIdHelp',
   },
