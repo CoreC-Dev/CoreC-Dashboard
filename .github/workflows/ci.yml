@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: CoreC-Dev/CoreC
-          ref: 1fa1096e6bbe2bf5a3edfd8a496243a394d1b3b4
+          ref: 7f8ca290c291aca60133bb4ad90c9e4779ac579b
           path: CoreC
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -56,6 +56,12 @@ jobs:
           npm run package:self-hosted
           cd release
           sha256sum --check --strict "corec-dashboard-$GITHUB_SHA.tar.gz.sha256"
+      - name: Verify packaged operator journeys against CoreC
+        run: |
+          CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          export CHROME_BIN
+          DASHBOARD_ARCHIVE="release/corec-dashboard-$GITHUB_SHA.tar.gz" npm run test:journeys
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.pages
         with:
