@@ -1,11 +1,12 @@
 import { AlertCircle, Cpu, ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import type React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useDrivers } from '@/api/hooks'
 import { DependencyDelete } from '@/components/admin/DependencyDelete'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
+import { InventoryCards } from '@/components/admin/InventoryCards'
 import { SeedBlockedBanner } from '@/components/admin/SeedBlockedBanner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -124,21 +125,33 @@ export const DriversPage: React.FC = () => {
   // "pending changes"; runtime list contains the name → "live", else
   // "configured, not running". Same-name cards cross-link by anchor.
   const runtimeDriverNames = useMemo(() => new Set(drivers.map((d) => d.name)), [drivers])
+  const pendingNames = useMemo(() => {
+    const saved = new Map(savedConfig?.drivers?.map((row) => [row.name, row]))
+    const pending = new Set(saved.keys())
+    for (const driver of workingConfig?.drivers ?? []) {
+      if (jsonDeepEqual(driver, saved.get(driver.name))) pending.delete(driver.name)
+      else pending.add(driver.name)
+    }
+    return pending
+  }, [workingConfig, savedConfig])
   const hasPendingDriverChanges = useCallback(
-    (name: string): boolean => {
-      const w = workingConfig?.drivers?.find((d) => d.name === name)
-      const s = savedConfig?.drivers?.find((d) => d.name === name)
-      if (!w && !s) return false
-      if (!w || !s) return true // added or deleted, not yet applied
-      return !jsonDeepEqual(w, s)
-    },
-    [workingConfig, savedConfig],
+    (name: string) => pendingNames.has(name),
+    [pendingNames],
   )
-  const jumpToCard = (id: string) => {
+  const visibleNames = new Set(filteredConfigDrivers.map((row) => row.name))
+  const summaryOf = useCallback(
+    (name: string) => workingDriverConnSummaries.get(name) ?? '',
+    [workingDriverConnSummaries],
+  )
+  const isRunning = useCallback(
+    (name: string) => runtimeDriverNames.has(name),
+    [runtimeDriverNames],
+  )
+  const jumpToCard = useCallback((id: string) => {
     const card = document.getElementById(id)
     card?.focus({ preventScroll: true })
     card?.scrollIntoView({ block: 'center' })
-  }
+  }, [])
 
   const paths = instancePaths(id)
   if (!paths) return <Navigate to="/" replace />
@@ -150,7 +163,7 @@ export const DriversPage: React.FC = () => {
           <h1 className="text-2xl font-bold tracking-tight">{t('drivers.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('drivers.subtitle')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {showSearch && <EntitySearchBar value={searchQuery} onChange={setSearchQuery} />}
           {dirty && (
             <Button
@@ -222,33 +235,40 @@ export const DriversPage: React.FC = () => {
               {t('common.noResults', { query: searchQuery }) || `No results for "${searchQuery}"`}
             </p>
           )}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 card-stagger">
-            {filteredConfigDrivers.map((drv) => (
-              <ConfigDriverCard
-                key={drv.name}
-                drv={drv}
-                onEdit={handleEdit}
-                onDelete={handleDelete}
-                summaryOf={(name) => workingDriverConnSummaries.get(name) ?? ''}
-                isRunning={(name) => runtimeDriverNames.has(name)}
-                onJumpToRuntime={jumpToCard}
-                hasPendingChanges={hasPendingDriverChanges}
-              />
-            ))}
+          <div className="inventory-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <InventoryCards items={filteredConfigDrivers}>
+              {(drv) => (
+                <ConfigDriverCard
+                  drv={drv}
+                  onEdit={handleEdit}
+                  onDelete={handleDelete}
+                  summaryOf={summaryOf}
+                  isRunning={isRunning}
+                  onJumpToRuntime={jumpToCard}
+                  hasPendingChanges={hasPendingDriverChanges}
+                />
+              )}
+            </InventoryCards>
           </div>
         </div>
       )}
 
-      <div className="space-y-3">
-        <div className="flex items-center gap-2">
+      <div className="space-y-3" key={isLoading && !drivers.length ? 'loading' : 'runtime'}>
+        <div className="flex min-h-6 items-center gap-2">
           <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
             {t('drivers.runtimeSection')}
           </h2>
-          <Badge variant="outline" className="text-xs">
-            {drivers.length}
-          </Badge>
+          {isLoading && !drivers.length ? (
+            <span className="sr-only" role="status">
+              {t('common.loading')}
+            </span>
+          ) : (
+            <Badge variant="outline" className="text-xs">
+              {drivers.length}
+            </Badge>
+          )}
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 card-stagger">
+        <div className="inventory-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {isLoading && drivers.length === 0 ? (
             <ListCardsSkeleton className="col-span-full" />
           ) : isError ? (
@@ -292,124 +312,19 @@ export const DriversPage: React.FC = () => {
               {t('common.noResults', { query: searchQuery })}
             </Card>
           ) : (
-            filteredRuntimeDrivers.map((drv) => {
-              const st = ConnStateLabel[drv.state] || ConnStateLabel[0]
-              const pending = hasPendingDriverChanges(drv.name)
-              return (
-                <Card
-                  key={drv.name}
-                  id={`runtime-driver-${drv.name}`}
-                  tabIndex={-1}
-                  role="group"
-                  aria-label={`${drv.name} — ${t(st.key)}`}
-                  className="relative min-w-0 border-border bg-card card-enter hover:border-primary/40 transition-all group scroll-mt-24"
-                >
-                  <CardHeader className="p-4 pb-2">
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center space-x-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:scale-105 transition-transform">
-                          <Cpu className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <CardTitle className="text-sm font-semibold">{drv.name}</CardTitle>
-                          <CardDescription className="text-xs font-mono">
-                            {drv.type}
-                          </CardDescription>
-                          <ConnectionSummary
-                            summary={parsedDriverConnSummaries.get(drv.name) ?? ''}
-                          />
-                          {pending && filteredConfigDrivers.some((d) => d.name === drv.name) ? (
-                            <button
-                              type="button"
-                              onClick={() => jumpToCard(`cfg-driver-${drv.name}`)}
-                              title={t('drivers.jumpToConfig')}
-                              aria-label={`${t('drivers.zonePendingChanges')} · ${t('drivers.jumpToConfig')} — ${drv.name}`}
-                              className="relative z-10 min-h-6 mt-1.5 inline-flex items-center rounded-full border border-status-warning/30 bg-status-warning/10 px-2 py-0.5 text-xs text-status-warning hover:bg-status-warning/20 transition-colors"
-                            >
-                              {t('drivers.zonePendingChanges')}
-                            </button>
-                          ) : (
-                            pending && (
-                              <span className="text-xs text-status-warning">
-                                {t('drivers.zonePendingChanges')}
-                              </span>
-                            )
-                          )}
-                        </div>
-                      </div>
-                      <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${st.dotColor}`} />
-                        {t(st.key)}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-
-                  <CardContent className="p-4 pt-2 space-y-3">
-                    <div className="grid grid-cols-3 gap-2 text-center p-2 rounded-lg bg-muted/40 border border-border text-xs">
-                      <div>
-                        <div className="text-muted-foreground text-xs">{t('drivers.tags')}</div>
-                        <div className="font-mono font-bold">{drv.tag_count}</div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground text-xs">{t('drivers.reads')}</div>
-                        <div className="font-mono font-bold text-status-running">
-                          {formatNumber(drv.read_count)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground text-xs">{t('drivers.errors')}</div>
-                        <div className="font-mono font-bold text-status-error">
-                          {drv.error_count}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-xs space-y-1 text-muted-foreground">
-                      <div className="flex items-center justify-between">
-                        <span>{t('drivers.reconnectFailures')}</span>
-                        <span className="font-mono font-medium text-foreground">
-                          {drv.reconnect_count}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>{t('drivers.lastRead')}</span>
-                        <span className="font-mono text-foreground truncate max-w-[140px]">
-                          {isZeroTime(drv.last_read)
-                            ? t('drivers.never')
-                            : new Date(drv.last_read).toLocaleTimeString()}
-                        </span>
-                      </div>
-                    </div>
-
-                    {drv.last_error && (
-                      <div className="p-2 rounded bg-status-error/10 border border-status-error/20 text-status-error text-xs truncate flex items-center space-x-1.5">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{drv.last_error}</span>
-                      </div>
-                    )}
-
-                    <div className="pt-1 flex items-center justify-between text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDriver(drv)}
-                        aria-label={`${t('drivers.viewTags')} — ${drv.name}`}
-                        className="relative z-10 min-h-8 text-muted-foreground hover:text-primary hover:underline"
-                      >
-                        {t('drivers.viewTags')}
-                      </button>
-                      <Link
-                        to={paths.driver(drv.name)}
-                        aria-label={`${t('drivers.viewDetails')} — ${drv.name}`}
-                        className="flex min-h-8 items-center text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
-                      >
-                        <span>{t('drivers.viewDetails')}</span>
-                        <ExternalLink className="w-3 h-3 ml-1" />
-                      </Link>
-                    </div>
-                  </CardContent>
-                </Card>
-              )
-            })
+            <InventoryCards items={filteredRuntimeDrivers}>
+              {(drv) => (
+                <RuntimeDriverCard
+                  drv={drv}
+                  summary={parsedDriverConnSummaries.get(drv.name) ?? ''}
+                  pending={pendingNames.has(drv.name)}
+                  configVisible={visibleNames.has(drv.name)}
+                  href={paths.driver(drv.name)}
+                  jumpToCard={jumpToCard}
+                  onSelect={setSelectedDriver}
+                />
+              )}
+            </InventoryCards>
           )}
         </div>
       </div>
@@ -419,8 +334,135 @@ export const DriversPage: React.FC = () => {
       )}
 
       <DriverWizard open={wizardOpen} onOpenChange={setWizardOpen} existingDriver={editingDriver} />
-
       <ConfigApplyConfirmationDialog {...applyDialogProps} />
     </div>
   )
 }
+
+interface RuntimeDriverCardProps {
+  drv: DriverStatus
+  summary: string
+  pending: boolean
+  configVisible: boolean
+  href: string
+  jumpToCard: (id: string) => void
+  onSelect: (driver: DriverStatus) => void
+}
+
+const RuntimeDriverCard = memo(function RuntimeDriverCard({
+  drv,
+  summary,
+  pending,
+  configVisible,
+  href,
+  jumpToCard,
+  onSelect,
+}: RuntimeDriverCardProps) {
+  const { t } = useTranslation()
+  const st = ConnStateLabel[drv.state] || ConnStateLabel[0]
+  return (
+    <Card
+      id={`runtime-driver-${drv.name}`}
+      tabIndex={-1}
+      role="group"
+      aria-label={`${drv.name} — ${t(st.key)}`}
+      className="inventory-runtime relative min-w-0 border-border bg-card hover:border-primary/40 transition-colors group scroll-mt-24"
+    >
+      <CardHeader className="p-4 pb-2">
+        <div className="flex items-start justify-between">
+          <div className="flex items-center space-x-2.5">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:bg-primary/15 transition-colors">
+              <Cpu className="w-4 h-4" />
+            </div>
+            <div>
+              <CardTitle className="text-sm font-semibold">{drv.name}</CardTitle>
+              <CardDescription className="text-xs font-mono">{drv.type}</CardDescription>
+              <ConnectionSummary summary={summary} />
+              {pending && configVisible ? (
+                <button
+                  type="button"
+                  onClick={() => jumpToCard(`cfg-driver-${drv.name}`)}
+                  title={t('drivers.jumpToConfig')}
+                  aria-label={`${t('drivers.zonePendingChanges')} · ${t('drivers.jumpToConfig')} — ${drv.name}`}
+                  className="relative z-10 min-h-6 mt-1.5 inline-flex items-center rounded-full border border-status-warning/30 bg-status-warning/10 px-2 py-0.5 text-xs text-status-warning hover:bg-status-warning/20 transition-colors"
+                >
+                  {t('drivers.zonePendingChanges')}
+                </button>
+              ) : (
+                pending && (
+                  <span className="text-xs text-status-warning">
+                    {t('drivers.zonePendingChanges')}
+                  </span>
+                )
+              )}
+            </div>
+          </div>
+          <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
+            <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${st.dotColor}`} />
+            {t(st.key)}
+          </Badge>
+        </div>
+      </CardHeader>
+
+      <CardContent className="p-4 pt-2 space-y-3">
+        <div className="grid grid-cols-3 gap-2 text-center p-2 rounded-lg bg-muted/40 border border-border text-xs">
+          <div>
+            <div className="text-muted-foreground text-xs">{t('drivers.tags')}</div>
+            <div className="font-mono font-bold">{drv.tag_count}</div>
+          </div>
+          <div>
+            <div className="text-muted-foreground text-xs">{t('drivers.reads')}</div>
+            <div className="font-mono font-bold text-status-running">
+              {formatNumber(drv.read_count)}
+            </div>
+          </div>
+          <div>
+            <div className="text-muted-foreground text-xs">{t('drivers.errors')}</div>
+            <div className="font-mono font-bold text-status-error">{drv.error_count}</div>
+          </div>
+        </div>
+
+        <div className="text-xs space-y-1 text-muted-foreground">
+          <div className="flex items-center justify-between">
+            <span>{t('drivers.reconnectFailures')}</span>
+            <span className="font-mono font-medium text-foreground">{drv.reconnect_count}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>{t('drivers.lastRead')}</span>
+            <span className="font-mono text-foreground truncate max-w-[140px]">
+              {isZeroTime(drv.last_read)
+                ? t('drivers.never')
+                : new Date(drv.last_read).toLocaleTimeString()}
+            </span>
+          </div>
+        </div>
+
+        {drv.last_error && (
+          <div className="p-2 rounded bg-status-error/10 border border-status-error/20 text-status-error text-xs truncate flex items-center space-x-1.5">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{drv.last_error}</span>
+          </div>
+        )}
+
+        <div className="pt-1 flex items-center justify-between text-xs">
+          <button
+            type="button"
+            onClick={() => onSelect(drv)}
+            aria-label={`${t('drivers.viewTags')} — ${drv.name}`}
+            className="relative z-10 min-h-8 text-muted-foreground hover:text-primary hover:underline"
+          >
+            {t('drivers.viewTags')}
+          </button>
+          <Link
+            to={href}
+            aria-label={`${t('drivers.viewDetails')} — ${drv.name}`}
+            className="flex min-h-8 items-center text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
+          >
+            <span>{t('drivers.viewDetails')}</span>
+            <ExternalLink className="w-3 h-3 ml-1" />
+          </Link>
+        </div>
+      </CardContent>
+    </Card>
+  )
+})

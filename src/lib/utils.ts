@@ -37,8 +37,10 @@ export function formatUptime(uptime: string | number | null | undefined): string
   return parts.join(' ')
 }
 
+const numberFormat = new Intl.NumberFormat('en-US')
+
 export function formatNumber(num: number): string {
-  return new Intl.NumberFormat('en-US').format(num)
+  return numberFormat.format(num)
 }
 
 /**

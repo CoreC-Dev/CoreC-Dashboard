@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
 /**
  * Shared list-page CRUD state for entity admin pages.
@@ -38,16 +38,15 @@ export function useEntityListPage<T>(options: UseEntityListPageOptions<T>) {
     setWizardOpen(true)
   }
 
-  const handleEdit = (name: string) => {
-    const entity = find(name)
-    if (!entity) return
-    setEditing(entity)
-    setWizardOpen(true)
-  }
-
-  const handleDelete = (name: string) => {
-    setDeleteTarget(name)
-  }
+  const handleEdit = useCallback(
+    (name: string) => {
+      const entity = find(name)
+      if (!entity) return
+      setEditing(entity)
+      setWizardOpen(true)
+    },
+    [find],
+  )
 
   const confirmDelete = () => {
     if (deleteTarget) {
@@ -68,7 +67,7 @@ export function useEntityListPage<T>(options: UseEntityListPageOptions<T>) {
     setDeleteTarget,
     handleCreate,
     handleEdit,
-    handleDelete,
+    handleDelete: setDeleteTarget,
     confirmDelete,
   }
 }

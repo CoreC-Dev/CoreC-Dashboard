@@ -1,11 +1,12 @@
 import { AlertCircle, ExternalLink, Pencil, Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
 import type React from 'react'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useTransports } from '@/api/hooks'
 import { DependencyDelete } from '@/components/admin/DependencyDelete'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
+import { InventoryCards } from '@/components/admin/InventoryCards'
 import { SeedBlockedBanner } from '@/components/admin/SeedBlockedBanner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,7 @@ import { instancePaths } from '@/lib/instancePaths'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import { useConfigStore } from '@/stores/configStore'
 import type { TransportConfig } from '@/types/config'
+import type { TransportStatus } from '@/types/models'
 
 export const TransportsPage: React.FC = () => {
   const { t } = useTranslation()
@@ -103,7 +105,7 @@ export const TransportsPage: React.FC = () => {
           <h1 className="text-2xl font-bold tracking-tight">{t('transports.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('transports.subtitle')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {showSearch && <EntitySearchBar value={searchQuery} onChange={setSearchQuery} />}
           {dirty && (
             <Button
@@ -175,83 +177,93 @@ export const TransportsPage: React.FC = () => {
               {t('common.noResults', { query: searchQuery }) || `No results for "${searchQuery}"`}
             </p>
           )}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 card-stagger">
-            {filteredConfigTransports.map((tp) => (
-              <Card key={tp.name} className="border-border bg-card card-enter">
-                <CardHeader className="p-4 pb-2">
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center space-x-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
-                        <Send className="w-4 h-4" />
+          <div className="inventory-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <InventoryCards items={filteredConfigTransports}>
+              {(tp) => (
+                <Card className="inventory-config border-border bg-card">
+                  <CardHeader className="p-4 pb-2">
+                    <div className="flex items-start justify-between">
+                      <div className="flex items-center space-x-2.5">
+                        <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                          <Send className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <CardTitle className="text-sm font-semibold">{tp.name}</CardTitle>
+                          <CardDescription className="text-xs font-mono">{tp.type}</CardDescription>
+                          <ConnectionSummary
+                            summary={getTransportConnectionSummary(workingConfig, tp.name)}
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <CardTitle className="text-sm font-semibold">{tp.name}</CardTitle>
-                        <CardDescription className="text-xs font-mono">{tp.type}</CardDescription>
-                        <ConnectionSummary
-                          summary={getTransportConnectionSummary(workingConfig, tp.name)}
-                        />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleEdit(tp.name)}
+                          className="press-icon p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+                          title={t('common.edit')}
+                          aria-label={t('common.edit')}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(tp.name)}
+                          className="press-icon p-2 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
+                          title={t('common.delete')}
+                          aria-label={t('common.delete')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleEdit(tp.name)}
-                        className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
-                        title={t('common.edit')}
-                        aria-label={t('common.edit')}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(tp.name)}
-                        className="p-2 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
-                        title={t('common.delete')}
-                        aria-label={t('common.delete')}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                  </CardHeader>
+                  <CardContent className="p-4 pt-2 space-y-2">
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {tp['batch-size'] !== undefined && (
+                        <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
+                          <span className="text-muted-foreground">{t('settings.batchSize')}</span>
+                          <span className="font-mono font-bold">{tp['batch-size']}</span>
+                        </div>
+                      )}
+                      {tp['flush-interval'] && (
+                        <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
+                          <span className="text-muted-foreground">
+                            {t('settings.flushInterval')}
+                          </span>
+                          <span className="font-mono font-bold">{tp['flush-interval']}</span>
+                        </div>
+                      )}
+                      {tp.fallback && (
+                        <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
+                          <span className="text-muted-foreground">{t('settings.fallback')}</span>
+                          <span className="font-mono truncate max-w-[100px]">{tp.fallback}</span>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="p-4 pt-2 space-y-2">
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    {tp['batch-size'] !== undefined && (
-                      <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
-                        <span className="text-muted-foreground">{t('settings.batchSize')}</span>
-                        <span className="font-mono font-bold">{tp['batch-size']}</span>
-                      </div>
-                    )}
-                    {tp['flush-interval'] && (
-                      <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
-                        <span className="text-muted-foreground">{t('settings.flushInterval')}</span>
-                        <span className="font-mono font-bold">{tp['flush-interval']}</span>
-                      </div>
-                    )}
-                    {tp.fallback && (
-                      <div className="flex items-center justify-between p-1.5 rounded bg-muted/30">
-                        <span className="text-muted-foreground">{t('settings.fallback')}</span>
-                        <span className="font-mono truncate max-w-[100px]">{tp.fallback}</span>
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                  </CardContent>
+                </Card>
+              )}
+            </InventoryCards>
           </div>
         </div>
       )}
 
-      <div className="space-y-3">
-        <div className="flex items-center gap-2">
+      <div className="space-y-3" key={isLoading && !transports.length ? 'loading' : 'runtime'}>
+        <div className="flex min-h-6 items-center gap-2">
           <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
             {t('transports.runtimeSection')}
           </h2>
-          <Badge variant="outline" className="text-xs">
-            {transports.length}
-          </Badge>
+          {isLoading && !transports.length ? (
+            <span className="sr-only" role="status">
+              {t('common.loading')}
+            </span>
+          ) : (
+            <Badge variant="outline" className="text-xs">
+              {transports.length}
+            </Badge>
+          )}
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 card-stagger">
+        <div className="inventory-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {isLoading && transports.length === 0 ? (
             <ListCardsSkeleton className="col-span-full" />
           ) : isError ? (
@@ -283,93 +295,15 @@ export const TransportsPage: React.FC = () => {
               {t('common.noResults', { query: searchQuery })}
             </Card>
           ) : (
-            filteredRuntimeTransports.map((tr) => {
-              const st = ConnStateLabel[tr.state] || ConnStateLabel[0]
-              return (
-                <Card
-                  key={tr.name}
-                  className="relative min-w-0 border-border bg-card card-enter hover:border-primary/40 transition-all group"
-                >
-                  <CardHeader className="p-4 pb-2">
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center space-x-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:scale-105 transition-transform">
-                          <Send className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <CardTitle className="text-sm font-semibold">{tr.name}</CardTitle>
-                          <CardDescription className="text-xs font-mono">{tr.type}</CardDescription>
-                          <ConnectionSummary
-                            summary={getTransportConnectionSummary(parsedConfig, tr.name)}
-                          />
-                        </div>
-                      </div>
-                      <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
-                        <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${st.dotColor}`} />
-                        {t(st.key)}
-                      </Badge>
-                    </div>
-                  </CardHeader>
-
-                  <CardContent className="p-4 pt-2 space-y-3">
-                    <div className="grid grid-cols-3 gap-2 text-center p-2 rounded-lg bg-muted/40 border border-border text-xs">
-                      <div>
-                        <div className="text-muted-foreground text-xs">
-                          {t('transports.published')}
-                        </div>
-                        <div className="font-mono font-bold text-status-running">
-                          {formatNumber(tr.published)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground text-xs">
-                          {t('transports.failed')}
-                        </div>
-                        <div className="font-mono font-bold text-status-error">{tr.failed}</div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground text-xs">
-                          {t('transports.queueSize')}
-                        </div>
-                        <div className="font-mono font-bold">{tr.queue_size}</div>
-                      </div>
-                    </div>
-
-                    <div className="text-xs space-y-1 text-muted-foreground">
-                      <div className="flex items-center justify-between">
-                        <span>{t('transports.commandsReceived')}</span>
-                        <span className="font-mono font-medium text-foreground">
-                          {formatNumber(tr.received)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>{t('transports.droppedCommands')}</span>
-                        <span className="font-mono font-medium text-status-error">
-                          {tr.dropped_commands}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>{t('transports.lastPublished')}</span>
-                        <span className="font-mono text-foreground truncate max-w-[140px]">
-                          {isZeroTime(tr.last_publish)
-                            ? t('transports.never')
-                            : new Date(tr.last_publish).toLocaleTimeString()}
-                        </span>
-                      </div>
-                    </div>
-
-                    <Link
-                      to={paths.transport(tr.name)}
-                      aria-label={`${t('transports.viewDetails')} — ${tr.name}`}
-                      className="min-h-8 flex items-center justify-end text-xs text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
-                    >
-                      <span>{t('transports.viewDetails')}</span>
-                      <ExternalLink className="w-3 h-3 ml-1" />
-                    </Link>
-                  </CardContent>
-                </Card>
-              )
-            })
+            <InventoryCards items={filteredRuntimeTransports}>
+              {(tr) => (
+                <RuntimeTransportCard
+                  tr={tr}
+                  href={paths.transport(tr.name)}
+                  summary={getTransportConnectionSummary(parsedConfig, tr.name)}
+                />
+              )}
+            </InventoryCards>
           )}
         </div>
       </div>
@@ -379,8 +313,91 @@ export const TransportsPage: React.FC = () => {
         onOpenChange={setWizardOpen}
         existingTransport={editingTransport}
       />
-
       <ConfigApplyConfirmationDialog {...applyDialogProps} />
     </div>
   )
 }
+
+const RuntimeTransportCard = memo(function RuntimeTransportCard({
+  tr,
+  href,
+  summary,
+}: {
+  tr: TransportStatus
+  href: string
+  summary: string
+}) {
+  const { t } = useTranslation()
+  const st = ConnStateLabel[tr.state] || ConnStateLabel[0]
+  return (
+    <Card className="inventory-runtime relative min-w-0 border-border bg-card hover:border-primary/40 transition-colors group">
+      <CardHeader className="p-4 pb-2">
+        <div className="flex items-start justify-between">
+          <div className="flex items-center space-x-2.5">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary group-hover:bg-primary/15 transition-colors">
+              <Send className="w-4 h-4" />
+            </div>
+            <div>
+              <CardTitle className="text-sm font-semibold">{tr.name}</CardTitle>
+              <CardDescription className="text-xs font-mono">{tr.type}</CardDescription>
+              <ConnectionSummary summary={summary} />
+            </div>
+          </div>
+          <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
+            <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${st.dotColor}`} />
+            {t(st.key)}
+          </Badge>
+        </div>
+      </CardHeader>
+
+      <CardContent className="p-4 pt-2 space-y-3">
+        <div className="grid grid-cols-3 gap-2 text-center p-2 rounded-lg bg-muted/40 border border-border text-xs">
+          <div>
+            <div className="text-muted-foreground text-xs">{t('transports.published')}</div>
+            <div className="font-mono font-bold text-status-running">
+              {formatNumber(tr.published)}
+            </div>
+          </div>
+          <div>
+            <div className="text-muted-foreground text-xs">{t('transports.failed')}</div>
+            <div className="font-mono font-bold text-status-error">{tr.failed}</div>
+          </div>
+          <div>
+            <div className="text-muted-foreground text-xs">{t('transports.queueSize')}</div>
+            <div className="font-mono font-bold">{tr.queue_size}</div>
+          </div>
+        </div>
+
+        <div className="text-xs space-y-1 text-muted-foreground">
+          <div className="flex items-center justify-between">
+            <span>{t('transports.commandsReceived')}</span>
+            <span className="font-mono font-medium text-foreground">
+              {formatNumber(tr.received)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>{t('transports.droppedCommands')}</span>
+            <span className="font-mono font-medium text-status-error">{tr.dropped_commands}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>{t('transports.lastPublished')}</span>
+            <span className="font-mono text-foreground truncate max-w-[140px]">
+              {isZeroTime(tr.last_publish)
+                ? t('transports.never')
+                : new Date(tr.last_publish).toLocaleTimeString()}
+            </span>
+          </div>
+        </div>
+
+        <Link
+          to={href}
+          aria-label={`${t('transports.viewDetails')} — ${tr.name}`}
+          className="min-h-8 flex items-center justify-end text-xs text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
+        >
+          <span>{t('transports.viewDetails')}</span>
+          <ExternalLink className="w-3 h-3 ml-1" />
+        </Link>
+      </CardContent>
+    </Card>
+  )
+})

@@ -2,7 +2,7 @@
 // driver entry (from the saved config) — type badge, tags-file link,
 // edit/delete actions. Pure/presentational: callbacks injected.
 import { Cpu, Pencil, Trash2 } from 'lucide-react'
-import type React from 'react'
+import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,7 +22,7 @@ export interface ConfigDriverCardProps {
   hasPendingChanges: (name: string) => boolean
 }
 
-export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
+export const ConfigDriverCard = memo(function ConfigDriverCard({
   drv,
   onEdit,
   onDelete,
@@ -30,7 +30,7 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
   isRunning,
   onJumpToRuntime,
   hasPendingChanges,
-}) => {
+}: ConfigDriverCardProps) {
   const { t } = useTranslation()
   return (
     <Card
@@ -39,7 +39,7 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
       role="group"
       aria-label={`${t('drivers.configSection')} — ${drv.name}`}
       tabIndex={-1}
-      className="border-border bg-card card-enter scroll-mt-24"
+      className="inventory-config border-border bg-card scroll-mt-24"
     >
       <CardHeader className="p-4 pb-2">
         <div className="flex items-start justify-between">
@@ -76,11 +76,11 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => onEdit(drv.name)}
-              className="p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+              className="press-icon p-2 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
               title={t('common.edit')}
               aria-label={t('common.edit')}
             >
@@ -89,7 +89,7 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
             <button
               type="button"
               onClick={() => onDelete(drv.name)}
-              className="p-2 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
+              className="press-icon p-2 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
               title={t('common.delete')}
               aria-label={t('common.delete')}
             >
@@ -114,4 +114,4 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
       </CardContent>
     </Card>
   )
-}
+})
