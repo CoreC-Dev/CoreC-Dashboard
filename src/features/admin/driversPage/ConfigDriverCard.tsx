@@ -36,6 +36,9 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
     <Card
       key={drv.name}
       id={`cfg-driver-${drv.name}`}
+      role="group"
+      aria-label={`${t('drivers.configSection')} — ${drv.name}`}
+      tabIndex={-1}
       className="border-border bg-card card-enter scroll-mt-24"
     >
       <CardHeader className="p-4 pb-2">
@@ -54,8 +57,8 @@ export const ConfigDriverCard: React.FC<ConfigDriverCardProps> = ({
                     type="button"
                     onClick={() => onJumpToRuntime(`runtime-driver-${drv.name}`)}
                     title={t('drivers.jumpToRuntime')}
-                    aria-label={`${t('drivers.jumpToRuntime')} — ${drv.name}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-status-running/30 bg-status-running/10 px-2 py-0.5 text-xs text-status-running hover:bg-status-running/20 transition-colors"
+                    aria-label={`${t('drivers.zoneLive')} · ${t('drivers.jumpToRuntime')} — ${drv.name}`}
+                    className="inline-flex min-h-6 items-center gap-1 rounded-full border border-status-running/30 bg-status-running/10 px-2 py-0.5 text-xs text-status-running hover:bg-status-running/20 transition-colors"
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-status-running" />
                     {t('drivers.zoneLive')}

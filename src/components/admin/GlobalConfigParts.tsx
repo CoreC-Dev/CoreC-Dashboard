@@ -1,3 +1,4 @@
+import { Slot } from '@radix-ui/react-slot'
 import { Database, Gauge } from 'lucide-react'
 import type React from 'react'
 import { useId } from 'react'
@@ -34,21 +35,27 @@ export const FieldRow: React.FC<FieldRowProps> = ({
   children,
 }) => {
   const { t } = useTranslation()
+  const autoId = useId()
+  const id = controlId ?? autoId
+  const helpId = help ? `${id}-help` : undefined
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <Label htmlFor={controlId} className="text-xs font-medium">
+        <Label htmlFor={id} className="text-xs font-medium">
           {label}
           {required && <span className="text-destructive"> *</span>}
         </Label>
         <RestartBadge show={restartRequired ?? false} label={t('globalConfig.restartRequired')} />
       </div>
-      {children}
+      {controlId ? (
+        children
+      ) : (
+        <Slot id={id} aria-describedby={helpId}>
+          {children}
+        </Slot>
+      )}
       {help && (
-        <p
-          id={controlId && `${controlId}-help`}
-          className="text-xs text-muted-foreground leading-snug"
-        >
+        <p id={helpId} className="text-xs text-muted-foreground leading-snug">
           {help}
         </p>
       )}
@@ -81,6 +88,7 @@ export const LoggingSection: React.FC<{
   update: (path: string, value: unknown) => void
 }> = ({ global, update }) => {
   const { t } = useTranslation()
+  const id = useId()
   return (
     <div className="space-y-3">
       <SectionHeader
@@ -88,12 +96,20 @@ export const LoggingSection: React.FC<{
         labelKey="globalConfig.sectionLogging"
       />
       <div className={sectionGridCls}>
-        <FieldRow label={t('globalConfig.logLevel')} help={t('globalConfig.logLevelHelp')}>
+        <FieldRow
+          controlId={`${id}-level`}
+          label={t('globalConfig.logLevel')}
+          help={t('globalConfig.logLevelHelp')}
+        >
           <Select
             value={(global['log-level'] as string) ?? 'info'}
             onValueChange={(v) => update('log-level', v)}
           >
-            <SelectTrigger className="h-8 text-xs">
+            <SelectTrigger
+              id={`${id}-level`}
+              aria-describedby={`${id}-level-help`}
+              className="h-8 text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -106,12 +122,20 @@ export const LoggingSection: React.FC<{
           </Select>
         </FieldRow>
 
-        <FieldRow label={t('globalConfig.logFormat')} help={t('globalConfig.logFormatHelp')}>
+        <FieldRow
+          controlId={`${id}-format`}
+          label={t('globalConfig.logFormat')}
+          help={t('globalConfig.logFormatHelp')}
+        >
           <Select
             value={(global['log-format'] as string) || 'text'}
             onValueChange={(v) => update('log-format', v)}
           >
-            <SelectTrigger className="h-8 text-xs">
+            <SelectTrigger
+              id={`${id}-format`}
+              aria-describedby={`${id}-format-help`}
+              className="h-8 text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

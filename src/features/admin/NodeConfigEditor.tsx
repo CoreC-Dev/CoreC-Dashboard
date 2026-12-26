@@ -24,7 +24,7 @@
  */
 import { Info, Network, Workflow } from 'lucide-react'
 import type React from 'react'
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RestartBadge } from '@/components/admin/DetailPageParts'
 import { Badge } from '@/components/ui/badge'
@@ -78,6 +78,8 @@ interface SubscribeEditorProps {
 
 const SubscribeEditor: React.FC<SubscribeEditorProps> = ({ value, onChange }) => {
   const { t } = useTranslation()
+  const id = useId()
+  const composing = useRef(false)
   const [input, setInput] = useState('')
 
   const add = () => {
@@ -94,12 +96,28 @@ const SubscribeEditor: React.FC<SubscribeEditorProps> = ({ value, onChange }) =>
 
   return (
     <div className="space-y-2">
+      <Label id={`${id}-label`} htmlFor={id} className="text-xs font-medium">
+        {t('nodeConfig.subscribe')}
+      </Label>
       <div className="flex gap-2">
         <Input
+          id={id}
+          aria-describedby={value.length ? `${id}-help` : `${id}-help ${id}-empty`}
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          onCompositionStart={() => {
+            composing.current = true
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (
+              e.key === 'Enter' &&
+              !composing.current &&
+              !e.nativeEvent.isComposing &&
+              e.nativeEvent.keyCode !== 229
+            ) {
               e.preventDefault()
               add()
             }
@@ -112,6 +130,7 @@ const SubscribeEditor: React.FC<SubscribeEditorProps> = ({ value, onChange }) =>
           variant="outline"
           size="sm"
           onClick={add}
+          aria-describedby={`${id}-label`}
           disabled={!input.trim()}
           className="h-8 text-xs shrink-0"
         >
@@ -128,8 +147,10 @@ const SubscribeEditor: React.FC<SubscribeEditorProps> = ({ value, onChange }) =>
               {node}
               <button
                 type="button"
+                aria-label={`${t('common.delete')} ${node}`}
+                aria-describedby={`${id}-label`}
                 onClick={() => remove(idx)}
-                className="text-muted-foreground hover:text-destructive"
+                className="size-6 text-muted-foreground hover:text-destructive"
               >
                 ×
               </button>
@@ -138,8 +159,13 @@ const SubscribeEditor: React.FC<SubscribeEditorProps> = ({ value, onChange }) =>
         </div>
       )}
       {value.length === 0 && (
-        <p className="text-xs text-muted-foreground">{t('nodeConfig.subscribeEmpty')}</p>
+        <p id={`${id}-empty`} className="text-xs text-muted-foreground">
+          {t('nodeConfig.subscribeEmpty')}
+        </p>
       )}
+      <p id={`${id}-help`} className="text-xs text-muted-foreground leading-snug">
+        {t('nodeConfig.subscribeHelp')}
+      </p>
     </div>
   )
 }
@@ -151,6 +177,7 @@ export const NodeConfigEditor: React.FC = () => {
   const resetToEmpty = useConfigStore((s) => s.resetToEmpty)
   const dirty = useConfigStore((s) => s.dirty)
 
+  const id = useId()
   const [expanded, setExpanded] = useState(true)
 
   if (!workingConfig) {
@@ -188,7 +215,7 @@ export const NodeConfigEditor: React.FC = () => {
         <div className="flex items-center justify-between">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
             <Workflow className="w-4 h-4 text-primary" />
-            <span>{t('nodeConfig.title')}</span>
+            <span id={`${id}-title`}>{t('nodeConfig.title')}</span>
             <RestartBadge label={t('nodeConfig.restartRequired')} />
             {dirty && (
               <Badge
@@ -203,6 +230,10 @@ export const NodeConfigEditor: React.FC = () => {
             variant="ghost"
             size="sm"
             className="h-7 text-xs"
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={`${id}-fields`}
+            aria-describedby={`${id}-title`}
             onClick={() => setExpanded((e) => !e)}
           >
             {expanded ? t('common.collapse') : t('common.expand')}
@@ -211,19 +242,23 @@ export const NodeConfigEditor: React.FC = () => {
         <CardDescription className="text-xs">{t('nodeConfig.desc')}</CardDescription>
       </CardHeader>
 
-      {expanded && (
+      <div id={`${id}-fields`} hidden={!expanded}>
         <CardContent className="p-4 pt-0 space-y-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Label className="text-xs font-medium">{t('nodeConfig.nodeId')}</Label>
+              <Label htmlFor={`${id}-node`} className="text-xs font-medium">
+                {t('nodeConfig.nodeId')}
+              </Label>
             </div>
             <Input
+              id={`${id}-node`}
+              aria-describedby={hasNodeId ? `${id}-node-help` : `${id}-node-help ${id}-disabled`}
               value={node.id ?? ''}
               onChange={(e) => updateNodeField('id', e.target.value || undefined)}
               placeholder="e.g. factory-collector-01"
               className="h-8 text-xs font-mono"
             />
-            <p className="text-xs text-muted-foreground leading-snug">
+            <p id={`${id}-node-help`} className="text-xs text-muted-foreground leading-snug">
               {t('nodeConfig.nodeIdHelp')}
             </p>
           </div>
@@ -231,7 +266,7 @@ export const NodeConfigEditor: React.FC = () => {
           {!hasNodeId && (
             <div className="flex items-start gap-2 rounded-lg border border-status-queued/30 bg-status-queued/10 p-3 text-xs text-status-queued dark:text-status-queued">
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>
+              <div id={`${id}-disabled`}>
                 <div className="font-medium">{t('nodeConfig.autoDiscoveryDisabled')}</div>
                 <p className="text-xs mt-0.5">{t('nodeConfig.autoDiscoveryDisabledDesc')}</p>
               </div>
@@ -240,13 +275,13 @@ export const NodeConfigEditor: React.FC = () => {
 
           {hasNodeId && (
             <div className="space-y-3 p-3 rounded-lg bg-muted/30 border border-border">
-              <div className="space-y-2">
-                <Label className="text-xs font-medium">{t('nodeConfig.role')}</Label>
+              <fieldset className="min-w-0 space-y-2">
+                <legend className="text-xs font-medium">{t('nodeConfig.role')}</legend>
                 <div className="grid grid-cols-2 gap-2">
                   {ROLE_META.map((meta) => (
                     <label
                       key={meta.role}
-                      htmlFor={`role-${meta.role}`}
+                      htmlFor={`${id}-role-${meta.role}`}
                       className={cn(
                         'flex flex-col gap-1 rounded-lg border p-2.5 cursor-pointer transition-all',
                         currentRole === meta.role
@@ -254,50 +289,57 @@ export const NodeConfigEditor: React.FC = () => {
                           : 'border-border hover:border-primary/40 hover:bg-accent/30',
                       )}
                     >
-                      <div className="flex items-center gap-2">
+                      <span className="flex items-center gap-2">
                         <input
                           type="radio"
-                          id={`role-${meta.role}`}
-                          name="node-role"
+                          id={`${id}-role-${meta.role}`}
+                          name={`${id}-role`}
+                          aria-labelledby={`${id}-${meta.role}-label`}
+                          aria-describedby={`${id}-${meta.role}-desc`}
                           value={meta.role}
                           checked={currentRole === meta.role}
                           onChange={() => updateNodeField('role', meta.role)}
                           className="h-3.5 w-3.5"
                         />
-                        <span className="text-xs font-medium">{t(meta.labelKey)}</span>
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-snug ml-5">
+                        <span id={`${id}-${meta.role}-label`} className="text-xs font-medium">
+                          {t(meta.labelKey)}
+                        </span>
+                      </span>
+                      <span
+                        id={`${id}-${meta.role}-desc`}
+                        className="text-xs text-muted-foreground leading-snug ml-5"
+                      >
                         {t(meta.descKey)}
-                      </p>
+                      </span>
                     </label>
                   ))}
                 </div>
-              </div>
+              </fieldset>
 
               {showSubscribe && (
-                <div className="space-y-1.5 pt-2 border-t border-border/40">
-                  <Label className="text-xs font-medium">{t('nodeConfig.subscribe')}</Label>
+                <div className="pt-2 border-t border-border/40">
                   <SubscribeEditor
                     value={node.subscribe ?? []}
                     onChange={(val) =>
                       updateNodeField('subscribe', val.length > 0 ? val : undefined)
                     }
                   />
-                  <p className="text-xs text-muted-foreground leading-snug">
-                    {t('nodeConfig.subscribeHelp')}
-                  </p>
                 </div>
               )}
 
               <div className="space-y-1 pt-2 border-t border-border/40">
-                <Label className="text-xs font-medium">{t('nodeConfig.topicPrefix')}</Label>
+                <Label htmlFor={`${id}-prefix`} className="text-xs font-medium">
+                  {t('nodeConfig.topicPrefix')}
+                </Label>
                 <Input
+                  id={`${id}-prefix`}
+                  aria-describedby={`${id}-prefix-help ${id}-preview`}
                   value={node['topic-prefix'] ?? ''}
                   onChange={(e) => updateNodeField('topic-prefix', e.target.value || undefined)}
                   placeholder="topo"
                   className="h-8 text-xs font-mono"
                 />
-                <p className="text-xs text-muted-foreground leading-snug">
+                <p id={`${id}-prefix-help`} className="text-xs text-muted-foreground leading-snug">
                   {t('nodeConfig.topicPrefixHelp')}
                 </p>
               </div>
@@ -305,7 +347,7 @@ export const NodeConfigEditor: React.FC = () => {
           )}
 
           {hasNodeId && (
-            <div className="rounded-md border border-border bg-muted/20 p-3">
+            <div id={`${id}-preview`} className="rounded-md border border-border bg-muted/20 p-3">
               <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">
                 {t('nodeConfig.topicPreview')}
               </div>
@@ -315,7 +357,7 @@ export const NodeConfigEditor: React.FC = () => {
             </div>
           )}
         </CardContent>
-      )}
+      </div>
     </Card>
   )
 }

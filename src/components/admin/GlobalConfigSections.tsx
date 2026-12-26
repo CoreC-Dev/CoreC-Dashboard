@@ -1,5 +1,6 @@
 import { Bug, Cpu, Network, RotateCcw } from 'lucide-react'
 import type React from 'react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   detailsGridCls,
@@ -209,6 +210,7 @@ export const EngineSection: React.FC<{
   update: (path: string, value: unknown) => void
 }> = ({ engine, update }) => {
   const { t } = useTranslation()
+  const policyId = useId()
   return (
     <div className="space-y-3">
       <SectionHeader
@@ -330,6 +332,7 @@ export const EngineSection: React.FC<{
         </FieldRow>
 
         <FieldRow
+          controlId={policyId}
           label={t('globalConfig.engineOnBadQuality')}
           help={t('globalConfig.engineOnBadQualityHelp')}
           restartRequired
@@ -338,7 +341,11 @@ export const EngineSection: React.FC<{
             value={(engine['on-bad-quality'] as string) ?? 'publish'}
             onValueChange={(v) => update('engine.on-bad-quality', v)}
           >
-            <SelectTrigger className="h-8 text-xs">
+            <SelectTrigger
+              id={policyId}
+              aria-describedby={`${policyId}-help`}
+              className="h-8 text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

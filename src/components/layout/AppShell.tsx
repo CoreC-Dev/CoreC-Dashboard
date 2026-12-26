@@ -1,153 +1,188 @@
 import { Menu } from 'lucide-react'
 import type React from 'react'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { AlertStreamProvider } from '@/components/layout/AlertStreamProvider'
 import { CommandPalette } from '@/components/layout/CommandPalette'
+import { siteHost, usePageLabel } from '@/components/layout/RouteIdentity'
 import { SidebarNav } from '@/components/layout/SidebarNav'
 import { streamBadgeTone } from '@/components/layout/StreamStatusBadge'
 import { StreamStatusBanner } from '@/components/layout/StreamStatusBanner'
 import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { useSidebarState } from '@/components/layout/useSidebarState'
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { DialogScope } from '@/components/ui/dialog-scope'
+import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { useConnection } from '@/contexts/ConnectionContext'
 import { cn } from '@/lib/cn'
 import { deriveAggregate, useWsStatusStore } from '@/stores/wsStatusStore'
 
-// Admin-only config seeding: the YAML parser + /configs/raw request are not
-// needed on monitor/home routes, so the whole chain stays in a lazy chunk.
+// Monitor routes don't need the YAML parser or a /configs/raw request.
 const AdminConfigSeed = lazy(() =>
   import('@/components/layout/AdminConfigSeed').then((m) => ({ default: m.AdminConfigSeed })),
 )
 
-export const AppShell: React.FC = () => {
+export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant }) => {
   const { t } = useTranslation()
-  const location = useLocation()
+  const { pathname } = useLocation()
+  const { instance } = useConnection()
+  const page = usePageLabel()
+  const host = instance ? siteHost(instance.baseUrl) : ''
+  const site = instance ? [instance.name, host].filter(Boolean).join(' · ') : ''
   const aggregate = useWsStatusStore((s) => deriveAggregate(s.streams))
   const tone = streamBadgeTone(aggregate)
   const { isMobile, collapsed, setCollapsed, mobileOpen, setMobileOpen } = useSidebarState()
+  const main = useRef<HTMLElement>(null)
+  const menu = useRef<HTMLButtonElement>(null)
+  const previousPath = useRef(pathname)
+  const drawerPath = useRef(pathname)
 
-  // Main content area — shared by mobile (full-width) and desktop (inside the centered group)
-  const mainArea = (
-    <div className="flex-1 flex flex-col min-w-0 overflow-hidden h-full">
-      {/* Mobile-only topbar with hamburger, brand, and connection status */}
-      {isMobile && (
-        <header className="flex items-center justify-between px-4 py-3 shrink-0 gap-3">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className="flex items-center justify-center w-11 h-11 rounded-xl bg-card border border-border shadow-sm text-muted-foreground hover:text-foreground hover:shadow-md transition-all duration-200 shrink-0"
-            aria-label={t('aria.openMenu')}
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <Link to="/" className="flex items-center shrink-0" aria-label={t('aria.corecHome')}>
-            <img src="/logo-animated.svg" alt="CoreC" className="w-8 h-8 shrink-0" />
-          </Link>
-          <span
-            role="status"
-            className={cn(
-              'w-2.5 h-2.5 rounded-full shrink-0 ml-auto transition-colors duration-300',
-              tone.dot,
-            )}
-            aria-label={t(tone.labelKey)}
-          />
-        </header>
-      )}
-
-      {/* Content — floating white rounded card. The card itself FITS THE
-           WINDOW and never scrolls; page content scrolls in its own pane
-           inside it (the keyed page-enter wrapper below). The live-stream
-           status lives in the sidebar under the brand mark (app chrome),
-           so it never rides along with page content. */}
-      <main className="flex-1 min-h-0 flex flex-col">
-        <div className="w-full p-2 md:py-4 md:px-0 flex-1 flex flex-col min-h-0">
-          {/* Page-level stream banner — surfaces disconnected / gave-up /
-               rate-limited states with a retry entry point for rejected
-               streams. Mounted on EVERY instance route: on admin pages the
-               AppShell-level /logs alert stream is live, and
-               write-control/config pages are exactly where a silent dead
-               socket hurts most. Renders nothing when healthy. */}
-          <StreamStatusBanner />
-          <div
-            className="bg-card rounded-3xl squircle px-5 py-5 md:px-10 md:py-9 flex-1 min-h-0 flex flex-col overflow-hidden border border-border/40"
-            style={{ boxShadow: 'var(--shadow-card)' }}
-          >
-            {/* Scroll pane — content cards live and scroll INSIDE the
-                 fixed card. scrollbar-gutter:stable keeps the pane width
-                 steady when content grows past the fold. */}
-            <div
-              key={location.pathname}
-              className="page-enter flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
-            >
-              <Outlet />
-            </div>
-          </div>
-        </div>
-      </main>
-    </div>
-  )
+  useLayoutEffect(() => {
+    if (previousPath.current !== pathname) {
+      previousPath.current = pathname
+      main.current?.focus({ preventScroll: true })
+    }
+  }, [pathname])
 
   return (
-    <div className="h-dvh w-full bg-background text-foreground overflow-hidden relative">
-      {/* Instance-level alert subscription: keeps the /logs
-           warn/error stream, sound, browser notifications, and the sidebar
-           badge alive on EVERY route of the instance. Behavior-only
-           provider; renders nothing. */}
-      <AlertStreamProvider />
-      {location.pathname.includes('/admin') && (
-        <Suspense fallback={null}>
-          <AdminConfigSeed />
-        </Suspense>
-      )}
-      {/* Subtle decorative gradient orb */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div
-          className="absolute -top-40 -right-40 w-[600px] h-[600px] rounded-full opacity-[0.03]"
-          style={{ background: 'radial-gradient(circle, hsl(var(--primary)) 0%, transparent 70%)' }}
-        />
-      </div>
-
-      {/* Route progress bar — composited transform, no layout thrash */}
-      <TopProgressBar />
-
-      {/* Mobile sidebar — Radix Dialog-based sheet */}
-      {isMobile && (
-        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-          <SheetContent
-            side="left"
-            className="py-4 px-3"
-            style={{ boxShadow: 'var(--shadow-panel)' }}
-          >
-            <SheetTitle>{t('aria.navigation')}</SheetTitle>
-            <div className="flex flex-col gap-3 overflow-y-auto flex-1 min-h-0">
-              <SidebarNav collapsed={collapsed} setCollapsed={setCollapsed} isMobile={isMobile} />
-            </div>
-          </SheetContent>
-        </Sheet>
-      )}
-
-      {/* Desktop: centered group — sidebar hugs the content card, symmetric blank on both sides */}
-      {!isMobile ? (
-        <div
-          className="h-full mx-auto flex gap-4 py-4 px-4"
-          style={{ maxWidth: `calc(${collapsed ? 72 : 220}px + 1448px)` }}
+    <DialogScope.Provider value={site ? `${t('shell.site', { site })} · ${page}` : ''}>
+      <div className="h-dvh w-full bg-background text-foreground overflow-hidden relative">
+        <button
+          type="button"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-1/2 focus:-translate-x-1/2 focus:z-40 focus:rounded-lg focus:bg-card focus:p-3"
+          onClick={() => main.current?.focus()}
         >
-          <aside
-            className={cn(
-              'sidebar-transition shrink-0 flex flex-col py-4',
-              collapsed ? 'w-[72px] px-2 gap-2.5 items-center' : 'w-[220px] px-3 gap-2.5',
-            )}
-          >
-            <SidebarNav collapsed={collapsed} setCollapsed={setCollapsed} isMobile={isMobile} />
-          </aside>
-          {mainArea}
+          {t('shell.skip')}
+        </button>
+        <AlertStreamProvider />
+        {pathname.includes('/admin/') && (
+          <Suspense fallback={null}>
+            <AdminConfigSeed />
+          </Suspense>
+        )}
+        <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+          <div
+            className="absolute -top-40 -right-40 w-[600px] h-[600px] rounded-full opacity-[0.03]"
+            style={{
+              background: 'radial-gradient(circle, hsl(var(--primary)) 0%, transparent 70%)',
+            }}
+          />
         </div>
-      ) : (
-        mainArea
-      )}
+        <TopProgressBar />
 
-      <CommandPalette />
-    </div>
+        {isMobile && (
+          <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+            <SheetContent
+              side="left"
+              aria-describedby={undefined}
+              className="py-4 px-3 max-w-full"
+              style={{ boxShadow: 'var(--shadow-panel)' }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault()
+                const target = pathname === drawerPath.current ? menu : main
+                target.current?.focus()
+              }}
+            >
+              <SheetTitle>{t('aria.navigation')}</SheetTitle>
+              <SheetClose className="self-end rounded-lg px-3 py-2 text-sm hover:bg-muted">
+                {t('common.close')}
+              </SheetClose>
+              <div className="flex flex-col gap-3 overflow-y-auto flex-1 min-h-0">
+                <SidebarNav collapsed={collapsed} setCollapsed={setCollapsed} isMobile />
+              </div>
+            </SheetContent>
+          </Sheet>
+        )}
+
+        <div
+          className="h-full mx-auto flex gap-4 md:p-4"
+          style={{ maxWidth: `calc(${collapsed ? 80 : 220}px + 1448px)` }}
+        >
+          {!isMobile && (
+            <aside
+              className={cn(
+                'sidebar-transition shrink-0 flex flex-col py-2 gap-2 overflow-y-auto',
+                collapsed ? 'w-[80px] px-2 items-center' : 'w-[220px] px-3',
+              )}
+            >
+              <SidebarNav collapsed={collapsed} setCollapsed={setCollapsed} isMobile={false} />
+            </aside>
+          )}
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden h-full">
+            <header className="flex items-center-safe px-2 pt-2 md:pt-0 shrink-0 gap-2 max-h-[28dvh] overflow-y-auto">
+              {isMobile && (
+                <>
+                  <button
+                    ref={menu}
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={mobileOpen}
+                    aria-label={t('aria.openMenu')}
+                    onClick={() => {
+                      drawerPath.current = pathname
+                      setMobileOpen(true)
+                    }}
+                    className="grid place-items-center size-11 rounded-xl bg-card border border-border shrink-0"
+                  >
+                    <Menu className="size-5" />
+                  </button>
+                  <Link
+                    to="/"
+                    className="hidden min-[380px]:block shrink-0"
+                    aria-label={t('aria.corecHome')}
+                  >
+                    <img src="/logo-animated.svg" alt="CoreC" className="size-8" />
+                  </Link>
+                </>
+              )}
+              <div className="flex-1 min-w-0 text-sm [overflow-wrap:anywhere]">
+                <div className="font-semibold">
+                  <bdi>{instance?.name}</bdi>{' '}
+                  <span className="text-xs font-normal text-muted-foreground">{host}</span>
+                </div>
+                <div>{page}</div>
+              </div>
+              {!isMobile && (
+                <span className="text-xs text-muted-foreground" aria-hidden>
+                  {t(tone.labelKey)}
+                </span>
+              )}
+              {assistant}
+            </header>
+            {isMobile && (
+              <div
+                role="status"
+                className="flex items-center gap-2 px-3 pt-1 text-xs text-muted-foreground"
+              >
+                <span aria-hidden className={cn('size-2.5 rounded-full shrink-0', tone.dot)} />
+                {t(tone.labelKey)}
+              </div>
+            )}
+            <main className="flex-1 min-h-0 flex flex-col">
+              <div className="w-full p-2 md:py-3 md:px-0 flex-1 flex flex-col min-h-0">
+                <div className="shrink-0 max-h-[30dvh] overflow-y-auto">
+                  <StreamStatusBanner />
+                </div>
+                <div
+                  className="bg-card rounded-3xl squircle p-3 sm:p-5 lg:px-10 lg:py-9 flex-1 min-h-0 flex flex-col overflow-hidden border border-border/40"
+                  style={{ boxShadow: 'var(--shadow-card)' }}
+                >
+                  <section
+                    key={pathname}
+                    ref={main}
+                    aria-label={page}
+                    tabIndex={-1}
+                    className="page-enter flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
+                  >
+                    <Outlet />
+                  </section>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+        <CommandPalette />
+      </div>
+    </DialogScope.Provider>
   )
 }

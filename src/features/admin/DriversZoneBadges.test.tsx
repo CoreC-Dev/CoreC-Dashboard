@@ -135,6 +135,7 @@ describe('dual-zone badges and cross-links', () => {
       )
     })
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+    expect(configCard).toHaveFocus()
 
     // …and the config card's Live badge jumps to the runtime card.
     const runtimeCard = document.getElementById('runtime-driver-plc-live')
@@ -143,6 +144,15 @@ describe('dual-zone badges and cross-links', () => {
       fireEvent.click(screen.getByRole('button', { name: /Jump to the runtime card — plc-live/ }))
     })
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(2)
+    expect(runtimeCard).toHaveFocus()
+    expect(runtimeCard?.querySelector('a button, button a, [role="button"] button')).toBeNull()
+    const link = screen.getByRole('link', { name: `${i18n.t('drivers.viewDetails')} — plc-live` })
+    expect(link).toHaveAttribute('href', '/corec/inst-1/admin/drivers/plc-live')
+    const tags = screen.getByRole('button', { name: `${i18n.t('drivers.viewTags')} — plc-live` })
+    expect(tags.parentElement).toBe(link.parentElement)
+    expect(
+      screen.getByRole('button', { name: /^Live · Jump to the runtime card — plc-live/ }),
+    ).toBeVisible()
   })
 
   it('a driver removed from the working config keeps its runtime card flagged pending', async () => {

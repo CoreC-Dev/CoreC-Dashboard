@@ -104,7 +104,9 @@ describe('ConnectionGate loading state', () => {
   it('renders the loading fallback while connecting', () => {
     mockConnection.isConnecting = true
     renderGateAt('/corec/inst-1/monitor/dashboard')
-    expect(screen.getByRole('status', { name: 'Loading...' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Loading...' })).toHaveTextContent(
+      'Alpha · Dashboard',
+    )
     expect(screen.queryByText('APP')).toBeNull()
   })
 })

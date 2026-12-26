@@ -1,6 +1,6 @@
 import { ArrowLeft, Download, Globe, Palette, Trash2, Upload } from 'lucide-react'
 import type React from 'react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { ProviderSettings } from '@/components/admin/AssistantSettingsSection'
@@ -33,6 +33,8 @@ import { THEME_I18N_KEYS, THEME_VARIANTS, type ThemeMode, useThemeStore } from '
 export const GlobalSettingsPage: React.FC = () => {
   const { t } = useTranslation()
   const { theme, setTheme } = useThemeStore()
+  const themeId = useId()
+  const languageId = useId()
   const clearAll = useInstanceStore((s) => s.clearAll)
   const instanceCount = useInstanceStore((s) => s.instances.length)
   const rememberSecrets = useInstanceStore((s) => s.rememberSecrets)
@@ -62,7 +64,7 @@ export const GlobalSettingsPage: React.FC = () => {
               <ArrowLeft className="w-4 h-4" />
             </Link>
           </Button>
-          <span className="font-semibold">{t('settings.title')}</span>
+          <h1 className="font-semibold">{t('settings.title')}</h1>
         </div>
       </header>
 
@@ -74,9 +76,9 @@ export const GlobalSettingsPage: React.FC = () => {
           </div>
 
           <div className="space-y-2">
-            <Label>{t('settings.themeMode')}</Label>
+            <Label htmlFor={themeId}>{t('settings.themeMode')}</Label>
             <Select value={theme} onValueChange={(v) => setTheme(v as ThemeMode)}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger id={themeId} aria-describedby={`${themeId}-help`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -88,16 +90,22 @@ export const GlobalSettingsPage: React.FC = () => {
                 ))}
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">{t('settings.themeModeDesc')}</p>
+            <p id={`${themeId}-help`} className="text-xs text-muted-foreground">
+              {t('settings.themeModeDesc')}
+            </p>
           </div>
 
           <div className="space-y-2">
-            <Label>{t('settings.interfaceLanguage')}</Label>
+            <Label htmlFor={languageId}>{t('settings.interfaceLanguage')}</Label>
             <Select
               value={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
               onValueChange={(v) => setLocale(v)}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger
+                id={languageId}
+                aria-describedby={`${languageId}-help`}
+                className="w-full"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -105,7 +113,9 @@ export const GlobalSettingsPage: React.FC = () => {
                 <SelectItem value="en">{t('settings.english')}</SelectItem>
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">{t('settings.interfaceLanguageDesc')}</p>
+            <p id={`${languageId}-help`} className="text-xs text-muted-foreground">
+              {t('settings.interfaceLanguageDesc')}
+            </p>
           </div>
         </section>
 

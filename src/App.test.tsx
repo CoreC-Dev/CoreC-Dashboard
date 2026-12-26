@@ -35,14 +35,16 @@ vi.hoisted(() => {
 // The shell chrome (nav, alert stream, palette) is covered by its own
 // tests; here only the mount wiring matters.
 vi.mock('@/components/layout/AppShell', () => ({
-  AppShell: () => <div data-testid="app-shell" />,
+  AppShell: ({ assistant }: { assistant: React.ReactNode }) => (
+    <div data-testid="app-shell">{assistant}</div>
+  ),
 }))
 
 // Skip the connection probe: the gate renders its children directly.
 vi.mock('@/contexts/ConnectionContext', () => ({
   ConnectionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useConnection: () => ({
-    instance: null,
+    instance: useInstanceStore.getState().instances[0],
     isConnected: true,
     isConnecting: false,
     error: null,
@@ -95,6 +97,41 @@ async function renderAt(hash: string) {
     render(<App />)
   })
 }
+
+describe('App route identity', () => {
+  it('distinguishes detail, site and language without query parameters', async () => {
+    await renderAt('#/corec/inst_a/admin/drivers/PLC%20A?filter=private')
+    expect(document.title).toBe('Southbound Drivers · PLC A — Alpha — CoreC Dashboard')
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN')
+    })
+    expect(document.title).toBe('南向驱动 · PLC A — Alpha — CoreC Dashboard')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    await act(async () => {
+      await i18n.changeLanguage('en')
+    })
+    expect(document.documentElement.lang).toBe('en')
+  })
+
+  it('does not connect or silently redirect a missing instance', async () => {
+    await renderAt('#/corec/missing/admin/write?tag=private')
+    expect(screen.queryByTestId('app-shell')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Instance not found' })).toBeVisible()
+    expect(screen.getByRole('link', { name: /Alpha/ })).toHaveAttribute(
+      'href',
+      '#/corec/inst_a/monitor/dashboard',
+    )
+    expect(window.location.hash).toBe('#/corec/missing/admin/write?tag=private')
+    expect(document.title).toBe('Instance not found — CoreC Dashboard')
+  })
+
+  it('explains an unknown page and offers an exit even without saved sites', async () => {
+    useInstanceStore.setState({ instances: [] })
+    await renderAt('#/retired')
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Back to instances' })).toHaveAttribute('href', '#/')
+  })
+})
 
 describe('App assistant mount', () => {
   it('mounts exactly one assistant entry on the monitor route', async () => {

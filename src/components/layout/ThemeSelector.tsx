@@ -28,7 +28,11 @@ export const ThemeSelector: React.FC<ThemeSelectorProps> = ({ eff }) => {
 
   const handleThemeChange = (newTheme: string) => {
     const btn = themeTriggerRef.current
-    if (!btn || !document.startViewTransition) {
+    if (
+      !btn ||
+      !document.startViewTransition ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
       setTheme(newTheme as typeof theme)
       return
     }
@@ -65,7 +69,8 @@ export const ThemeSelector: React.FC<ThemeSelectorProps> = ({ eff }) => {
               ? 'w-9 h-9 rounded-full'
               : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
           )}
-          aria-label={t('aria.selectTheme')}
+          aria-label={`${t('aria.selectTheme')} — ${t(THEME_I18N_KEYS[theme])}`}
+          title={t('aria.selectTheme')}
         >
           {resolvedTheme === 'dark' ? (
             <Moon className="w-[18px] h-[18px] shrink-0 icon-morph" />

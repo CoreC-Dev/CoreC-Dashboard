@@ -64,7 +64,7 @@ function openImportWith(text: string) {
   renderPage()
   fireEvent.click(screen.getByRole('button', { name: 'Import' }))
   const dialog = screen.getByRole('dialog')
-  const textarea = within(dialog).getByLabelText('Import Instance Configs')
+  const textarea = within(dialog).getByRole('textbox', { name: i18n.t('instances.importOrPaste') })
   fireEvent.change(textarea, { target: { value: text } })
   return dialog
 }
@@ -78,6 +78,15 @@ const VALID_INSTANCES_JSON = JSON.stringify([
   { id: 'inst_new1', name: 'New One', baseUrl: 'http://one', secret: 's' },
   { id: 'inst_new2', name: 'New Two', baseUrl: 'http://two', secret: 's' },
 ])
+
+it('connects preference labels and help to the keyboard triggers', () => {
+  renderPage()
+  for (const field of ['themeMode', 'interfaceLanguage']) {
+    const trigger = screen.getByRole('combobox', { name: i18n.t(`settings.${field}`) })
+    expect(trigger).toHaveAccessibleDescription(i18n.t(`settings.${field}Desc`))
+    expect(screen.getByLabelText(i18n.t(`settings.${field}`))).toBe(trigger)
+  }
+})
 
 describe('GlobalSettingsPage import dialog', () => {
   // 15s: mount + Radix dialog + paste/paste-submit lands within ~100ms of the
@@ -186,7 +195,7 @@ describe('GlobalSettingsPage shared import UI', () => {
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText('Drop JSON file here, or')).toBeInTheDocument()
     expect(within(dialog).getByText('Browse file')).toBeInTheDocument()
-    expect(within(dialog).getByLabelText('Import Instance Configs')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(i18n.t('instances.importOrPaste'))).toBeInTheDocument()
   })
 })
 

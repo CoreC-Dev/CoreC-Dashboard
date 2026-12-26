@@ -4,8 +4,7 @@
  * Standard pattern: a `Form` root holds the RHF form instance (wired to a zod
  * resolver), and `FormField` + `FormItem`/`FormLabel`/`FormControl`/
  * `FormMessage` render each field with automatic error display.
- *
- * Used by InstanceDialog (instance add/edit form).
+ * The direct child of `FormControl` must forward the slot props to the input.
  */
 
 import type * as LabelPrimitive from '@radix-ui/react-label'
@@ -63,14 +62,15 @@ const useFormField = () => {
     id,
     name: fieldContext.name,
     formItemId: `${id}-form-item`,
-    formDescriptionId: `${id}-form-item-description`,
-    formMessageId: `${id}-form-item-message`,
+    describedBy: itemContext.descriptions.join(' ') || undefined,
     ...fieldState,
   }
 }
 
 type FormItemContextValue = {
   id: string
+  descriptions: string[]
+  setDescriptions: React.Dispatch<React.SetStateAction<string[]>>
 }
 
 const FormItemContext = React.createContext<FormItemContextValue>({} as FormItemContextValue)
@@ -78,8 +78,9 @@ const FormItemContext = React.createContext<FormItemContextValue>({} as FormItem
 const FormItem = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => {
     const id = React.useId()
+    const [descriptions, setDescriptions] = React.useState<string[]>([])
     return (
-      <FormItemContext.Provider value={{ id }}>
+      <FormItemContext.Provider value={{ id, descriptions, setDescriptions }}>
         <div ref={ref} className={cn('space-y-2', className)} {...props} />
       </FormItemContext.Provider>
     )
@@ -107,12 +108,12 @@ const FormControl = React.forwardRef<
   React.ElementRef<typeof Slot>,
   React.ComponentPropsWithoutRef<typeof Slot>
 >(({ ...props }, ref) => {
-  const { error, formItemId, formDescriptionId, formMessageId } = useFormField()
+  const { error, formItemId, describedBy } = useFormField()
   return (
     <Slot
       ref={ref}
       id={formItemId}
-      aria-describedby={!error ? `${formDescriptionId}` : `${formDescriptionId} ${formMessageId}`}
+      aria-describedby={describedBy}
       aria-invalid={!!error}
       {...props}
     />
@@ -120,11 +121,23 @@ const FormControl = React.forwardRef<
 })
 FormControl.displayName = 'FormControl'
 
+function useDescriptionId(explicit: string | undefined, visible: boolean) {
+  const generated = React.useId()
+  const id = explicit ?? generated
+  const { setDescriptions } = React.useContext(FormItemContext)
+  React.useLayoutEffect(() => {
+    if (!visible) return
+    setDescriptions((ids) => [...ids, id])
+    return () => setDescriptions((ids) => ids.filter((value) => value !== id))
+  }, [id, visible, setDescriptions])
+  return id
+}
+
 const FormDescription = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, ...props }, ref) => {
-  const { formDescriptionId } = useFormField()
+  const formDescriptionId = useDescriptionId(props.id, true)
   return (
     <p
       ref={ref}
@@ -140,12 +153,14 @@ const FormMessage = React.forwardRef<
   HTMLParagraphElement,
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, children, ...props }, ref) => {
-  const { error, formMessageId } = useFormField()
-  const body = error ? String(error.message) : children
+  const { error } = useFormField()
+  const body = error?.message || children
+  const formMessageId = useDescriptionId(props.id, !!body)
   if (!body) return null
   return (
     <p
       ref={ref}
+      role={error ? 'alert' : undefined}
       id={formMessageId}
       className={cn('text-xs font-medium text-destructive', className)}
       {...props}

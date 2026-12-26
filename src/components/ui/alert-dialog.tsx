@@ -2,6 +2,7 @@ import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
 import type { VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { buttonVariants } from '@/components/ui/button'
+import { DialogScopeLabel } from '@/components/ui/dialog-scope'
 import { cn } from '@/lib/cn'
 
 const AlertDialog = AlertDialogPrimitive.Root
@@ -25,17 +26,21 @@ AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName
 const AlertDialogContent = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className, ...props }, ref) => (
+>(({ className, children, ...props }, ref) => (
   <AlertDialogPortal>
     <AlertDialogOverlay />
     <AlertDialogPrimitive.Content
       ref={ref}
       className={cn(
         'fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] sm:w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-5 sm:p-6 shadow-[var(--shadow-panel)] squircle dialog-motion sm:rounded-3xl',
+        'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain scroll-pt-14 grid-cols-1 [overflow-wrap:anywhere]',
         className,
       )}
       {...props}
-    />
+    >
+      <DialogScopeLabel sticky />
+      {children}
+    </AlertDialogPrimitive.Content>
   </AlertDialogPortal>
 ))
 AlertDialogContent.displayName = AlertDialogPrimitive.Content.displayName
@@ -47,7 +52,10 @@ AlertDialogHeader.displayName = 'AlertDialogHeader'
 
 const AlertDialogFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
-    className={cn('flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2', className)}
+    className={cn(
+      'flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end sm:space-x-2',
+      className,
+    )}
     {...props}
   />
 )

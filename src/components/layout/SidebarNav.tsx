@@ -44,7 +44,7 @@ const AlertsNavBadge: React.FC = () => {
       aria-label={t('alerts.unreadBadgeAria', { count })}
       className={cn(
         'absolute min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-[18px] text-center',
-        'bg-status-error text-white shadow-sm pointer-events-none',
+        'bg-destructive text-destructive-foreground shadow-sm pointer-events-none',
         // Top-right corner: hugs the icon circle when collapsed, the row's
         // right edge when expanded.
         '-top-1 -right-1.5',
@@ -126,8 +126,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
         title={eff ? t(item.labelKey) : undefined}
       >
         <Icon className="w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover:scale-110" />
-        {!eff && (
-          <span className="text-sm font-medium truncate text-left flex-1">{t(item.labelKey)}</span>
+        {eff ? (
+          <span className="sr-only">{t(item.labelKey)}</span>
+        ) : (
+          <span className="text-sm font-medium text-left flex-1">{t(item.labelKey)}</span>
         )}
         {item.badge === 'alerts' && <AlertsNavBadge />}
       </NavLink>
@@ -137,7 +139,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
   const renderGroupLabel = (label: string) => {
     if (eff) return null
     return (
-      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70 px-2.5 pt-2 pb-1">
+      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground px-2.5 pt-2 pb-1">
         {label}
       </span>
     )
@@ -151,7 +153,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
       return <div aria-hidden className="w-6 h-px bg-border/70 my-1.5 shrink-0" />
     }
     return (
-      <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60 px-2.5 pt-1.5 pb-0.5 truncate">
+      <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground px-2.5 pt-1.5 pb-0.5">
         {label}
       </span>
     )
@@ -182,7 +184,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
       <div
         className={cn(
           'flex flex-col relative',
-          isMobile ? '' : 'flex-1 justify-center min-h-0',
+          isMobile ? 'shrink-0' : 'flex-1 justify-center min-h-36',
           eff ? 'items-center' : '',
         )}
       >
@@ -197,7 +199,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
           <div
             ref={navContainerRef}
             className={cn(
-              'relative flex flex-col min-h-0 overflow-y-auto overflow-x-hidden',
+              'relative flex flex-col min-h-0 overflow-y-auto overflow-x-hidden [&>nav]:shrink-0',
               eff ? 'items-center gap-1.5' : 'w-full gap-1',
             )}
           >
@@ -205,7 +207,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
             {renderGroupLabel(t('nav.monitor'))}
 
             {/* Monitor nav group */}
-            <nav className={cn('flex flex-col w-full', eff ? 'gap-1.5 items-center' : 'gap-1')}>
+            <nav
+              aria-label={t('nav.monitor')}
+              className={cn('flex flex-col w-full', eff ? 'gap-1.5 items-center' : 'gap-1')}
+            >
               {monitorItems.map(renderItem)}
             </nav>
 
@@ -217,7 +222,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
             {adminGroups.map((group) => (
               <Fragment key={group.labelKey}>
                 {renderSubgroupLabel(t(group.labelKey))}
-                <nav className={cn('flex flex-col w-full', eff ? 'gap-1.5 items-center' : 'gap-1')}>
+                <nav
+                  aria-label={t(group.labelKey)}
+                  className={cn('flex flex-col w-full', eff ? 'gap-1.5 items-center' : 'gap-1')}
+                >
                   {group.items.map(renderItem)}
                 </nav>
               </Fragment>
@@ -233,6 +241,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
             type="button"
             onClick={() => setCollapsed(!collapsed)}
             className="absolute top-1/2 -translate-y-1/2 -right-3 z-20 w-6 h-12 rounded-full bg-card border border-border shadow-md grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted hover:scale-110 transition-all duration-200"
+            aria-expanded={!collapsed}
             aria-label={collapsed ? t('aria.expandSidebar') : t('aria.collapseSidebar')}
           >
             {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
@@ -259,7 +268,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
                 ? 'w-9 h-9 rounded-full'
                 : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
             )}
-            aria-label={t('command.title')}
+            aria-label={eff ? t('command.title') : undefined}
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-haspopup="dialog"
+            title={t('command.title')}
           >
             <Search className="w-[18px] h-[18px] shrink-0" />
             {!eff && (
@@ -267,8 +279,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
                 <span className="text-sm font-medium truncate text-left flex-1">
                   {t('command.open')}
                 </span>
-                <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                  ⌘K
+                <kbd
+                  aria-hidden
+                  className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                >
+                  Ctrl/⌘K
                 </kbd>
               </>
             )}
@@ -284,6 +299,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
                 ? 'w-9 h-9 rounded-full'
                 : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
             )}
+            title={t('instances.backHome')}
             aria-label={t('instances.backHome')}
           >
             <ArrowLeft className="w-[18px] h-[18px] shrink-0" />
@@ -307,12 +323,15 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
                 ? 'w-9 h-9 rounded-full'
                 : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
             )}
-            aria-label={t('common.toggleLanguage')}
+            title={t('common.toggleLanguage')}
+            aria-label={t('common.switchToLanguage', {
+              language: i18nInst.language.startsWith('zh') ? 'English' : '中文',
+            })}
           >
             <Globe className="w-[18px] h-[18px] shrink-0" />
             {!eff && (
               <span className="text-sm font-medium truncate text-left flex-1">
-                {i18nInst.language.startsWith('zh') ? '中文' : 'English'}
+                {i18nInst.language.startsWith('zh') ? 'English' : '中文'}
               </span>
             )}
           </button>

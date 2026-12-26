@@ -82,38 +82,37 @@
     --primary-foreground: 164 41% 12%;  /* dark teal text */
     /* Text-only variant. The logo teal is 2.4:1 on white — fine as a fill
      * or dot, unreadable as 12–13px link/label text. */
-    --primary-text: 163 41% 53%;
+    --primary-text: 165 68% 24%;
     --secondary: 210 20% 97%;          /* #f7f8f9 surface-soft */
     --secondary-foreground: 213 11% 9%;
     --muted: 210 20% 97%;              /* #f7f8f9 */
-    --muted-foreground: 219 5% 49%;    /* #777c84 */
+    --muted-foreground: 219 10% 35%;
     --accent: 210 20% 97%;
     --accent-foreground: 213 11% 9%;
-    --destructive: 354 76% 62%;        /* #e65363 */
+    --destructive: 354 76% 37%;
     --destructive-foreground: 0 0% 100%;
     /* Cards sit on white; a 94%-lightness hairline disappeared against it.
      * One step darker keeps the edge crisp without turning the UI boxy. */
     --border: 220 13% 90%;             /* #e2e4e9 */
-    --input: 220 13% 90%;
-    --ring: 163 41% 53%;               /* logo teal */
+    --input: 219 8% 48%;
+    --ring: 165 72% 26%;
     --radius: 13px;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
     --font-mono: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 
-    --status-running: 146 62% 38%;     /* #1f9e58 — readable as text + dot */
-    --status-warning: 36 78% 44%;      /* #c8861a — readable as text + dot */
-    --status-error: 354 70% 45%;       /* #c32232 — WCAG AA 5.8:1 on white */
-    --status-stale: 36 60% 42%;        /* dimmed amber */
-    --status-queued: 210 80% 50%;      /* #2d88e0 — readable as text + dot */
-    --status-idle: 219 6% 42%;         /* darker muted */
-    /* Text-only status variants — AA-compliant on the white card. Dots and
-     * fills keep the more saturated originals above. */
-    --status-running-text: 146 62% 38%;
-    --status-warning-text: 36 78% 44%;
-    --status-error-text: 354 70% 45%;
-    --status-stale-text: 36 60% 42%;
-    --status-queued-text: 210 80% 50%;
-    --status-idle-text: 219 6% 42%;
+    --status-running: 146 62% 38%;
+    --status-warning: 36 78% 44%;
+    --status-error: 354 70% 45%;
+    --status-stale: 36 60% 42%;
+    --status-queued: 210 80% 50%;
+    --status-idle: 219 6% 42%;
+    /* Text inks also sit on the tinted status surfaces. */
+    --status-running-text: 149 72% 23%;
+    --status-warning-text: 31 95% 26%;
+    --status-error-text: 354 76% 36%;
+    --status-stale-text: 34 73% 27%;
+    --status-queued-text: 210 85% 32%;
+    --status-idle-text: 219 8% 35%;
 
     --chart-1: 163 41% 53%;            /* logo teal */
     --chart-2: 146 62% 38%;            /* green */
@@ -144,13 +143,13 @@
     --secondary: 219 11% 15%;          /* #23262c surface-soft */
     --secondary-foreground: 216 18% 94%;
     --muted: 219 11% 15%;              /* #23262c */
-    --muted-foreground: 219 7% 61%;    /* #9499a1 */
+    --muted-foreground: 219 8% 72%;
     --accent: 219 11% 15%;
     --accent-foreground: 216 18% 94%;
-    --destructive: 354 100% 70%;       /* #ff6575 */
-    --destructive-foreground: 0 0% 100%;
+    --destructive: 354 100% 76%;
+    --destructive-foreground: 220 14% 5%;
     --border: 216 11% 17%;             /* #272b31 */
-    --input: 216 11% 17%;
+    --input: 219 8% 56%;
     --ring: 163 41% 55%;               /* logo teal */
     --chart-1: 163 41% 55%;            /* logo teal */
     --chart-2: 149 63% 50%;            /* #2fcf7e */
@@ -167,7 +166,7 @@
     --status-idle: 219 7% 61%;         /* #9499a1 */
     --status-running-text: 149 63% 58%;
     --status-warning-text: 41 100% 66%;
-    --status-error-text: 354 100% 72%;
+    --status-error-text: 354 100% 78%;
     --status-stale-text: 41 75% 58%;
     --status-queued-text: 207 100% 70%;
     --status-idle-text: 219 8% 66%;
@@ -191,14 +190,11 @@
     --secondary: 40 18% 94%;
     --secondary-foreground: 30 15% 14%;
     --muted: 40 18% 94%;
-    --muted-foreground: 35 10% 45%;
+    --muted-foreground: 35 10% 34%;
     --accent: 40 18% 94%;
     --accent-foreground: 30 15% 14%;
-    --destructive: 354 76% 62%;
-    --destructive-foreground: 0 0% 100%;
     --border: 40 18% 88%;
-    --input: 40 18% 88%;
-    --ring: 163 41% 53%;
+    --input: 35 8% 45%;
     --chart-1: 163 41% 53%;
     --chart-2: 146 62% 38%;
     --chart-3: 210 80% 50%;
@@ -230,14 +226,10 @@
     --secondary: 220 14% 95%;
     --secondary-foreground: 220 20% 12%;
     --muted: 220 14% 95%;
-    --muted-foreground: 220 10% 45%;
+    --muted-foreground: 220 10% 35%;
     --accent: 220 14% 95%;
     --accent-foreground: 220 20% 12%;
-    --destructive: 354 76% 62%;
-    --destructive-foreground: 0 0% 100%;
     --border: 220 14% 88%;
-    --input: 220 14% 88%;
-    --ring: 163 41% 53%;
     --chart-1: 163 41% 53%;
     --chart-2: 146 62% 38%;
     --chart-3: 210 80% 50%;
@@ -269,13 +261,10 @@
     --secondary: 230 18% 16%;
     --secondary-foreground: 220 20% 92%;
     --muted: 230 18% 16%;
-    --muted-foreground: 225 12% 60%;
+    --muted-foreground: 225 12% 72%;
     --accent: 230 18% 16%;
     --accent-foreground: 220 20% 92%;
-    --destructive: 354 100% 70%;
-    --destructive-foreground: 0 0% 100%;
     --border: 230 18% 19%;
-    --input: 230 18% 19%;
     --ring: 163 41% 55%;
     --chart-1: 163 41% 55%;
     --chart-2: 149 63% 50%;
@@ -308,13 +297,10 @@
     --secondary: 150 10% 16%;
     --secondary-foreground: 140 10% 90%;
     --muted: 150 10% 16%;
-    --muted-foreground: 145 8% 60%;
+    --muted-foreground: 145 8% 72%;
     --accent: 150 10% 16%;
     --accent-foreground: 140 10% 90%;
-    --destructive: 354 100% 70%;
-    --destructive-foreground: 0 0% 100%;
     --border: 150 10% 19%;
-    --input: 150 10% 19%;
     --ring: 163 41% 55%;
     --chart-1: 163 41% 55%;
     --chart-2: 149 63% 50%;
@@ -334,8 +320,10 @@
   }
 }
 
-* {
-  border-color: hsl(var(--border));
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
 }
 
 html,
@@ -373,6 +361,29 @@ h3 {
 
 p {
   text-wrap: pretty;
+}
+
+:where(a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+  scroll-margin-block: 0.5rem;
+}
+
+/* Keep indicators inside clipped navigation and listbox viewports. */
+:where(nav a, [role="option"], .page-enter, main):focus-visible {
+  outline-offset: -3px;
+}
+nav a[aria-current="page"]:focus-visible {
+  outline-color: hsl(var(--background));
+}
+@media (forced-colors: active) {
+  :focus-visible,
+  nav a[aria-current="page"]:focus-visible {
+    outline-color: Highlight;
+  }
+  :where([aria-selected="true"], [aria-current="page"]) {
+    border: 2px solid Highlight;
+  }
 }
 
 ::selection {
@@ -418,6 +429,12 @@ p {
  * `fill-*` deliberately keep the saturated originals. Dark themes get
  * brighter inks from their own token blocks.
  * ------------------------------------------------------------------ */
+.text-muted-foreground\/50,
+.text-muted-foreground\/60,
+.text-muted-foreground\/70,
+.text-muted-foreground\/80 {
+  color: hsl(var(--muted-foreground));
+}
 .text-primary,
 .hover\:text-primary:hover {
   color: hsl(var(--primary-text));
@@ -425,10 +442,13 @@ p {
 .text-status-running {
   color: hsl(var(--status-running-text));
 }
-.text-status-warning {
+.text-status-warning,
+.text-status-warning\/70,
+.text-status-warning\/80 {
   color: hsl(var(--status-warning-text));
 }
-.text-status-error {
+.text-status-error,
+.text-status-error\/80 {
   color: hsl(var(--status-error-text));
 }
 .text-status-stale {
@@ -836,10 +856,12 @@ details[open] > .details-reveal {
   transition: width 0.2s ease-out;
 }
 
-/* Button ripple — CSS-only click feedback */
-.btn-ripple {
-  position: relative;
-  overflow: hidden;
+/* Positioning and overflow utilities on the caller take precedence. */
+@layer components {
+  .btn-ripple {
+    position: relative;
+    overflow: hidden;
+  }
 }
 .btn-ripple::after {
   content: '';
@@ -880,6 +902,9 @@ html[data-theme-reveal]::view-transition-new(root) {
 
 /* Respect reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *,
   *::before,
   *::after {

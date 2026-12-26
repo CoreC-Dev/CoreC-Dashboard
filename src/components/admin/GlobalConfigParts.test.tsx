@@ -49,6 +49,31 @@ it('edits the startup policy only with a buffer and preserves the storage path o
   expect(update).toHaveBeenCalledWith('buffer', { enabled: false, required: false, path: '/cache' })
 })
 
+it('associates labels and help with the real controls across repeated sections', () => {
+  const update = vi.fn()
+  const { container } = render(
+    <>
+      <LoggingSection global={{}} update={update} />
+      <EngineSection engine={{}} update={update} />
+      <ApiSection api={{}} update={update} />
+      <ApiSection api={{}} update={update} />
+    </>,
+  )
+  for (const key of ['logLevel', 'logFormat', 'engineOnBadQuality']) {
+    expect(
+      screen.getByRole('combobox', { name: t(`globalConfig.${key}`) }),
+    ).toHaveAccessibleDescription(t(`globalConfig.${key}Help`))
+  }
+  for (const key of ['writeAuditPath', 'deadLetterPath', 'apiSecret']) {
+    for (const field of screen.getAllByLabelText(t(`globalConfig.${key}`))) {
+      expect(field.tagName).toBe('INPUT')
+      expect(field).toHaveAccessibleDescription(t(`globalConfig.${key}Help`))
+    }
+  }
+  const ids = [...container.querySelectorAll('[id]')].map((node) => node.id)
+  expect(new Set(ids).size).toBe(ids.length)
+})
+
 describe('restart badges on hot-patchable global fields', () => {
   it('log-format row carries no restart badge', () => {
     render(<LoggingSection global={{}} update={() => {}} />)

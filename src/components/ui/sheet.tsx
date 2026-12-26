@@ -1,5 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as React from 'react'
+import { DialogScopeLabel } from '@/components/ui/dialog-scope'
 import { cn } from '@/lib/cn'
 
 const Sheet = DialogPrimitive.Root
@@ -41,6 +42,7 @@ const SheetContent = React.forwardRef<
       )}
       {...props}
     >
+      <DialogScopeLabel />
       {children}
     </DialogPrimitive.Content>
   </SheetPortal>

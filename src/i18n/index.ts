@@ -31,14 +31,12 @@ i18n.use(initReactI18next).init({
 })
 
 // Covers both the startup locale and every changeLanguage call.
-i18n.on('languageChange', syncDocumentLang)
+i18n.on('languageChanged', syncDocumentLang)
 syncDocumentLang(i18n.language)
 
 export const setLocale = (lng: string) => {
   localStorage.setItem(STORAGE_KEY, lng)
-  // Synchronous DOM update — i18next defers its languageChange event to a
-  // microtask (after resource loading), and <html lang> should not lag the
-  // click that switched the language.
+  // The document must reflect the user's choice before asynchronous resource loading.
   syncDocumentLang(lng)
   i18n.changeLanguage(lng)
 }

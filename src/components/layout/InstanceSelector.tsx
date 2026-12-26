@@ -4,6 +4,7 @@ import type React from 'react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { siteHost } from '@/components/layout/RouteIdentity'
 import { Select, SelectContent, SelectItem } from '@/components/ui/select'
 import { useConnection } from '@/contexts/ConnectionContext'
 import { cn } from '@/lib/cn'
@@ -17,6 +18,13 @@ interface InstanceSelectorProps {
 
 /** Live per-instance verdict for the dropdown dots. */
 type InstanceDotStatus = 'connected' | 'error' | 'connecting' | 'unknown'
+
+const STATUS_LABEL: Record<InstanceDotStatus, string> = {
+  connected: 'shell.lastConnected',
+  error: 'shell.lastFailed',
+  connecting: 'common.connecting',
+  unknown: 'common.unknown',
+}
 
 const DOT_CLASS: Record<InstanceDotStatus, string> = {
   connected: 'bg-status-running',
@@ -68,6 +76,7 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
       allInstances.map((i) => ({
         id: i.id,
         name: i.name,
+        host: siteHost(i.baseUrl),
         // Same precedence the homepage card uses: the connecting dot
         // is reserved for the very first probe; a known verdict wins.
         status: (probing[i.id] && !i.lastConnectedAt && !probeErrors[i.id]
@@ -107,7 +116,8 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
               ? 'w-9 h-9 rounded-full'
               : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
           )}
-          aria-label={t('instances.switchInstance')}
+          aria-label={`${t('instances.switchInstance')} — ${instance.name}`}
+          title={`${t('instances.switchInstance')} — ${instance.name}`}
         >
           <span className="relative shrink-0">
             <Server className="w-[18px] h-[18px]" />
@@ -134,7 +144,12 @@ export const InstanceSelector: React.FC<InstanceSelectorProps> = ({ eff }) => {
                 aria-hidden
                 className={cn('w-1.5 h-1.5 rounded-full shrink-0', DOT_CLASS[inst.status])}
               />
-              <span className="truncate">{inst.name}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                <bdi>{inst.name}</bdi>
+                <span className="block text-xs text-muted-foreground">
+                  {inst.host} · {t(STATUS_LABEL[inst.status])}
+                </span>
+              </span>
             </span>
           </SelectItem>
         ))}

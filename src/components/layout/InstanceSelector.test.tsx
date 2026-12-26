@@ -152,7 +152,7 @@ describe('InstanceSelector dropdown dots (live status)', () => {
         <InstanceSelector eff={false} />
       </MemoryRouter>,
     )
-    const trigger = screen.getByRole('combobox', { name: 'Switch Instance' })
+    const trigger = screen.getByRole('combobox', { name: 'Switch Instance — Alpha' })
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })
     const listbox = screen.getByRole('listbox')
     expect(listbox).toBeTruthy()
@@ -173,6 +173,7 @@ describe('InstanceSelector dropdown dots (live status)', () => {
     openDropdown()
 
     const alpha = screen.getByRole('option', { name: /Alpha/ })
+    expect(alpha).toHaveTextContent('Previously connected')
     expect(alpha.querySelector('.bg-status-running')).not.toBeNull()
     const bravo = screen.getByRole('option', { name: /Bravo/ })
     expect(bravo.querySelector('.bg-status-running')).toBeNull()
@@ -193,6 +194,7 @@ describe('InstanceSelector dropdown dots (live status)', () => {
     // A fresh failure verdict must override lastConnectedAt ("was ever
     // connected").
     const alpha = screen.getByRole('option', { name: /Alpha/ })
+    expect(alpha).toHaveTextContent('Last check failed')
     expect(alpha.querySelector('.bg-status-error')).not.toBeNull()
     expect(alpha.querySelector('.bg-status-running')).toBeNull()
   })

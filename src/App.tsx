@@ -4,6 +4,7 @@ import { HashRouter, Navigate, Route, Routes, useLocation, useParams } from 'rea
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { AppShell } from '@/components/layout/AppShell'
 import { ConnectionGate } from '@/components/layout/ConnectionGate'
+import { LinkRecovery, RouteTitle } from '@/components/layout/RouteIdentity'
 import { Toaster } from '@/components/layout/Toaster'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AiTaskProvider } from '@/contexts/AiTaskContext'
@@ -96,18 +97,13 @@ const RouteErrorBoundary: React.FC<{ children: React.ReactNode }> = ({ children 
   )
 }
 
-/**
- * InstanceGuard — wraps the instance route tree. Checks that the instance ID
- * from the route exists in the store. If not, redirects to home. If yes,
- * wraps children in ConnectionProvider (which sets the active connection and
- * provides a per-instance QueryClient).
- */
+/** Only a known, explicitly selected site may mount a connection. */
 const InstanceGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { id } = useParams<{ id: string }>()
   const instance = useInstanceStore((s) => s.instances.find((i) => i.id === id))
 
   if (!id || !instance) {
-    return <Navigate to="/" replace />
+    return <LinkRecovery missingInstance />
   }
 
   return <ConnectionProvider instanceId={id}>{children}</ConnectionProvider>
@@ -117,6 +113,7 @@ export const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <HashRouter>
+        <RouteTitle />
         <AiTaskProvider runner={runAiTask} followUp={answerAiTaskFollowUp}>
           <Routes>
             {/* Homepage — instance management panel */}
@@ -145,8 +142,7 @@ export const App: React.FC = () => {
               element={
                 <InstanceGuard>
                   <ConnectionGate>
-                    <AppShell />
-                    <AssistantPanel />
+                    <AppShell assistant={<AssistantPanel />} />
                   </ConnectionGate>
                 </InstanceGuard>
               }
@@ -184,8 +180,7 @@ export const App: React.FC = () => {
               element={
                 <InstanceGuard>
                   <ConnectionGate>
-                    <AppShell />
-                    <AssistantPanel />
+                    <AppShell assistant={<AssistantPanel />} />
                   </ConnectionGate>
                 </InstanceGuard>
               }
@@ -266,7 +261,7 @@ export const App: React.FC = () => {
             </Route>
 
             {/* Fallback */}
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<LinkRecovery />} />
           </Routes>
         </AiTaskProvider>
       </HashRouter>

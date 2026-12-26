@@ -46,11 +46,11 @@ export function useSidebarState() {
     if (isTablet) setCollapsed(true)
   }, [isTablet])
 
-  // Close mobile drawer on route change
-  // biome-ignore lint/correctness/useExhaustiveDependencies: location.pathname is an intentional trigger — close the drawer on navigation, not a value read in the body.
+  // Close the drawer even when a link points at the current page.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new location key signals navigation.
   useEffect(() => {
     setMobileOpen(false)
-  }, [location.pathname])
+  }, [location.key])
 
   // Close mobile drawer when resizing to desktop
   useEffect(() => {

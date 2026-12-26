@@ -2,6 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
+import { DialogScopeLabel } from '@/components/ui/dialog-scope'
 import { cn } from '@/lib/cn'
 
 const Dialog = DialogPrimitive.Root
@@ -35,7 +36,7 @@ const DialogContent = React.forwardRef<
           'fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] sm:w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-5 sm:p-6 shadow-[var(--shadow-panel)] squircle dialog-motion sm:rounded-3xl',
           // Clamp the height to the viewport and scroll the overflow;
           // overflow-y-auto only shows a scrollbar when content overflows.
-          'max-h-[calc(100vh-2rem)] overflow-y-auto',
+          'max-h-[calc(100vh-2rem)] overflow-y-auto overscroll-contain grid-cols-1 [overflow-wrap:anywhere]',
           className,
         )}
         {...props}
@@ -51,8 +52,14 @@ const DialogContent = React.forwardRef<
 })
 DialogContent.displayName = DialogPrimitive.Content.displayName
 
-const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('flex flex-col space-y-1.5 text-center sm:text-left', className)} {...props} />
+const DialogHeader = ({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
+  <div
+    className={cn('flex flex-col space-y-1.5 pr-8 text-center sm:text-left', className)}
+    {...props}
+  >
+    <DialogScopeLabel />
+    {children}
+  </div>
 )
 DialogHeader.displayName = 'DialogHeader'
 

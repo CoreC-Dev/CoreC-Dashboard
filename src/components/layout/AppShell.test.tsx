@@ -2,11 +2,18 @@
 // AppShell — live-stream indicator coverage: the "实时流" badge
 // and the disconnect banner must be visible on every instance route,
 // fed by wsStatusStore.
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { act } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppShell } from '@/components/layout/AppShell'
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import i18n from '@/i18n'
 import { useWsStatusStore } from '@/stores/wsStatusStore'
 
@@ -94,6 +101,67 @@ function renderShellAt(path: string) {
   )
 }
 
+describe('AppShell orientation', () => {
+  it('keeps the site and task visible with collapsed navigation and skips to the scroll pane', () => {
+    renderShellAt('/corec/inst_a/admin/write')
+    const header = screen.getByRole('banner')
+    expect(header).toHaveTextContent('Alpha')
+    expect(header).toHaveTextContent('Control & DLQ')
+    fireEvent.click(screen.getByRole('button', { name: 'Skip to main content' }))
+    expect(screen.getByRole('region', { name: 'Control & DLQ' })).toHaveFocus()
+  })
+
+  it('keeps the site in a portalled confirmation without changing the task name', () => {
+    render(
+      <MemoryRouter initialEntries={['/corec/inst_a/admin/write']}>
+        <Routes>
+          <Route path="/corec/:id/admin" element={<AppShell />}>
+            <Route
+              path="write"
+              element={
+                <AlertDialog open>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Confirm</AlertDialogTitle>
+                      <AlertDialogDescription>Review</AlertDialogDescription>
+                    </AlertDialogHeader>
+                  </AlertDialogContent>
+                </AlertDialog>
+              }
+            />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('alertdialog', { name: 'Confirm' })).toHaveTextContent(
+      'Instance: Alpha · a',
+    )
+  })
+
+  it('shows site, page and stream text on a narrow screen and restores the menu trigger', async () => {
+    const original = window.matchMedia
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation((q) => ({
+      ...original(q),
+      matches: q === '(max-width: 767px)',
+    }))
+    try {
+      renderShellAt('/corec/inst_a/monitor/tags')
+      const header = screen.getByRole('banner')
+      expect(header).toHaveTextContent('Alpha')
+      expect(header).toHaveTextContent('Live Tags')
+      expect(screen.getByText('No live stream registered')).toBeVisible()
+      const button = within(header).getByRole('button', { name: 'Open menu' })
+      fireEvent.click(button)
+      const drawer = screen.getByRole('dialog', { name: 'Navigation' })
+      expect(drawer).toHaveTextContent('Instance: Alpha')
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(button).toHaveFocus())
+    } finally {
+      media.mockRestore()
+    }
+  })
+})
+
 describe('AppShell stream indicator coverage', () => {
   // The badge lives in the sidebar under the brand mark. In the collapsed
   // rail it is dot-only — the label travels in aria-label — so these
@@ -130,7 +198,7 @@ describe('AppShell stream indicator coverage', () => {
     act(() => sink('rejected'))
     renderShellAt('/corec/inst-1/admin/drivers')
 
-    expect(screen.getByText(/gave up after 10 failed attempts/)).toBeTruthy()
+    expect(screen.getByText(/Automatic retries stopped/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy()
   })
 
@@ -140,7 +208,7 @@ describe('AppShell stream indicator coverage', () => {
     renderShellAt('/corec/inst-1/admin/config')
 
     expect(screen.queryByText(/Live stream disconnected/)).toBeNull()
-    expect(screen.queryByText(/gave up after 10 failed attempts/)).toBeNull()
+    expect(screen.queryByText(/Automatic retries stopped/)).toBeNull()
   })
 })
 
