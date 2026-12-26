@@ -28,6 +28,7 @@ import { cn } from '@/lib/cn'
 import { dumpConfigYaml, upsertRule as withRule } from '@/lib/configYaml'
 import { validateRuleInContext } from '@/lib/entityValidation'
 import { instancePaths } from '@/lib/instancePaths'
+import { createRequestId } from '@/lib/randomId'
 import { ruleOutlets, stopsWithoutOutlet } from '@/lib/ruleDependencies'
 import { validateRuleExpression } from '@/lib/ruleExprValidator'
 import { validateTransformExpression } from '@/lib/transformExprValidator'
@@ -74,7 +75,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   const [continueFlag, setContinueFlag] = useState(existingRule?.continue ?? false)
   const [currentStep, setCurrentStep] = useState(0)
   const [casesOpen, setCasesOpen] = useState(false)
-  const [casesTaskId, setCasesTaskId] = useState(() => `rule-cases-${crypto.randomUUID()}`)
+  const [casesTaskId, setCasesTaskId] = useState(() => `rule-cases-${createRequestId()}`)
 
   // Reset on open
   useResetOnOpen(open, () => {
@@ -243,7 +244,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
               size="sm"
               variant="outline"
               onClick={() => {
-                setCasesTaskId(`rule-cases-${crypto.randomUUID()}`)
+                setCasesTaskId(`rule-cases-${createRequestId()}`)
                 setCasesOpen(true)
               }}
             >

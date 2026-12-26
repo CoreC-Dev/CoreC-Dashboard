@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { getActiveConnection } from '@/api/activeConnection'
 import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
 import { Button } from '@/components/ui/button'
+import { createRequestId } from '@/lib/randomId'
 import type { AiTaskRequest } from '@/types/aiTask'
 
 /** The relative window becomes immutable when the operator starts the recap. */
@@ -18,7 +19,7 @@ export function AlertBriefingAction() {
     if (!connection) return
     const until = new Date()
     setRequest({
-      taskId: `briefing-${crypto.randomUUID()}`,
+      taskId: `briefing-${createRequestId()}`,
       kind: 'briefing',
       instanceId: connection.instanceId,
       connectionId: connection.baseUrl,

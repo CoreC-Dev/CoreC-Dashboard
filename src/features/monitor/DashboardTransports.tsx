@@ -5,6 +5,7 @@ import { getActiveConnection } from '@/api/activeConnection'
 import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
 import { Button } from '@/components/ui/button'
 import { ConnStateLabel } from '@/lib/constants'
+import { createRequestId } from '@/lib/randomId'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import type { AiTaskRequest } from '@/types/aiTask'
 import type { TransportStatus } from '@/types/models'
@@ -101,7 +102,7 @@ function DiagnoseDelivery({ name }: { name: string }) {
       return
     }
     previous.current = {
-      taskId: `diagnose-${crypto.randomUUID()}`,
+      taskId: `diagnose-${createRequestId()}`,
       kind: 'diagnose',
       instanceId: connection.instanceId,
       connectionId: connection.baseUrl,

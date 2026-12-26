@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { getActiveConnection } from '@/api/activeConnection'
 import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
 import { Button } from '@/components/ui/button'
+import { createRequestId } from '@/lib/randomId'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import type { AiTaskRequest } from '@/types/aiTask'
 
@@ -28,7 +29,7 @@ export function DriverAiActions({ name }: { name: string }) {
         (useAiTaskStore.getState().tasks[previous.taskId]?.result && state === 'cancelled'))
         ? previous
         : {
-            taskId: `${kind}-${crypto.randomUUID()}`,
+            taskId: `${kind}-${createRequestId()}`,
             kind,
             instanceId: connection.instanceId,
             connectionId: connection.baseUrl,
