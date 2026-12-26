@@ -176,7 +176,7 @@ export const DriverWizard: React.FC<DriverWizardProps> = ({
                 key={meta.type}
                 htmlFor={`dtype-${meta.type}`}
                 className={cn(
-                  'flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-all',
+                  'flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors',
                   selectedType === meta.type
                     ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
                     : 'border-border hover:border-primary/40 hover:bg-accent/30',

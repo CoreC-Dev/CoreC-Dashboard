@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, Globe, Search } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Globe, Search } from 'lucide-react'
 import type React from 'react'
 import { Fragment, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -50,7 +50,9 @@ const AlertsNavBadge: React.FC = () => {
         '-top-1 -right-1.5',
       )}
     >
-      {label}
+      <span key={label} className="value-received">
+        {label}
+      </span>
     </span>
   )
 }
@@ -79,8 +81,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
   const monitorItems = buildMonitorItems(paths)
   const adminGroups = buildAdminGroups(paths)
 
-  // Sliding active-item indicator: measure the active nav link and overlay a
-  // rounded highlight that slides between items with a small bounce.
   // matchPath defaults to end:true (exact), but NavLink defaults to end:false
   // (prefix) — use end:false here so detail sub-routes (e.g. drivers/:name)
   // still highlight the parent nav item, keeping the indicator and the text
@@ -93,6 +93,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
   const navContainerRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map())
   const indicator = useNavIndicator(navContainerRef, itemRefs, activeKey, eff)
+  const actionClass = cn(
+    'text-muted-foreground hover:text-foreground hover:bg-muted',
+    eff
+      ? 'press-icon grid place-items-center w-9 h-9 rounded-full'
+      : 'flex items-center w-full h-11 rounded-lg px-2.5 gap-2.5 transition-colors',
+  )
 
   const toggleLanguage = () => {
     const nextLang = i18nInst.language.startsWith('zh') ? 'en' : 'zh-CN'
@@ -105,7 +111,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
       <NavLink
         key={item.path}
         to={item.path}
-        viewTransition
         onMouseEnter={() => prefetchRoute(item.path)}
         onFocus={() => prefetchRoute(item.path)}
         ref={(el) => {
@@ -114,18 +119,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
         }}
         className={({ isActive }) =>
           cn(
-            'relative z-10 grid place-items-center transition-all duration-200 group',
+            'relative z-10 grid place-items-center transition-colors',
             eff
               ? 'w-9 h-9 rounded-full'
               : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
             isActive
-              ? 'text-background'
+              ? 'text-primary'
               : 'text-muted-foreground hover:text-foreground hover:bg-muted',
           )
         }
         title={eff ? t(item.labelKey) : undefined}
       >
-        <Icon className="w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover:scale-110" />
+        <Icon className="w-[18px] h-[18px] shrink-0" />
         {eff ? (
           <span className="sr-only">{t(item.labelKey)}</span>
         ) : (
@@ -161,17 +166,16 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
 
   return (
     <>
-      {/* Brand mark — animated logo centered */}
-      <div className={cn('flex items-center shrink-0', eff ? 'justify-center' : 'justify-center')}>
+      <div className="flex items-center justify-center shrink-0">
         <Link
           to="/"
           className="flex items-center justify-center shrink-0"
           aria-label={t('aria.corecHome')}
         >
           <img
-            src="/logo-animated.svg"
+            src="/logo.svg"
             alt="CoreC"
-            className={cn('shrink-0 transition-all duration-300', eff ? 'w-9 h-9' : 'w-20 h-20')}
+            className={cn('shrink-0', eff ? 'w-9 h-9' : 'w-20 h-20')}
           />
         </Link>
       </div>
@@ -232,7 +236,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
             ))}
 
             {/* Sliding active-item highlight — measured overlay behind the links */}
-            <div aria-hidden className="z-0 bg-foreground shadow-md" style={indicator.style} />
+            <div
+              aria-hidden
+              className={cn('z-0 border border-primary/30 bg-primary/15', indicator.className)}
+              style={indicator.style}
+            />
           </div>
         </div>
         {/* Floating collapse/expand toggle — at the center height of the nav bubble */}
@@ -240,11 +248,11 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
           <button
             type="button"
             onClick={() => setCollapsed(!collapsed)}
-            className="absolute top-1/2 -translate-y-1/2 -right-3 z-20 w-6 h-12 rounded-full bg-card border border-border shadow-md grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted hover:scale-110 transition-all duration-200"
+            className="press-icon absolute top-1/2 -translate-y-1/2 -right-3 z-20 w-6 h-12 rounded-full bg-card border border-border shadow-md grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted"
             aria-expanded={!collapsed}
             aria-label={collapsed ? t('aria.expandSidebar') : t('aria.collapseSidebar')}
           >
-            {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+            <ChevronRight className="rail-chevron w-4 h-4" />
           </button>
         )}
       </div>
@@ -262,12 +270,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
             type="button"
             disabled={!paths}
             onClick={() => setCommandOpen(true)}
-            className={cn(
-              'grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200',
-              eff
-                ? 'w-9 h-9 rounded-full'
-                : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
-            )}
+            className={actionClass}
             aria-label={eff ? t('command.title') : undefined}
             aria-keyshortcuts="Control+K Meta+K"
             aria-haspopup="dialog"
@@ -293,12 +296,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
           <button
             type="button"
             onClick={() => navigate('/')}
-            className={cn(
-              'grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200',
-              eff
-                ? 'w-9 h-9 rounded-full'
-                : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
-            )}
+            className={actionClass}
             title={t('instances.backHome')}
             aria-label={t('instances.backHome')}
           >
@@ -317,12 +315,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed, setCollapsed,
           <button
             type="button"
             onClick={toggleLanguage}
-            className={cn(
-              'grid place-items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200',
-              eff
-                ? 'w-9 h-9 rounded-full'
-                : 'w-full h-11 rounded-lg flex items-center px-2.5 gap-2.5',
-            )}
+            className={actionClass}
             title={t('common.toggleLanguage')}
             aria-label={t('common.switchToLanguage', {
               language: i18nInst.language.startsWith('zh') ? 'English' : '中文',

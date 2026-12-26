@@ -1,119 +1,111 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
-import { act, useRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useNavIndicator } from '@/components/layout/useNavIndicator'
 
-// The hook measures live DOM boxes via getBoundingClientRect and subscribes to
-// ResizeObserver — neither exists meaningfully in jsdom, so we mock both and
-// drive the measurement with controlled rects keyed by `data-key`.
-
-type Box = { left: number; top: number; width: number; height: number }
-
-function Harness({
-  activeKey,
-  collapsed,
-  rects,
-}: {
-  activeKey?: string
-  collapsed: boolean
-  rects: Record<string, Box>
-}) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const itemRefs = useRef<Map<string, HTMLElement>>(new Map())
-  const { style, visible } = useNavIndicator(containerRef, itemRefs, activeKey, collapsed)
-  return (
-    <div ref={containerRef} data-container>
-      {Object.keys(rects).map((k) => (
-        <div
-          key={k}
-          data-key={k}
-          ref={(el) => {
-            if (el) itemRefs.current.set(k, el)
-            else itemRefs.current.delete(k)
-          }}
-        />
-      ))}
-      <div data-testid="indicator" data-visible={visible} style={style} />
-    </div>
+function renderIndicator() {
+  const container = document.createElement('div')
+  container.getBoundingClientRect = () => new DOMRect(20, 40, 200, 150)
+  container.scrollLeft = 5
+  container.scrollTop = 80
+  const a = document.createElement('a')
+  const b = document.createElement('a')
+  a.getBoundingClientRect = () => new DOMRect(19, 12, 184, 44)
+  b.getBoundingClientRect = () => new DOMRect(19, 60, 184, 44)
+  const containerRef = { current: container }
+  const itemRefs = {
+    current: new Map([
+      ['a', a],
+      ['b', b],
+    ]),
+  }
+  const initialProps: { key?: string; collapsed: boolean } = { key: 'a', collapsed: false }
+  const hook = renderHook(
+    ({ key, collapsed }) => useNavIndicator(containerRef, itemRefs, key, collapsed),
+    { initialProps },
   )
+  return { ...hook, a, b }
 }
 
-function box(b: Box): DOMRect {
-  return { ...b, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => {} } as DOMRect
-}
-
-const RealRO = globalThis.ResizeObserver
-let restoreRect: () => void
-
-/** Install a getBoundingClientRect mock driven by a `data-key` → Box map. */
-function mockRects(rects: Record<string, Box>) {
-  const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: Element,
-  ) {
-    if (this.hasAttribute('data-container')) return box({ left: 0, top: 0, width: 0, height: 0 })
-    const key = this.getAttribute('data-key')
-    return box(key && rects[key] ? rects[key] : { left: 0, top: 0, width: 0, height: 0 })
-  })
-  restoreRect = () => spy.mockRestore()
-}
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 describe('useNavIndicator', () => {
-  beforeEach(() => {
-    class MockRO {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    globalThis.ResizeObserver = MockRO as unknown as typeof ResizeObserver
-  })
-
-  afterEach(() => {
-    cleanup()
-    globalThis.ResizeObserver = RealRO
-    restoreRect?.()
-  })
-
-  it('positions the overlay over the active item and slides when it changes', () => {
-    const rects: Record<string, Box> = {
-      a: { left: 0, top: 12, width: 200, height: 44 },
-      b: { left: 0, top: 68, width: 200, height: 44 },
-    }
-    mockRects(rects)
-
-    const { rerender } = render(<Harness activeKey="a" collapsed={false} rects={rects} />)
-    const indicator = document.querySelector('[data-testid="indicator"]') as HTMLElement
-    expect(indicator.style.transform).toBe('translate(0px, 12px)')
-    expect(indicator.style.width).toBe('200px')
-    expect(indicator.style.height).toBe('44px')
-    expect(indicator.style.borderRadius).toBe('0.5rem')
-
-    // Switch active item → overlay target moves to item b.
-    rerender(<Harness activeKey="b" collapsed={false} rects={rects} />)
-    const after = document.querySelector('[data-testid="indicator"]') as HTMLElement
-    expect(after.style.transform).toBe('translate(0px, 68px)')
-
-    // No active item → overlay hidden.
-    rerender(<Harness activeKey={undefined} collapsed={false} rects={rects} />)
-    const hidden = document.querySelector('[data-testid="indicator"]') as HTMLElement
-    expect(hidden.dataset.visible).toBe('false')
-    expect(Number(hidden.style.opacity)).toBe(0)
-  })
-
-  it('uses a spring (back-out) easing for the slide once the layout settles', async () => {
-    const rects: Record<string, Box> = {
-      a: { left: 0, top: 10, width: 36, height: 36 },
-    }
-    mockRects(rects)
-
-    render(<Harness activeKey="a" collapsed={true} rects={rects} />)
-    // Wait for the collapse-settle timeout to re-enable transitions.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 320))
+  it('starts at the scrolled content position and retargets immediately on rapid route changes', () => {
+    const { result, rerender } = renderIndicator()
+    expect(result.current.visible).toBe(true)
+    expect(result.current.className).toBeUndefined()
+    expect(result.current.style).toMatchObject({
+      transform: 'translate(4px, 52px)',
+      width: 184,
+      height: 44,
+      borderRadius: '0.5rem',
+      pointerEvents: 'none',
     })
-    const indicator = document.querySelector('[data-testid="indicator"]') as HTMLElement
-    expect(indicator.style.transition).toContain('var(--ease-spring)')
-    // Collapsed → pill shape.
-    expect(indicator.style.borderRadius).toBe('9999px')
+    rerender({ key: 'b', collapsed: false })
+    expect(result.current.style.transform).toBe('translate(4px, 100px)')
+    expect(result.current.className).toBe('selection-glide')
+    expect(result.current.style).not.toHaveProperty('transition')
+    expect(result.current.style).not.toHaveProperty('willChange')
+    rerender({ key: 'a', collapsed: false })
+    expect(result.current.style.transform).toBe('translate(4px, 52px)')
+    expect(result.current.className).toBe('selection-glide')
+  })
+
+  it('snaps across rail changes, including simultaneous navigation, without a settle timer', () => {
+    vi.useFakeTimers()
+    const { result, rerender, a, b } = renderIndicator()
+    rerender({ key: 'b', collapsed: false })
+    a.getBoundingClientRect = () => new DOMRect(15, -40, 36, 36)
+    b.getBoundingClientRect = () => new DOMRect(15, 2, 36, 36)
+    rerender({ key: 'b', collapsed: true })
+    expect(result.current.className).toBeUndefined()
+    expect(result.current.style).toMatchObject({
+      transform: 'translate(0px, 42px)',
+      width: 36,
+      height: 36,
+      borderRadius: '9999px',
+    })
+    rerender({ key: 'a', collapsed: true })
+    expect(result.current.className).toBe('selection-glide')
+    b.getBoundingClientRect = () => new DOMRect(19, 60, 184, 44)
+    rerender({ key: 'b', collapsed: false })
+    expect(result.current.className).toBeUndefined()
+    expect(result.current.style.width).toBe(184)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops an interrupted glide on viewport resize even before the layout changes', () => {
+    const { result, rerender } = renderIndicator()
+    rerender({ key: 'b', collapsed: false })
+    expect(result.current.className).toBe('selection-glide')
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(result.current.className).toBeUndefined()
+    expect(result.current.style.transform).toBe('translate(4px, 100px)')
+    rerender({ key: 'a', collapsed: false })
+    expect(result.current.className).toBe('selection-glide')
+  })
+
+  it('realigns on viewport resize without sliding and never glides from a missing selection', () => {
+    const { result, rerender, b } = renderIndicator()
+    rerender({ key: 'b', collapsed: false })
+    b.getBoundingClientRect = () => new DOMRect(19, 70, 192, 44)
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(result.current.style.transform).toBe('translate(4px, 110px)')
+    expect(result.current.style.width).toBe(192)
+    expect(result.current.className).toBeUndefined()
+    rerender({ key: 'missing', collapsed: false })
+    expect(result.current.visible).toBe(false)
+    expect(result.current.style.opacity).toBe(0)
+    rerender({ key: undefined, collapsed: false })
+    rerender({ key: 'a', collapsed: false })
+    expect(result.current.visible).toBe(true)
+    expect(result.current.className).toBeUndefined()
   })
 })

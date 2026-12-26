@@ -279,7 +279,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
               key={meta.action}
               htmlFor={`action-${meta.action}`}
               className={cn(
-                'flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-all',
+                'flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-colors',
                 action === meta.action
                   ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
                   : 'border-border hover:border-primary/40 hover:bg-accent/30',

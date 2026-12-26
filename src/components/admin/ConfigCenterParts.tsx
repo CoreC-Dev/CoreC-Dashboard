@@ -27,6 +27,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { ConfigMode } from '@/hooks/useConfigCenter'
 import type { StatusMessage } from '@/hooks/useStatusMessage'
+import { cn } from '@/lib/cn'
 import { CONFIG_TEMPLATES, type ConfigTemplate } from '@/lib/configTemplates'
 
 interface ComponentEntry {
@@ -103,7 +104,7 @@ export const ModeSwitcher: React.FC<{
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map())
-  const { visible, style } = useSlidingIndicator(containerRef, itemRefs, mode)
+  const indicator = useSlidingIndicator(containerRef, itemRefs, mode)
   const registerForm = useCallback((el: HTMLButtonElement | null) => {
     if (el) itemRefs.current.set('form', el)
     else itemRefs.current.delete('form')
@@ -117,7 +118,13 @@ export const ModeSwitcher: React.FC<{
       ref={containerRef}
       className="relative flex items-center bg-muted p-0.5 rounded-lg border border-border text-xs"
     >
-      {visible && <span aria-hidden className="absolute bg-background shadow-xs" style={style} />}
+      {indicator.visible && (
+        <span
+          aria-hidden
+          className={cn('absolute bg-background shadow-xs', indicator.className)}
+          style={indicator.style}
+        />
+      )}
       <button
         ref={registerForm}
         type="button"
@@ -263,7 +270,7 @@ export const TemplatePicker: React.FC<{
             tabIndex={-1}
             aria-label={t('aria.closeTemplatePicker')}
           />
-          <div className="absolute right-0 top-full mt-1 z-50 w-80 max-h-96 overflow-y-auto rounded-lg border border-border bg-popover shadow-lg">
+          <div className="disclosure-enter absolute right-0 top-full mt-1 z-50 w-80 max-w-[calc(100vw-2rem)] max-h-[min(24rem,60dvh)] overflow-y-auto rounded-lg border border-border bg-popover shadow-lg">
             <div className="p-2 space-y-1">
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-2 py-1">
                 {t('config.templates')}

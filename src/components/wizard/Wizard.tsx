@@ -17,7 +17,7 @@
  */
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 import type React from 'react'
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSlidingIndicator } from '@/components/layout/useSlidingIndicator'
 import { Button } from '@/components/ui/button'
@@ -88,6 +88,116 @@ interface WizardProps {
   isDirty?: () => boolean
 }
 
+function WizardProgress({
+  steps,
+  current,
+  onPrevious,
+  allowJumpBack = true,
+}: Pick<WizardProps, 'steps' | 'current' | 'onPrevious' | 'allowJumpBack'>) {
+  const progressRef = useRef<HTMLDivElement>(null)
+  const stepBtnRefs = useRef<Map<string, HTMLElement>>(new Map())
+  const activeId = steps[current]?.id
+  const indicator = useSlidingIndicator(progressRef, stepBtnRefs, activeId)
+
+  useLayoutEffect(() => {
+    const rail = progressRef.current
+    const active = stepBtnRefs.current.get(activeId)
+    if (!rail || !active) return
+    // Keep the selected step in view without scrolling the dialog or moving focus.
+    const reveal = () => {
+      if (!rail.clientWidth) return
+      const left = Math.max(0, active.offsetLeft - 4)
+      const right = active.offsetLeft + active.offsetWidth + 4
+      if (left < rail.scrollLeft) rail.scrollLeft = left
+      else if (right > rail.scrollLeft + rail.clientWidth)
+        rail.scrollLeft = right - rail.clientWidth
+    }
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(rail)
+    observer.observe(active)
+    return () => observer.disconnect()
+  }, [activeId])
+
+  return (
+    <div
+      ref={progressRef}
+      className="relative flex shrink-0 items-center gap-1 px-1 overflow-x-auto"
+    >
+      <span
+        aria-hidden
+        className={cn('absolute bg-primary/10 border border-primary/30', indicator.className)}
+        style={indicator.style}
+      />
+      {steps.map((s, i) => {
+        const done = i < current
+        const active = i === current
+        const clickable = allowJumpBack && done
+        return (
+          <Fragment key={s.id}>
+            <button
+              ref={(el) => {
+                if (el) stepBtnRefs.current.set(s.id, el)
+                else stepBtnRefs.current.delete(s.id)
+              }}
+              type="button"
+              disabled={!clickable}
+              aria-current={active ? 'step' : undefined}
+              onClick={() => {
+                if (clickable) onPrevious(i)
+              }}
+              className={cn(
+                'relative flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
+                active && 'text-primary',
+                done && 'text-muted-foreground hover:bg-accent cursor-pointer',
+                !done && !active && 'text-muted-foreground/50',
+                !clickable && 'cursor-default',
+              )}
+            >
+              <span
+                className={cn(
+                  'flex h-4 w-4 items-center justify-center rounded-full text-xs border transition-colors',
+                  active && 'border-primary text-primary',
+                  done && 'border-status-running/40 text-status-running',
+                  !done && !active && 'border-muted-foreground/30',
+                )}
+              >
+                {done ? <Check className="choice-complete h-2.5 w-2.5" /> : i + 1}
+              </span>
+              <span>{s.title}</span>
+            </button>
+            {i < steps.length - 1 && (
+              <div
+                className={cn(
+                  'h-px w-4 sm:w-8 transition-colors',
+                  done ? 'bg-status-running/40' : 'bg-border',
+                )}
+              />
+            )}
+          </Fragment>
+        )
+      })}
+    </div>
+  )
+}
+
+function StepPanel({ current, children }: { current: number; children: React.ReactNode }) {
+  const [entry, setEntry] = useState<{ index: number; direction?: 'back' | 'next' }>({
+    index: current,
+  })
+  if (current !== entry.index) {
+    setEntry({ index: current, direction: current < entry.index ? 'back' : 'next' })
+  }
+  return (
+    <div key={current} className="flex-1 overflow-y-auto px-1 py-2 min-h-[200px]">
+      <div className={entry.direction && 'step-enter'} data-direction={entry.direction}>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 const Wizard: React.FC<WizardProps> = ({
   steps,
   current,
@@ -98,7 +208,7 @@ const Wizard: React.FC<WizardProps> = ({
   finishing = false,
   previewNode,
   dialogTitle,
-  allowJumpBack = true,
+  allowJumpBack,
   className,
   canFinish = true,
 }) => {
@@ -131,27 +241,6 @@ const Wizard: React.FC<WizardProps> = ({
     onPrevious(current - 1)
   }, [current, onPrevious])
 
-  const jumpTo = useCallback(
-    (idx: number) => {
-      if (!allowJumpBack || idx >= current) return
-      onPrevious(idx) // reuse onPrevious for backward navigation
-    },
-    [allowJumpBack, current, onPrevious],
-  )
-
-  // Sliding active-step highlight in the progress header — reuses the shared
-  // indicator hook (also used by the sidebar nav and ModeSwitcher).
-  const progressRef = useRef<HTMLDivElement>(null)
-  const stepBtnRefs = useRef<Map<string, HTMLElement>>(new Map())
-  const registerStepBtn = useCallback(
-    (id: string) => (el: HTMLButtonElement | null) => {
-      if (el) stepBtnRefs.current.set(id, el)
-      else stepBtnRefs.current.delete(id)
-    },
-    [],
-  )
-  const indicatorStyle = useSlidingIndicator(progressRef, stepBtnRefs, String(current))
-
   return (
     <DialogContent
       className={cn('max-w-3xl max-h-[90vh] flex flex-col', className)}
@@ -170,62 +259,17 @@ const Wizard: React.FC<WizardProps> = ({
         </p>
       </DialogHeader>
 
-      {/* Progress header */}
-      <div ref={progressRef} className="relative flex items-center gap-1 px-1 overflow-x-auto">
-        <span
-          aria-hidden
-          className="absolute bg-primary/10 border border-primary/30"
-          style={indicatorStyle.style}
-        />
-        {steps.map((s, i) => {
-          const done = i < current
-          const active = i === current
-          const clickable = allowJumpBack && i < current
-          return (
-            <Fragment key={s.id}>
-              <button
-                ref={registerStepBtn(String(i))}
-                type="button"
-                disabled={!clickable}
-                onClick={() => jumpTo(i)}
-                className={cn(
-                  'relative flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
-                  active && 'text-primary',
-                  done && !active && 'text-muted-foreground hover:bg-accent cursor-pointer',
-                  !done && !active && 'text-muted-foreground/50',
-                  !clickable && 'cursor-default',
-                )}
-              >
-                <span
-                  className={cn(
-                    'flex h-4 w-4 items-center justify-center rounded-full text-xs border',
-                    active && 'border-primary text-primary',
-                    done && !active && 'border-status-running/40 text-status-running',
-                    !done && !active && 'border-muted-foreground/30',
-                  )}
-                >
-                  {done ? <Check className="h-2.5 w-2.5" /> : i + 1}
-                </span>
-                <span>{s.title}</span>
-              </button>
-              {i < steps.length - 1 && (
-                <div
-                  className={cn('h-px w-4 sm:w-8', done ? 'bg-status-running/40' : 'bg-border')}
-                />
-              )}
-            </Fragment>
-          )
-        })}
-      </div>
+      <WizardProgress
+        steps={steps}
+        current={current}
+        onPrevious={onPrevious}
+        allowJumpBack={allowJumpBack}
+      />
 
-      {/* Step body — keyed by step index so it remounts (and plays step-enter)
-          on navigation. */}
-      <div className="flex-1 overflow-y-auto px-1 py-2 min-h-[200px]">
-        <div key={current} className="step-enter">
-          {step?.subtitle && <p className="text-xs text-muted-foreground mb-3">{step.subtitle}</p>}
-          {step?.render()}
-        </div>
-      </div>
+      <StepPanel current={current}>
+        {step?.subtitle && <p className="text-xs text-muted-foreground mb-3">{step.subtitle}</p>}
+        {step?.render()}
+      </StepPanel>
 
       {/* Optional live preview */}
       {previewNode && (
@@ -235,7 +279,7 @@ const Wizard: React.FC<WizardProps> = ({
               <ChevronRight className="h-3 w-3 group-open:rotate-90 transition-transform" />
               {t('wizard.preview')}
             </summary>
-            <div className="details-reveal mt-2 max-h-48 overflow-auto rounded-md bg-muted/40 border p-2">
+            <div className="mt-2 max-h-48 overflow-auto rounded-md bg-muted/40 border p-2">
               {previewNode}
             </div>
           </details>
