@@ -61,6 +61,21 @@ describe('ProviderSettings', () => {
     expect(sel).toBe('local')
   })
 
+  it('does not authorize an external host with IME confirmation Enter', () => {
+    localStorage.clear()
+    setup()
+    const input = screen.getByLabelText(t('assistant.settings.hostInput'))
+    fireEvent.change(input, { target: { value: 'gateway.example' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(input).toHaveValue('gateway.example')
+    expect(localStorage.getItem('corec_ai_allowed_hosts')).toBeNull()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('')
+    expect(localStorage.getItem('corec_ai_allowed_hosts')).toContain('gateway.example')
+    localStorage.clear()
+  })
+
   it('never saves a provider that cannot work', () => {
     const { onChange } = setup()
     fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.add') }))

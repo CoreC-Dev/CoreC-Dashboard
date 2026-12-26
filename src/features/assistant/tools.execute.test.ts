@@ -10,6 +10,8 @@
 // test here. apiRequest throws ApiError for non-2xx, so stubbing it with an
 // ApiError reproduces exactly what a refused write looks like to a tool.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setActiveConnection } from '@/api/activeConnection'
+import { useConnectionStore } from '@/stores/connectionStore'
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -17,6 +19,7 @@ vi.mock('@/api/client', async (importOriginal) => {
   return {
     ...actual,
     apiRequest: (path: string, opts?: unknown) => apiRequestMock(path, opts),
+    apiRequestFor: (_conn: unknown, path: string, opts: RequestInit) => post(path, opts),
     // Keep the real ApiError: error classification (reasonOf) is what these
     // tests are about, and a stubbed error class would test the stub.
     ApiError: RealApiError,
@@ -24,11 +27,40 @@ vi.mock('@/api/client', async (importOriginal) => {
 })
 
 const apiRequestMock = vi.fn<(path: string, opts?: unknown) => Promise<unknown>>()
+const post = vi.fn<(path: string, opts: RequestInit) => Promise<unknown>>()
+
+function point(tag: string, value = 1, driver = 'plc1', type = 'int16') {
+  return { tag, driver, value, type, quality: 0, timestamp: '2026-12-03T10:00:00Z' }
+}
+function inventory(driver = 'd', tag = 'sp', type = 'bool') {
+  apiRequestMock.mockImplementation(async (path) => {
+    if (path === '/drivers')
+      return {
+        drivers: [
+          {
+            name: driver,
+            state: 2,
+            can_write: true,
+            write_route: 'driver-tag',
+            write_revision: 'plcA',
+          },
+        ],
+      }
+    if (path === `/tags/snapshot?driver=${driver}`)
+      return { scope: { driver }, complete: true, points: [point(tag, 1, driver, type)] }
+    if (path === `/tags/catalog?driver=${driver}&limit=500`)
+      return { total: 1, tags: [{ driver, name: tag, address: '0', type }] }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+}
 
 let assistantTools: typeof import('@/features/assistant/tools').assistantTools
 let ApiErrorCtor: typeof import('@/api/client').ApiError
 
 beforeEach(async () => {
+  setActiveConnection({ instanceId: 'test', baseUrl: 'http://corec.test', secret: '' })
+  useConnectionStore.getState().setConnected(true)
+  post.mockReset().mockResolvedValue({ success: true })
   apiRequestMock.mockReset()
   const mod = await import('@/features/assistant/tools')
   assistantTools = mod.assistantTools
@@ -37,6 +69,8 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  setActiveConnection(null)
+  useConnectionStore.getState().setConnected(false)
   vi.clearAllMocks()
 })
 
@@ -73,17 +107,19 @@ describe('tool execution: reads', () => {
 
   it('list_tags treats {tags: null} as an answer, not a failure', async () => {
     // The per-driver route answers null for an unknown driver rather than 404.
-    apiRequestMock.mockResolvedValue({ tags: null })
+    apiRequestMock
+      .mockRejectedValueOnce(new ApiErrorCtor(404, 'Not Found'))
+      .mockResolvedValueOnce({ tags: null })
     const res = await spec('list_tags').execute({ driver: 'ghost' })
     expect(res.failed).toBeUndefined()
-    expect(body(res).tags).toBeNull()
+    expect(body(res)).toMatchObject({ tags: {}, complete: false, matched: 0 })
+    expect(res.evidence).toBe(false)
     expect(String(body(res).note)).toContain('ghost')
   })
 
   it('list_tags caps a large snapshot and says how many it hid', async () => {
-    const snapshot: Record<string, unknown> = {}
-    for (let i = 0; i < 60; i++) snapshot[`t${i}`] = { value: i }
-    apiRequestMock.mockResolvedValue({ tags: snapshot })
+    const points = Array.from({ length: 60 }, (_, i) => point(`t${i}`, i))
+    apiRequestMock.mockResolvedValue({ scope: { driver: '' }, complete: true, points })
     const res = await spec('list_tags').execute({})
     // matched counts the filter hits; returned counts the tags in this object.
     expect(body(res).matched).toBe(60)
@@ -93,24 +129,48 @@ describe('tool execution: reads', () => {
   })
 
   it('read_tag returns exactly the named point, never the prefix neighbour', async () => {
-    apiRequestMock.mockResolvedValue({ tags: { sp: { value: 1 }, sp1: { value: 2 } } })
+    apiRequestMock.mockResolvedValue({
+      scope: { driver: 'plc1' },
+      complete: true,
+      points: [point('sp'), point('sp1', 2)],
+    })
     const res = await spec('read_tag').execute({ driver: 'plc1', tag: 'sp' })
     expect(Object.keys(body(res).tags as object)).toEqual(['sp'])
   })
 
   it('read_tag reports a miss as an empty map, not the neighbour', async () => {
-    apiRequestMock.mockResolvedValue({ tags: { sp1: { value: 2 } } })
+    apiRequestMock.mockResolvedValue({
+      scope: { driver: 'plc1' },
+      complete: true,
+      points: [point('sp1', 2)],
+    })
     const res = await spec('read_tag').execute({ driver: 'plc1', tag: 'sp' })
     expect(body(res).tags).toEqual({})
     expect(String(res.summary)).toContain('no such point')
+    expect(res.evidence).toBe(false)
+  })
+
+  it('keeps same-name points distinct across drivers, refuses ambiguous devices or a different driver', async () => {
+    const points = [point('sp'), point('sp', 2, 'plc2')]
+    apiRequestMock.mockResolvedValueOnce({ scope: { driver: '' }, complete: true, points })
+    const all = body(await spec('list_tags').execute({ tag: 'sp' }))
+    expect(Object.values(all.tags as object)).toEqual(points)
+    expect(all.returned).toBe(2)
+    for (const rows of [points, ['one', 'two'].map((device) => ({ ...point('sp'), device }))]) {
+      apiRequestMock.mockResolvedValueOnce({
+        scope: { driver: 'plc1' },
+        complete: true,
+        points: rows,
+      })
+      expect((await spec('read_tag').execute({ driver: 'plc1', tag: 'sp' })).failed).toBe(true)
+    }
   })
 
   it('list_tags reports returned == tags.length, and matched == returned under the cap', async () => {
     // Counts must stay consistent with the payload: returned == tags.length,
     // matched == returned under the cap.
-    const snapshot: Record<string, unknown> = {}
-    for (let i = 0; i < 7; i++) snapshot[`t${i}`] = { value: i }
-    apiRequestMock.mockResolvedValue({ tags: snapshot })
+    const points = Array.from({ length: 7 }, (_, i) => point(`t${i}`, i))
+    apiRequestMock.mockResolvedValue({ scope: { driver: '' }, complete: true, points })
 
     const res = await spec('list_tags').execute({})
     const b = body(res)
@@ -202,6 +262,7 @@ describe('tool execution: reads', () => {
 
     const filtered = body(await spec('list_alerts').execute({ driver: 'b' }))
     expect(filtered.active_count).toBe(1) // the answer to "active for b"
+    expect(filtered.acked_count).toBe(1)
     expect(filtered.total_acked).toBe(1)
     expect(filtered.unacked_count).toBe(0)
     expect(filtered.total_active).toBe(3) // the answer to "active anywhere"
@@ -382,6 +443,12 @@ describe('tool execution: evidence reads', () => {
     })
     expect(String(apiRequestMock.mock.calls[0][0])).toBe('/write/failed?source=ingress')
     expect(body(res).count).toBe(1)
+    expect(body(res).failed_writes).toMatchObject([{ command: { driver: 'plc1', tag: 'temp' } }])
+    expect(body(await spec('failed_writes').execute({ tag: 'tem' }))).toEqual({
+      count: 0,
+      failed_writes: [],
+    })
+    expect((await spec('failed_writes').execute({ driver: 42 })).failed).toBe(true)
   })
 
   it('diagnostics_snapshot forwards the window and include list', async () => {
@@ -434,29 +501,68 @@ describe('tool execution: evidence reads', () => {
 })
 
 describe('tool execution: writes', () => {
-  it('write_tag posts the command verbatim, with method POST', async () => {
-    apiRequestMock.mockResolvedValue({ ok: true })
-    await spec('write_tag').execute({ driver: 'plc1', tag: 'sp', type: 'bool', value: true })
-
-    const [path, opts] = apiRequestMock.mock.calls[0] as [string, { method: string; body: string }]
+  it('posts the normalized confirmed command with a request ID after a second route check', async () => {
+    inventory('plc1')
+    const result = await spec('write_tag').execute({
+      driver: 'plc1',
+      tag: 'sp',
+      type: 'bool',
+      value: ' true ',
+    })
+    expect(result.failed).toBeUndefined()
+    expect(apiRequestMock.mock.calls.filter(([path]) => path === '/drivers')).toHaveLength(2)
+    const [path, opts] = post.mock.calls[0]
     expect(path).toBe('/write')
     expect(opts.method).toBe('POST')
-    expect(JSON.parse(opts.body)).toEqual({ driver: 'plc1', tag: 'sp', type: 'bool', value: true })
+    expect(JSON.parse(String(opts.body))).toEqual({
+      driver: 'plc1',
+      tag: 'sp',
+      type: 'bool',
+      value: true,
+      write_revision: 'plcA',
+      request_id: expect.any(String),
+    })
   })
 
   it('write_tag passes raw through only when it was asked for', async () => {
-    apiRequestMock.mockResolvedValue({ ok: true })
+    inventory('d', 't', 'int16')
     await spec('write_tag').execute({ driver: 'd', tag: 't', type: 'int16', value: 5 })
-    expect(
-      JSON.parse((apiRequestMock.mock.calls[0][1] as { body: string }).body),
-    ).not.toHaveProperty('raw')
-
-    apiRequestMock.mockClear()
+    expect(JSON.parse(String(post.mock.calls[0][1].body))).not.toHaveProperty('raw')
     await spec('write_tag').execute({ driver: 'd', tag: 't', type: 'int16', value: 5, raw: true })
-    expect(JSON.parse((apiRequestMock.mock.calls[0][1] as { body: string }).body)).toHaveProperty(
-      'raw',
-      true,
-    )
+    expect(JSON.parse(String(post.mock.calls[1][1].body))).toHaveProperty('raw', true)
+  })
+
+  it.each([
+    { type: 'int8', value: 128 },
+    { type: 'uint16', value: 65536 },
+    { type: 'bool', value: 'neither' },
+    { type: 'bool', value: true, raw: 'true' },
+  ])('rejects invalid arguments before a preview: %j', async (input) => {
+    const result = await spec('write_tag').execute({ driver: 'd', tag: 'sp', ...input })
+    expect(result).toMatchObject({ failed: true, outcome: 'unsent' })
+    expect(apiRequestMock).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ success: false, error: 'not accepted' }, 'rejected'],
+    [{ ok: true }, 'unknown'],
+    [{ success: true, error: 'invalid' }, 'unknown'],
+    [null, 'unknown'],
+    [new DOMException('timeout', 'TimeoutError'), 'unknown'],
+  ] as const)('does not claim success for %j', async (response, outcome) => {
+    inventory()
+    if (response instanceof DOMException) post.mockRejectedValueOnce(response)
+    else post.mockResolvedValueOnce(response)
+    const result = await spec('write_tag').execute({
+      driver: 'd',
+      tag: 'sp',
+      type: 'bool',
+      value: '1 ',
+    })
+    expect(result).toMatchObject({ failed: true, outcome })
+    expect(body(result).outcome).toBe(outcome)
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('pause_driver POSTs to the driver it was given', async () => {
@@ -482,7 +588,8 @@ describe('tool execution: refusals reach the model intact', () => {
     const engineSaid = 'tag "sp" is read-only (protect: read-only)'
     // Constructed the way apiRequest constructs it: the transport summary is
     // .message, the engine's sentence is the response body.
-    apiRequestMock.mockRejectedValue(
+    inventory()
+    post.mockRejectedValue(
       new ApiErrorCtor(
         400,
         'API request failed: 400 Bad Request',
@@ -504,7 +611,8 @@ describe('tool execution: refusals reach the model intact', () => {
 
   it('a 429 keeps its status and Retry-After reason', async () => {
     const engineSaid = 'tag "sp" is write-paced (write-min-interval 200ms)'
-    apiRequestMock.mockRejectedValue(
+    inventory()
+    post.mockRejectedValue(
       new ApiErrorCtor(
         429,
         'API request failed: 429 Too Many Requests',
@@ -520,6 +628,7 @@ describe('tool execution: refusals reach the model intact', () => {
     })
 
     expect(res.failed).toBe(true)
+    expect(res.outcome).toBe('rejected')
     expect(res.toolError).toContain('write-paced')
     expect(String(res.toolError)).toContain('200ms')
   })

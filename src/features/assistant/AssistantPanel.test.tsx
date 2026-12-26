@@ -6,10 +6,12 @@
 import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setActiveConnection } from '@/api/activeConnection'
 import { AssistantPanel } from '@/features/assistant/AssistantPanel'
 import i18n from '@/i18n'
 import { isHostAllowed } from '@/lib/aiEgress'
 import { useAssistantStore } from '@/stores/assistantStore'
+import { useConnectionStore } from '@/stores/connectionStore'
 
 const streamChat = vi.fn()
 vi.mock('@/features/assistant/provider', () => ({
@@ -34,31 +36,43 @@ function loadStore(providers: { name: string; baseUrl: string; model: string }[]
 }
 
 beforeEach(() => {
+  useConnectionStore.getState().setConnected(true)
+  setActiveConnection({ instanceId: 'a', baseUrl: 'http://corec.test', secret: '' })
   loadStore([])
   streamChat.mockReset()
 })
 
 afterEach(() => {
   cleanup()
+  setActiveConnection(null)
   localStorage.clear()
   vi.restoreAllMocks()
 })
 
 describe('AssistantPanel', () => {
-  it('renders the floating entry button on mobile viewports (no desktop-only visibility class)', () => {
+  it('renders a labeled in-flow launcher without a floating overlay', () => {
     render(<AssistantPanel />)
 
     const open = screen.getByLabelText(t('assistant.open'))
     expect(open.className).toContain('flex')
     expect(open.className).not.toContain('hidden')
+    expect(open.className).not.toContain('fixed')
+    expect(open.textContent).toContain(t('assistant.launcher'))
   })
 
   it('opens with an explanation, not a dead input, when no provider is configured', () => {
-    render(<AssistantPanel />)
+    render(
+      <MemoryRouter>
+        <AssistantPanel />
+      </MemoryRouter>,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: t('assistant.open') }))
 
     expect(screen.getByText(t('assistant.noProvider'))).toBeTruthy()
+    expect(
+      screen.getByRole('link', { name: t('assistant.settingsLink') }).getAttribute('href'),
+    ).toBe('/settings')
     // No way to type a message that could never be sent.
     expect(screen.queryByLabelText(t('assistant.placeholder'))).toBeNull()
   })
@@ -103,10 +117,16 @@ describe('AssistantPanel', () => {
       fireEvent.change(screen.getByLabelText(t('assistant.placeholder')), {
         target: { value: 'synthetic question' },
       })
+      const input = screen.getByLabelText(t('assistant.placeholder'))
+      fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+      expect(streamChat).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: t('assistant.send') }))
       expect(await screen.findByText(t('aiTask.egressTitle'))).toBeTruthy()
       expect(screen.getByText(i18n.t('aiTask.egressBytes', { bytes: 123 }))).toBeTruthy()
-      expect(screen.getByText(/assistant_conversation_and_tool_results/)).toBeTruthy()
+      expect(
+        screen.getByText((value) => value.includes(t('aiTask.data.conversation'))),
+      ).toBeTruthy()
       expect(screen.getByText(/llm.test/)).toBeTruthy()
       fireEvent.click(
         screen.getByRole('button', {
@@ -120,6 +140,8 @@ describe('AssistantPanel', () => {
         ).toBe(false),
       )
       expect(isHostAllowed('llm.test')).toBe(approve)
+      expect((input as HTMLInputElement).value).toBe(approve ? '' : 'synthetic question')
+      if (approve) expect(screen.getByText(t('assistant.unverified'))).toBeTruthy()
     },
   )
 })

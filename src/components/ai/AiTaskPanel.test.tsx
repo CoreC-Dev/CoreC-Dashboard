@@ -4,12 +4,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
 import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
-import { DiagnosisBody, RuleCasesBody } from '@/components/ai/AiTaskResultBodies'
+import { DiagnosisBody, ProposalBody, RuleCasesBody } from '@/components/ai/AiTaskResultBodies'
 import { DriverAiActions } from '@/components/ai/DriverAiActions'
 import { type AiTaskFollower, AiTaskProvider, type AiTaskRunner } from '@/contexts/AiTaskContext'
 import i18n from '@/i18n'
+import { isHostAllowed } from '@/lib/aiEgress'
 import { saveProviders, saveSelectedProvider } from '@/lib/assistantStorage'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
+import { useConnectionStore } from '@/stores/connectionStore'
 import { type AiTaskRequest, MAX_FOLLOW_UPS, SNAPSHOT_MAX_AGE_MS } from '@/types/aiTask'
 import type { DiagnosisResult } from '@/types/diagnosis'
 
@@ -75,6 +77,7 @@ beforeEach(async () => {
   await i18n.changeLanguage('en')
   localStorage.clear()
   useAiTaskStore.getState().reset()
+  useConnectionStore.getState().setConnected(true)
   setActiveConnection({
     instanceId: 'i1',
     baseUrl: request.connectionId,
@@ -124,6 +127,71 @@ describe('diagnosis result and task follow-up UI', () => {
     await screen.findByText('Observed failure')
     expect(runner).toHaveBeenCalledTimes(2)
     expect(runner.mock.calls[0][0].taskId).not.toBe(runner.mock.calls[1][0].taskId)
+  })
+
+  it('reopens failed evidence without a new call and explicitly retries only the model', async () => {
+    const first = { ...result(), diagnosis: null, failure: 'invalid_model_output' }
+    const runner = vi
+      .fn<AiTaskRunner>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(result())
+    const view = (open: boolean) => (
+      <MemoryRouter initialEntries={['/corec/i1/admin/drivers/plc']}>
+        <AiTaskProvider runner={runner} followUp={async () => 'answer'}>
+          {open && <AiTaskPanel open onOpenChange={() => {}} request={request} title="Diagnosis" />}
+        </AiTaskProvider>
+      </MemoryRouter>
+    )
+    const panel = render(view(true))
+    await screen.findByText('driver_status · plc')
+    panel.rerender(view(false))
+    panel.rerender(view(true))
+    await screen.findByText('driver_status · plc')
+    expect(runner).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: t('aiTask.retryModel') }))
+    await screen.findByText('Observed failure')
+    expect(runner).toHaveBeenCalledTimes(2)
+    expect(runner.mock.calls[1][1].snapshot).toBe(first.snapshot)
+  })
+
+  it('uses the reopened follow-up panel for one-time consent, and ignores IME confirmation', async () => {
+    const runner = vi.fn<AiTaskRunner>(async () => result())
+    const followUp = vi.fn<AiTaskFollower>(async (_record, _question, options) => {
+      const grant = await options.beforeSend?.({
+        host: 'model.example',
+        requestBytes: 345,
+        external: true,
+      })
+      return grant === 'once' ? 'sent once' : 'incorrect grant'
+    })
+    const view = (open: boolean) => (
+      <MemoryRouter initialEntries={['/corec/i1/admin/drivers/plc']}>
+        <AiTaskProvider runner={runner} followUp={followUp}>
+          {open && <AiTaskPanel open onOpenChange={() => {}} request={request} title="Diagnosis" />}
+        </AiTaskProvider>
+      </MemoryRouter>
+    )
+    const panel = render(view(true))
+    await screen.findByText('Observed failure')
+    panel.rerender(view(false))
+    panel.rerender(view(true))
+    const input = await screen.findByLabelText(t('aiTask.followUpPlaceholder'))
+    fireEvent.change(input, { target: { value: 'check sensor' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(followUp).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByText(t('aiTask.egressTitle'))
+    fireEvent.click(screen.getByRole('button', { name: t('aiTask.egressCancel') }))
+    await waitFor(() => expect(input).not.toBeDisabled())
+    expect(input).toHaveValue('check sensor')
+    expect(useAiTaskStore.getState().tasks.task.followUps).toBe(0)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('button', { name: t('aiTask.egressOnce') }))
+    await screen.findByText('sent once')
+    expect(runner).toHaveBeenCalledTimes(1)
+    expect(isHostAllowed('model.example')).toBe(false)
+    expect(useAiTaskStore.getState().tasks.task.followUps).toBe(1)
   })
 
   it('requires an old-data choice and can refresh and rerun the diagnosis', async () => {
@@ -192,6 +260,66 @@ describe('diagnosis result and task follow-up UI', () => {
       view.unmount()
     })
     expect(signal?.aborted).toBe(true)
+  })
+
+  it('distinguishes no change from missing information, and stages only explicit, safe selections', () => {
+    const base = {
+      config_digest: 'sha256:abc',
+      target: { kind: 'driver' as const, name: 'plc' },
+      risks: [],
+      unknowns: [],
+      changes: [],
+    }
+    const projection = {
+      config_digest: base.config_digest,
+      scope: 'drivers',
+      redacted: [],
+      schema_version: '1',
+      captured_at: 't',
+    }
+    const onStage = vi.fn()
+    const props = { onStage, stageMessage: null }
+    const view = render(
+      <ProposalBody {...props} result={{ proposal: base, projection, impacted: [] }} />,
+    )
+    expect(screen.getByText(t('aiTask.proposalNoChange'))).toBeTruthy()
+    expect(screen.queryByRole('button', { name: t('aiTask.proposalStage') })).toBeNull()
+    const unknowns = [{ path: 'drivers.plc', question: 'Which sensor?' }]
+    view.rerender(
+      <ProposalBody
+        {...props}
+        result={{ proposal: { ...base, unknowns }, projection, impacted: [] }}
+      />,
+    )
+    expect(screen.getByText(t('aiTask.proposalInsufficient'))).toBeTruthy()
+    const safe = {
+      path: 'drivers.plc.settings.timeout',
+      reason: 'check',
+      before: 10,
+      after: 11,
+      confidence: 'low' as const,
+    }
+    const changes = [
+      safe,
+      { ...safe, path: 'drivers.plc.settings.token', after: 'never-display' },
+      { ...safe, path: 'drivers.plc.settings', after: {} },
+    ]
+    view.rerender(
+      <ProposalBody
+        {...props}
+        result={{ proposal: { ...base, changes }, projection, impacted: [] }}
+      />,
+    )
+    const [valid, secret, object] = screen.getAllByRole('checkbox')
+    expect(valid).not.toBeChecked()
+    expect(secret).toBeDisabled()
+    expect(object).toBeDisabled()
+    expect(screen.queryByText(/never-display/)).toBeNull()
+    const stage = screen.getByRole('button', { name: t('aiTask.proposalStage') })
+    expect(stage).toBeDisabled()
+    fireEvent.click(valid)
+    fireEvent.click(stage)
+    expect(onStage).toHaveBeenCalledWith([safe])
   })
 
   it('visibly highlights deterministic rule expectation mismatches', () => {

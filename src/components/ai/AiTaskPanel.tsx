@@ -10,7 +10,8 @@ import { AlertTriangle, Loader2, ShieldAlert } from 'lucide-react'
 import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { getActiveConnection } from '@/api/activeConnection'
+import { Link } from 'react-router-dom'
+import { getActiveConnection, getConnectionGeneration } from '@/api/activeConnection'
 import { getConfigProjection } from '@/api/endpoints'
 import {
   type ConfigProposalResult,
@@ -21,12 +22,11 @@ import {
 import { BriefingBody } from '@/components/ai/BriefingBody'
 import { DiagnosisFollowUp } from '@/components/ai/DiagnosisFollowUp'
 import { ExternalConfirm } from '@/components/ai/ExternalConfirm'
+import { useModelConsent } from '@/components/ai/useModelConsent'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
-import type { AiTaskEgressRequest } from '@/contexts/AiTaskContext'
 import { useAiTask } from '@/contexts/AiTaskContext'
-import { allowHost, isHostAllowed, taskDataCategories } from '@/lib/aiEgress'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import { useConfigStore } from '@/stores/configStore'
@@ -45,61 +45,42 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
   const { t } = useTranslation()
   const { start, cancel } = useAiTask()
   const record = useAiTaskStore((s) => s.tasks[request.taskId])
-  const [pendingEgress, setPendingEgress] = useState<{
-    host: string
-    bytes: number
-    kind: string
-    resolve: () => void
-    reject: (error: Error) => void
-  } | null>(null)
+  const { pendingEgress, answerEgress, authorize } = useModelConsent()
+  const generation = useRef(getConnectionGeneration())
   const [startError, setStartError] = useState<string | null>(null)
   const [stageMessage, setStageMessage] = useState<string | null>(null)
 
   const startedFor = useRef<string | null>(null)
 
-  const authorizeEgress = useCallback(async (info: AiTaskEgressRequest, signal: AbortSignal) => {
-    if (!info.external || isHostAllowed(info.host)) return
-    signal.throwIfAborted()
-    await new Promise<void>((resolve, reject) => {
-      const abort = () => {
-        setPendingEgress(null)
-        reject(new DOMException('External request cancelled', 'AbortError'))
+  const begin = useCallback(
+    (retrySnapshot = false) => {
+      const provider = loadSelectedProvider()
+      if (!provider) {
+        setStartError(t('aiTask.noProvider'))
+        return
       }
-      signal.addEventListener('abort', abort, { once: true })
-      setPendingEgress({
-        host: info.host,
-        bytes: info.requestBytes,
-        kind: info.kind,
-        resolve: () => {
-          signal.removeEventListener('abort', abort)
-          resolve()
-        },
-        reject: (error) => {
-          signal.removeEventListener('abort', abort)
-          reject(error)
-        },
+      startedFor.current = request.taskId
+      setStartError(null)
+      void start(request, provider, authorize, retrySnapshot).catch((err: unknown) => {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          setStartError(err instanceof Error ? err.message : String(err))
+        }
       })
-    })
-  }, [])
-
-  const begin = useCallback(() => {
-    const provider = loadSelectedProvider()
-    if (!provider) {
-      setStartError(t('aiTask.noProvider'))
-      return
-    }
-    startedFor.current = request.taskId
-    setStartError(null)
-    void start(request, provider, authorizeEgress).catch((err: unknown) => {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setStartError(err instanceof Error ? err.message : String(err))
-      }
-    })
-  }, [request, start, authorizeEgress, t])
+    },
+    [request, start, authorize, t],
+  )
 
   useEffect(() => {
     if (!open || record || startedFor.current === request.taskId) return
-    begin()
+    // Delay collection until the mount is committed. A discarded StrictMode
+    // mount must neither start a second paid call nor cancel the real one.
+    let active = true
+    queueMicrotask(() => {
+      if (active && !useAiTaskStore.getState().tasks[request.taskId]) begin()
+    })
+    return () => {
+      active = false
+    }
   }, [open, request.taskId, record, begin])
 
   useEffect(() => {
@@ -107,37 +88,14 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
     return () => cancel(request.taskId)
   }, [open, request.taskId, cancel])
 
-  const approveHost = useCallback(() => {
-    if (!pendingEgress) return
-    try {
-      allowHost(pendingEgress.host)
-      pendingEgress.resolve()
-    } catch (error) {
-      pendingEgress.reject(error instanceof Error ? error : new Error(String(error)))
-    }
-    setPendingEgress(null)
-  }, [pendingEgress])
-
-  const cancelEgress = useCallback(() => {
-    pendingEgress?.reject(new DOMException('External request cancelled', 'AbortError'))
-    setPendingEgress(null)
-    cancel(request.taskId)
-    onOpenChange(false)
-  }, [pendingEgress, cancel, request.taskId, onOpenChange])
-
-  const handleOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen) {
-        pendingEgress?.reject(new DOMException('Panel closed', 'AbortError'))
-        setPendingEgress(null)
-        cancel(request.taskId)
-      }
-      onOpenChange(nextOpen)
-    },
-    [pendingEgress, cancel, request.taskId, onOpenChange],
-  )
-
-  const result = record?.state === 'done' ? record.result : null
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) cancel(request.taskId)
+    onOpenChange(nextOpen)
+  }
+  const result =
+    record?.state === 'done' || (request.kind === 'diagnose' && record?.state !== 'stale')
+      ? record?.result
+      : null
 
   const stageProposal = useCallback(
     async (
@@ -164,6 +122,7 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
         const active = getActiveConnection()
         const latest = useAiTaskStore.getState().tasks[request.taskId]
         if (
+          generation.current !== getConnectionGeneration() ||
           active?.instanceId !== request.instanceId ||
           active.baseUrl !== request.connectionId ||
           latest?.state !== 'done' ||
@@ -202,21 +161,30 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
           <p className="sr-only">{t('aiTask.description')}</p>
         </div>
 
+        {pendingEgress && (
+          <div className="px-4 pt-3 max-h-[55dvh] overflow-y-auto shrink-0">
+            <ExternalConfirm
+              {...pendingEgress}
+              target={`${pendingEgress.target} · ${request.target.kind}: ${request.target.name}${request.window ? ` · ${request.window.since} → ${request.window.until}` : ''}`}
+              onApprove={answerEgress}
+              onCancel={() => {
+                answerEgress(false)
+                if (!result) handleOpenChange(false)
+              }}
+            />
+          </div>
+        )}
         <ScrollArea className="flex-1 min-h-0">
-          <div className="p-4 space-y-4">
-            {pendingEgress ? (
-              <ExternalConfirm
-                host={pendingEgress.host}
-                bytes={pendingEgress.bytes}
-                categories={taskDataCategories(pendingEgress.kind)}
-                onApprove={approveHost}
-                onCancel={cancelEgress}
-              />
-            ) : null}
+          <div className="p-4 space-y-4 [overflow-wrap:anywhere]">
             {startError ? (
               <div className="flex items-start gap-2 text-sm text-destructive">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>{startError}</span>
+                <span role="alert">{startError}</span>
+                {!loadSelectedProvider() && (
+                  <Link className="underline" to="/settings">
+                    {t('assistant.settingsLink')}
+                  </Link>
+                )}
               </div>
             ) : null}
             {record?.state === 'running' ? (
@@ -231,9 +199,14 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
             {record?.state === 'error' ? (
               <div className="flex items-start gap-2 text-sm text-destructive">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                <span>{record.error}</span>
+                <span role="alert">{record.error}</span>
               </div>
             ) : null}
+            {record?.state === 'error' && request.kind !== 'diagnose' && (
+              <Button size="sm" variant="outline" onClick={() => begin()}>
+                {t('common.retry')}
+              </Button>
+            )}
             {record?.state === 'cancelled' ? (
               <p className="text-sm text-muted-foreground">{t('aiTask.cancelled')}</p>
             ) : null}
@@ -241,6 +214,20 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
               <div className="flex items-start gap-2 text-sm text-amber-600">
                 <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{t('aiTask.stale')}</span>
+              </div>
+            ) : null}
+            {request.kind === 'diagnose' &&
+            record?.state !== 'running' &&
+            (record?.state === 'error' || (result && !(result as DiagnosisResult).diagnosis)) ? (
+              <div className="flex flex-wrap gap-2">
+                {result ? (
+                  <Button size="sm" onClick={() => begin(true)}>
+                    {t('aiTask.retryModel')}
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="outline" onClick={() => begin()}>
+                  {t('aiTask.refreshDiagnosis')}
+                </Button>
               </div>
             ) : null}
             {result && request.kind === 'diagnose' ? (
@@ -267,7 +254,11 @@ export const AiTaskPanel: React.FC<AiTaskPanelProps> = ({ open, onOpenChange, re
         request.kind === 'diagnose' &&
         (result as DiagnosisResult).diagnosis &&
         record?.state === 'done' ? (
-          <DiagnosisFollowUp record={record} onRefresh={begin} />
+          <DiagnosisFollowUp
+            record={record}
+            onRefresh={() => begin()}
+            authorizeEgress={authorize}
+          />
         ) : null}
       </SheetContent>
     </Sheet>

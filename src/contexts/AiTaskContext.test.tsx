@@ -119,6 +119,23 @@ describe('AiTaskProvider', () => {
     expect(useAiTaskStore.getState().tasks['task-1']).toBeUndefined()
   })
 
+  it('blocks a reconnected target during consent even if its id and URL are unchanged', async () => {
+    const sent = vi.fn()
+    renderProvider(async (_req, options) => {
+      await options.beforeSend?.({ host: 'provider.example', external: true, requestBytes: 125 })
+      sent()
+      return diagnosisResult()
+    })
+    await act(async () => {
+      await api?.start(request(), undefined, async () => {
+        setConnection('inst-a')
+        return 'once'
+      })
+    })
+    expect(sent).not.toHaveBeenCalled()
+    expect(useAiTaskStore.getState().tasks['task-1'].state).toBe('cancelled')
+  })
+
   it('runs the injected runner and records the result', async () => {
     const runner = vi.fn(async () => ({ summary: 'no data path' }))
     renderProvider(runner)
@@ -313,6 +330,7 @@ describe('AiTaskProvider', () => {
     await act(async () => {
       await api?.start(request(), undefined, async () => {
         vi.setSystemTime(Date.now() + SNAPSHOT_MAX_AGE_MS + 1)
+        return undefined
       })
       expect(await api?.ask('task-1', 'why?')).toBe('snapshot-expired')
     })

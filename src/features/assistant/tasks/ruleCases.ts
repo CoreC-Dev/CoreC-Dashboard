@@ -1,4 +1,5 @@
 /** Generate bounded rule samples, then let CoreC evaluate each sample. */
+import { getConnectionGeneration } from '@/api/activeConnection'
 import { previewRulesBatch } from '@/api/endpoints'
 import type { ProviderSendOptions } from '@/features/assistant/provider'
 import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
@@ -20,6 +21,7 @@ export async function runRuleCases(
   provider: AssistantProvider,
   options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
 ): Promise<RuleCasesOutcome> {
+  const generation = getConnectionGeneration()
   const match = request.instruction?.trim()
   if (!match) throw new Error('rule match expression is required')
   const messages: AssistantMessage[] = [
@@ -55,6 +57,9 @@ export async function runRuleCases(
     })
     throw error
   }
+  options.signal.throwIfAborted()
+  if (generation !== getConnectionGeneration())
+    throw new DOMException('Connection changed', 'AbortError')
   const raw = JSON.parse(
     content
       .replace(/^```(?:json)?\s*/i, '')

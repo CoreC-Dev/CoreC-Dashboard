@@ -159,20 +159,29 @@ describe('runDiagnosis', () => {
     expect(result.snapshot.evidence).toHaveLength(2)
   })
 
-  it('repairs one malformed answer and keeps the corrected one', async () => {
+  it('does not auto-repair; an explicit model retry uses the same evidence', async () => {
     const { streamChat } = await import('@/features/assistant/provider')
     vi.mocked(streamChat)
       .mockResolvedValueOnce({ content: 'not json at all', toolCalls: [] })
       .mockResolvedValueOnce({ content: JSON.stringify(validDiagnosis), toolCalls: [] })
     const { runDiagnosis } = await load()
 
-    const result = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
-
+    const first = await runDiagnosis(request(), provider, { signal: new AbortController().signal })
+    expect(first.failure).toBe('invalid_model_output')
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    const { getDiagnosticsSnapshot } = await import('@/api/endpoints')
+    const count = vi.mocked(getDiagnosticsSnapshot).mock.calls.length
+    const result = await runDiagnosis(request(), provider, {
+      signal: new AbortController().signal,
+      snapshot: first.snapshot,
+    })
+    expect(getDiagnosticsSnapshot).toHaveBeenCalledTimes(count)
     expect(streamChat).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(streamChat).mock.calls[0][1]).toEqual(vi.mocked(streamChat).mock.calls[1][1])
     expect(result.diagnosis?.summary).toContain('plc2')
   })
 
-  it('retains the bounded snapshot when the repair is also unusable', async () => {
+  it('retains the bounded snapshot when the response is unusable', async () => {
     const { streamChat } = await import('@/features/assistant/provider')
     vi.mocked(streamChat).mockResolvedValue({ content: '{"summary": 42}', toolCalls: [] })
     const { runDiagnosis } = await load()

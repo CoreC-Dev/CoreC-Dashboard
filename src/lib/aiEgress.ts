@@ -23,7 +23,14 @@ export interface ProviderSendInfo {
   host: string
   external: boolean
   requestBytes: number
+  /** Collected from the actual request; excludes response-only and local fields. */
+  categories?: string[]
+  tools?: string[]
+  origin?: string
 }
+
+/** A single-use grant is returned only to the waiting HTTP request. */
+export type SendGrant = 'once' | undefined
 
 /** classifyEndpoint splits a provider base URL into host + locality. */
 export function classifyEndpoint(baseUrl: string): EndpointClass {
@@ -207,13 +214,27 @@ export function revokeHost(host: string): void {
 
 /** Read-only type descriptions shown before an external request is sent. */
 export function taskDataCategories(kind: string): string[] {
-  if (kind === 'diagnose' || kind === 'diagnose-follow-up' || kind === 'diagnose-repair') {
-    return ['status', 'point_values', 'alerts', 'error_and_audit_history']
+  if (kind === 'diagnose' || kind === 'diagnose-follow-up') {
+    return [
+      'target_window',
+      'diagnostic_evidence',
+      ...(kind === 'diagnose-follow-up' ? ['diagnosis', 'question'] : []),
+    ]
   }
-  if (kind === 'config-proposal') return ['redacted_config_projection']
-  if (kind === 'rule-cases') return ['rule_expression', 'generated_samples']
-  if (kind === 'briefing') return ['alerts', 'write_history']
-  return ['assistant_conversation_and_tool_results']
+  if (kind === 'config-proposal')
+    return ['target', 'instruction', 'redacted_config_projection', 'impact_context']
+  if (kind === 'rule-cases') return ['target', 'rule_expression']
+  if (kind === 'briefing')
+    return [
+      'target_window',
+      'alerts',
+      'write_history',
+      'dead_letters_engine',
+      'dead_letters_ingress',
+      'config_audit',
+      'coverage',
+    ]
+  return ['conversation', 'tool_schemas']
 }
 
 const SECRET_FIELD =

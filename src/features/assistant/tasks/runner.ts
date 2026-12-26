@@ -23,13 +23,13 @@ function selectedProvider(): AssistantProvider {
 
 export const runAiTask: AiTaskRunner = async (
   request,
-  { signal, provider: approvedProvider, beforeSend },
+  { signal, provider: approvedProvider, beforeSend, snapshot },
 ) => {
   const provider = approvedProvider ?? selectedProvider()
 
   switch (request.kind) {
     case 'diagnose':
-      return runDiagnosis(request, provider, { signal, beforeSend })
+      return runDiagnosis(request, provider, { signal, beforeSend, snapshot })
     case 'config-proposal':
       return runConfigProposal(request, provider, { signal, beforeSend })
     case 'rule-cases':

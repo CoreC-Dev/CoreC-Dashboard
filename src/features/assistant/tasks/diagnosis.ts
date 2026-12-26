@@ -12,7 +12,7 @@ import { DELIVERY_GUIDANCE } from '@/features/assistant/delivery'
 import type { ProviderSendOptions } from '@/features/assistant/provider'
 import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
 import { isAbortError } from '@/lib/abort'
-import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
+import { classifyEndpoint, recordEgress, taskDataCategories } from '@/lib/aiEgress'
 import type { AiTaskRequest } from '@/types/aiTask'
 import type { AssistantMessage, AssistantProvider } from '@/types/assistant'
 import { type Diagnosis, type DiagnosisResult, diagnosisSchema } from '@/types/diagnosis'
@@ -43,15 +43,21 @@ ${DELIVERY_GUIDANCE}`
 export async function runDiagnosis(
   request: AiTaskRequest,
   provider: AssistantProvider,
-  options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
+  options: {
+    signal: AbortSignal
+    beforeSend?: ProviderSendOptions['beforeSend']
+    snapshot?: DiagnosticsSnapshot
+  },
 ): Promise<DiagnosisResult> {
   options.signal.throwIfAborted()
-  const snapshot = await getDiagnosticsSnapshot({
-    ...(request.target.kind === 'driver' ? { driver: request.target.name } : {}),
-    ...(request.target.kind === 'transport' ? { transport: request.target.name } : {}),
-    ...(request.target.kind === 'tag' ? { tag: request.target.name } : {}),
-    ...(request.window ? { since: request.window.since, until: request.window.until } : {}),
-  })
+  const snapshot =
+    options.snapshot ??
+    (await getDiagnosticsSnapshot({
+      ...(request.target.kind === 'driver' ? { driver: request.target.name } : {}),
+      ...(request.target.kind === 'transport' ? { transport: request.target.name } : {}),
+      ...(request.target.kind === 'tag' ? { tag: request.target.name } : {}),
+      ...(request.window ? { since: request.window.since, until: request.window.until } : {}),
+    }))
   options.signal.throwIfAborted()
 
   const budgeted = budgetSnapshot(snapshot, request.target.kind)
@@ -81,16 +87,10 @@ export async function runDiagnosis(
       options.beforeSend,
       request.taskId,
       'diagnose',
+      budgeted,
     )
-    parsed = await parseDiagnosis(
-      raw,
-      provider,
-      messages,
-      options.signal,
-      evidenceIds,
-      options.beforeSend,
-      request.taskId,
-    )
+    const checked = diagnosisSchema.safeParse(tryParse(raw))
+    parsed = checked.success ? checked.data : null
   } catch (error) {
     if (options.signal.aborted || isAbortError(error)) throw error
     return {
@@ -172,6 +172,8 @@ ${DELIVERY_GUIDANCE}`,
     options.beforeSend,
     task.request.taskId,
     'diagnose-follow-up',
+    task.result.snapshot,
+    Boolean(task.answers?.length),
   )
   return filterFollowUpEvidence(raw, new Set(task.result.snapshot.evidence.map((item) => item.id)))
 }
@@ -195,15 +197,27 @@ async function callModel(
   provider: AssistantProvider,
   messages: AssistantMessage[],
   signal: AbortSignal,
-  evidenceIds: string[] = [],
-  beforeSend?: ProviderSendOptions['beforeSend'],
-  taskId = '',
-  kind = 'diagnose',
+  evidenceIds: string[],
+  beforeSend: ProviderSendOptions['beforeSend'],
+  taskId: string,
+  kind: string,
+  snapshot: DiagnosticsSnapshot,
+  hasAnswers = false,
 ): Promise<string> {
   const { host } = classifyEndpoint(provider.baseUrl)
   const bytes = estimateChatRequestBytes(provider, messages, [])
   try {
-    const turn = await streamChat(provider, messages, [], () => {}, signal, { beforeSend })
+    const categories = [
+      ...new Set([
+        ...taskDataCategories(kind),
+        ...snapshot.evidence.map((item) => item.kind),
+        ...(hasAnswers ? ['recent_answers'] : []),
+      ]),
+    ]
+    const turn = await streamChat(provider, messages, [], () => {}, signal, {
+      beforeSend,
+      categories,
+    })
     recordEgress({
       at: new Date().toISOString(),
       host,
@@ -226,44 +240,6 @@ async function callModel(
     })
     throw err
   }
-}
-
-/** Parses the model's JSON, repairing once with the validator's own message. */
-async function parseDiagnosis(
-  raw: string,
-  provider: AssistantProvider,
-  messages: AssistantMessage[],
-  signal: AbortSignal,
-  evidenceIds: string[],
-  beforeSend?: ProviderSendOptions['beforeSend'],
-  taskId = '',
-): Promise<Diagnosis | null> {
-  const first = tryParse(raw)
-  const firstCheck = diagnosisSchema.safeParse(first)
-  if (firstCheck.success) return firstCheck.data
-
-  // One repair attempt: the model sees exactly what was wrong. A second
-  // failure is reported to the operator instead of being retried forever.
-  const repairMessages: AssistantMessage[] = [
-    ...messages,
-    { role: 'assistant', content: raw },
-    {
-      role: 'user',
-      content: `That response does not satisfy the required JSON shape: ${firstCheck.error.message}. Reply with the corrected JSON object only.`,
-    },
-  ]
-  const repaired = await callModel(
-    provider,
-    repairMessages,
-    signal,
-    evidenceIds,
-    beforeSend,
-    taskId,
-    'diagnose-repair',
-  )
-  const checked = diagnosisSchema.safeParse(tryParse(repaired))
-  if (!checked.success) return null
-  return checked.data
 }
 
 function tryParse(raw: string): unknown {

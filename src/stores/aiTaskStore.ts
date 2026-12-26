@@ -16,7 +16,7 @@ import {
 
 interface AiTaskStoreState {
   tasks: Record<string, AiTaskRecord>
-  create: (request: AiTaskRequest) => void
+  create: (request: AiTaskRequest, retainedResult?: unknown) => void
   finish: (taskId: string, result: unknown) => void
   fail: (taskId: string, error: string) => void
   cancel: (taskId: string) => void
@@ -38,12 +38,13 @@ function now(): string {
 export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
   tasks: {},
 
-  create: (request) =>
+  create: (request, retainedResult) =>
     set((s) => ({
       tasks: {
         ...s.tasks,
         [request.taskId]: {
           request,
+          ...(retainedResult ? { result: retainedResult } : {}),
           state: 'running',
           followUps: 0,
           startedAt: now(),

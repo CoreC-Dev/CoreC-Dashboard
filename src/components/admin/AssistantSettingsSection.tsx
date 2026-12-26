@@ -181,7 +181,11 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
             onChange={(event) => setHostInput(event.target.value)}
             placeholder="api.example.com"
             onKeyDown={(event) => {
-              if (event.key === 'Enter') {
+              if (
+                event.key === 'Enter' &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
                 event.preventDefault()
                 addAllowedHost()
               }

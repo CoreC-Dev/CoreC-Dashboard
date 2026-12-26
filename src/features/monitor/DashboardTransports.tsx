@@ -91,7 +91,11 @@ function DiagnoseDelivery({ name }: { name: string }) {
       last &&
       last.instanceId === connection.instanceId &&
       last.connectionId === connection.baseUrl &&
-      (state === 'done' || state === 'running')
+      last.target.name === name &&
+      (state === 'done' ||
+        state === 'running' ||
+        state === 'error' ||
+        (state === 'cancelled' && useAiTaskStore.getState().tasks[last.taskId]?.result))
     ) {
       setRequest(last)
       return

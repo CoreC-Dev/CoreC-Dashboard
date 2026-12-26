@@ -50,6 +50,7 @@ describe('streamChat external-host approval boundary', () => {
         beforeSend: async () => {
           enteredBoundary?.()
           await boundary
+          return undefined
         },
       },
     )

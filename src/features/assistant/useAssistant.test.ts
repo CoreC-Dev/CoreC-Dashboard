@@ -5,9 +5,11 @@
 // invisible from the panel's JSX, so they are pinned here.
 import { act, cleanup, configure, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getConnectionGeneration, setActiveConnection } from '@/api/activeConnection'
 import { useAssistant } from '@/features/assistant/useAssistant'
 import type { ProviderSendInfo } from '@/lib/aiEgress'
 import { isHostAllowed } from '@/lib/aiEgress'
+import { useConnectionStore } from '@/stores/connectionStore'
 import type { AssistantProvider } from '@/types/assistant'
 
 configure({ asyncUtilTimeout: 4000 })
@@ -36,6 +38,8 @@ const readTool = {
 }
 
 beforeEach(() => {
+  useConnectionStore.getState().setConnected(true)
+  setActiveConnection({ instanceId: 'a', baseUrl: 'http://corec.test', secret: '' })
   localStorage.clear()
   streamChat.mockReset()
   assistantTools.mockReturnValue([readTool])
@@ -43,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setActiveConnection(null)
   vi.restoreAllMocks()
 })
 
@@ -128,11 +133,11 @@ describe('useAssistant', () => {
         pending = result.current.send('synthetic question')
       })
       await waitFor(() =>
-        expect(result.current.pendingEgress).toEqual({ host: 'llm.test', bytes: 123 }),
+        expect(result.current.pendingEgress).toMatchObject({ host: 'llm.test', bytes: 123 }),
       )
       await act(async () => {
         if (action === 'stop') result.current.stop()
-        else result.current.answerEgress(action === 'approve')
+        else result.current.answerEgress(action === 'approve' ? 'remember' : false)
         await pending
       })
       expect(result.current.pendingEgress).toBeNull()
@@ -141,6 +146,28 @@ describe('useAssistant', () => {
       expect(result.current.error).toBeNull()
     },
   )
+
+  it('refuses an approval across an identical reconnect', async () => {
+    streamChat.mockImplementationOnce(async (_p, _history, _tools, _delta, signal, options) => {
+      await options.beforeSend({ host: 'llm.test', external: true, requestBytes: 100 }, signal)
+      return { content: 'must not send', toolCalls: [] }
+    })
+    const { result } = renderHook(() => useAssistant(provider, false))
+    let pending: Promise<void> | undefined
+    act(() => {
+      pending = result.current.send('question')
+    })
+    await waitFor(() => expect(result.current.pendingEgress).toBeTruthy())
+    const generation = getConnectionGeneration()
+    setActiveConnection({ instanceId: 'a', baseUrl: 'http://corec.test', secret: '' })
+    expect(getConnectionGeneration()).not.toBe(generation)
+    await act(async () => {
+      result.current.answerEgress('remember')
+      await pending
+    })
+    expect(isHostAllowed('llm.test')).toBe(false)
+    expect(result.current.entries).toEqual([])
+  })
 
   it('aborts and clears history when the instance changes, ignoring a late old answer', async () => {
     let release: (() => void) | undefined

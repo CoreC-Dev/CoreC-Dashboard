@@ -1,6 +1,26 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { assertNoSecrets, classifyEndpoint } from '@/lib/aiEgress'
+import { assertNoSecrets, classifyEndpoint, taskDataCategories } from '@/lib/aiEgress'
+
+it('describes all recap sources, including both queues and config audits, without claiming unrelated task data', () => {
+  expect(taskDataCategories('briefing')).toEqual([
+    'target_window',
+    'alerts',
+    'write_history',
+    'dead_letters_engine',
+    'dead_letters_ingress',
+    'config_audit',
+    'coverage',
+  ])
+  expect(taskDataCategories('rule-cases')).toEqual(['target', 'rule_expression'])
+  expect(taskDataCategories('config-proposal')).toEqual([
+    'target',
+    'instruction',
+    'redacted_config_projection',
+    'impact_context',
+  ])
+  expect(taskDataCategories('diagnose-follow-up')).toContain('question')
+})
 
 describe('classifyEndpoint', () => {
   it('does not mistake IP-looking domain prefixes for local addresses', () => {

@@ -1,78 +1,84 @@
-/**
- * contexts/AiTaskContext.tsx — the one place a page starts an AI task.
- *
- * Pages never talk to a model or to the AI feature module directly: they call
- * start(request) and read the record from the store. App injects the runner, so
- * this context owns lifecycle only — one fixed instance per task, cancellation
- * that actually aborts the request, and invalidation when the operator leaves
- * the instance the task was started for.
- */
+/** Instance-pinned lifecycle for structured AI tasks and their bounded follow-ups. */
 import type React from 'react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
-import { getActiveConnection } from '@/api/activeConnection'
+import { getActiveConnection, getConnectionGeneration } from '@/api/activeConnection'
 import { isAbortError } from '@/lib/abort'
-import type { ProviderSendInfo } from '@/lib/aiEgress'
+import type { ProviderSendInfo, SendGrant } from '@/lib/aiEgress'
 import { isDiagnosisSnapshotExpired } from '@/lib/aiTaskSnapshot'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
-import type { AiTaskKind } from '@/types/aiTask'
-import { type AiTaskRecord, type AiTaskRequest, aiTaskRequestSchema } from '@/types/aiTask'
+import {
+  type AiTaskKind,
+  type AiTaskRecord,
+  type AiTaskRequest,
+  aiTaskRequestSchema,
+  MAX_FOLLOW_UPS,
+} from '@/types/aiTask'
 import type { AssistantProvider } from '@/types/assistant'
+import type { DiagnosisResult } from '@/types/diagnosis'
+import type { DiagnosticsSnapshot } from '@/types/diagnostics'
 
 export interface AiTaskEgressRequest extends ProviderSendInfo {
   taskId: string
-  kind: AiTaskKind | 'diagnose-follow-up' | 'diagnose-repair'
+  kind: AiTaskKind | 'diagnose-follow-up'
 }
-
 export type AiTaskEgressAuthorizer = (
   request: AiTaskEgressRequest,
   signal: AbortSignal,
-) => Promise<void>
-
-export type AiTaskBeforeSend = (info: ProviderSendInfo) => Promise<void>
+) => Promise<SendGrant>
+export type AiTaskBeforeSend = (info: ProviderSendInfo) => Promise<SendGrant>
 export type AiTaskFollowUpOutcome = 'answered' | 'snapshot-expired' | 'ignored'
 
 interface PinnedTaskProvider {
+  generation: number
   provider?: AssistantProvider
   authorizeEgress?: AiTaskEgressAuthorizer
 }
-
+interface TaskOptions {
+  signal: AbortSignal
+  provider?: AssistantProvider
+  beforeSend?: AiTaskBeforeSend
+}
 export type AiTaskRunner = (
   request: AiTaskRequest,
-  options: { signal: AbortSignal; provider?: AssistantProvider; beforeSend?: AiTaskBeforeSend },
+  options: TaskOptions & { snapshot?: DiagnosticsSnapshot },
 ) => Promise<unknown>
-
-/** Answers one follow-up about a finished task; bounded to that task's snapshot. */
 export type AiTaskFollower = (
   task: AiTaskRecord,
   question: string,
-  options: { signal: AbortSignal; provider?: AssistantProvider; beforeSend?: AiTaskBeforeSend },
+  options: TaskOptions,
 ) => Promise<string>
 
 interface AiTaskContextValue {
-  /** Validates, pins the instance and connection, then runs the injected runner. */
   start: (
     request: AiTaskRequest,
     provider?: AssistantProvider,
     authorizeEgress?: AiTaskEgressAuthorizer,
+    retrySnapshot?: boolean,
   ) => Promise<void>
-  /** Aborts an in-flight task or follow-up; running tasks become cancelled. */
   cancel: (taskId: string) => void
-  /** Asks one follow-up; refuses past the budget or on a non-done task. */
   ask: (
     taskId: string,
     question: string,
-    options?: { allowExpiredSnapshot?: boolean },
+    options?: { allowExpiredSnapshot?: boolean; authorizeEgress?: AiTaskEgressAuthorizer },
   ) => Promise<AiTaskFollowUpOutcome>
 }
-
 const AiTaskContext = createContext<AiTaskContextValue | null>(null)
 
 export function useAiTask(): AiTaskContextValue {
   const ctx = useContext(AiTaskContext)
   if (!ctx) throw new Error('useAiTask must be used within an AiTaskProvider')
   return ctx
+}
+
+function matches(request: AiTaskRequest, generation: number | undefined) {
+  const connection = getActiveConnection()
+  return (
+    generation === getConnectionGeneration() &&
+    connection?.instanceId === request.instanceId &&
+    connection.baseUrl === request.connectionId
+  )
 }
 
 export function AiTaskProvider({
@@ -89,226 +95,169 @@ export function AiTaskProvider({
   const location = useLocation()
 
   const cancel = useCallback((taskId: string) => {
-    controllers.current.get(taskId)?.abort()
-    controllers.current.delete(taskId)
-    controllers.current.get(`ask:${taskId}`)?.abort()
-    controllers.current.delete(`ask:${taskId}`)
+    for (const key of [taskId, `ask:${taskId}`]) {
+      controllers.current.get(key)?.abort()
+      controllers.current.delete(key)
+    }
     useAiTaskStore.getState().cancel(taskId)
   }, [])
 
-  const ask = useCallback(
-    async (
-      taskId: string,
-      question: string,
-      options?: { allowExpiredSnapshot?: boolean },
-    ): Promise<AiTaskFollowUpOutcome> => {
+  const ask = useCallback<AiTaskContextValue['ask']>(
+    async (taskId, question, options) => {
       const store = useAiTaskStore.getState()
       const task = store.tasks[taskId]
       const trimmed = question.trim()
-      if (task?.state !== 'done' || !trimmed || controllers.current.has(`ask:${taskId}`))
-        return 'ignored'
-      const active = getActiveConnection()
+      const key = `ask:${taskId}`
       if (
-        active?.instanceId !== task.request.instanceId ||
-        active.baseUrl !== task.request.connectionId
-      ) {
+        task?.state !== 'done' ||
+        !trimmed ||
+        task.followUps >= MAX_FOLLOW_UPS ||
+        controllers.current.has(key)
+      )
+        return 'ignored'
+      const pinned = pinnedTasks.current.get(taskId)
+      if (!pinned || !matches(task.request, pinned.generation)) {
         store.markStale(taskId)
         return 'ignored'
       }
-      if (
+      const expired = () =>
         task.request.kind === 'diagnose' &&
         !options?.allowExpiredSnapshot &&
         isDiagnosisSnapshotExpired(task.result)
-      ) {
-        return 'snapshot-expired'
-      }
-      // spendFollowUp enforces both the budget and the done-state requirement.
-      if (!store.spendFollowUp(taskId)) return 'ignored'
-      useAiTaskStore.getState().setFollowUpError(taskId, null)
-
+      if (expired()) return 'snapshot-expired'
+      store.setFollowUpError(taskId, null)
       const controller = new AbortController()
-      const pinned = pinnedTasks.current.get(taskId)
+      const { signal } = controller
       let expiredAtBoundary = false
-      const checkBoundary = () => {
-        controller.signal.throwIfAborted()
-        const connection = getActiveConnection()
-        if (
-          connection?.instanceId !== task.request.instanceId ||
-          connection.baseUrl !== task.request.connectionId
-        ) {
-          useAiTaskStore.getState().markStale(taskId)
+      let spent = false
+      const checkBoundary = (before = true) => {
+        signal.throwIfAborted()
+        if (!matches(task.request, pinned.generation)) {
+          store.markStale(taskId)
           controller.abort()
-          controller.signal.throwIfAborted()
+          signal.throwIfAborted()
         }
-        if (
-          task.request.kind === 'diagnose' &&
-          !options?.allowExpiredSnapshot &&
-          isDiagnosisSnapshotExpired(task.result)
-        ) {
+        if (before && expired()) {
           expiredAtBoundary = true
-          throw new Error(
-            'Evidence snapshot expired before sending; choose captured data or refresh diagnosis.',
-          )
+          throw new Error('Evidence snapshot expired before sending')
         }
       }
       const beforeSend = async (info: ProviderSendInfo) => {
         checkBoundary()
-        await pinned?.authorizeEgress?.(
-          { ...info, taskId, kind: 'diagnose-follow-up' },
-          controller.signal,
-        )
+        const authorize = options?.authorizeEgress ?? pinned.authorizeEgress
+        const grant = await authorize?.({ ...info, taskId, kind: 'diagnose-follow-up' }, signal)
         checkBoundary()
+        if (spent || !store.spendFollowUp(taskId))
+          throw new DOMException('Follow-up limit', 'AbortError')
+        spent = true
+        return grant
       }
-      controllers.current.set(`ask:${taskId}`, controller)
+      controllers.current.set(key, controller)
       try {
         const answer = await followUp(task, trimmed, {
-          signal: controller.signal,
-          ...(pinned?.provider ? { provider: pinned.provider } : {}),
+          signal,
+          provider: pinned.provider,
           beforeSend,
         })
-        const connection = getActiveConnection()
-        if (
-          connection?.instanceId !== task.request.instanceId ||
-          connection.baseUrl !== task.request.connectionId
-        ) {
-          useAiTaskStore.getState().markStale(taskId)
-          controller.abort()
-        }
-        if (!controller.signal.aborted) {
-          useAiTaskStore.getState().appendAnswer(taskId, {
-            question: trimmed,
-            answer,
-            askedAt: new Date().toISOString(),
-          })
-        }
-        return controller.signal.aborted ? 'ignored' : 'answered'
+        checkBoundary(false)
+        if (!spent && !store.spendFollowUp(taskId)) return 'ignored'
+        store.appendAnswer(taskId, { question: trimmed, answer, askedAt: new Date().toISOString() })
+        return 'answered'
       } catch (error) {
         if (expiredAtBoundary) return 'snapshot-expired'
-        if (isAbortError(error)) controller.abort()
-        if (!controller.signal.aborted) {
-          useAiTaskStore
-            .getState()
-            .setFollowUpError(taskId, error instanceof Error ? error.message : String(error))
-        }
+        if (!signal.aborted && !isAbortError(error))
+          store.setFollowUpError(taskId, error instanceof Error ? error.message : String(error))
         return 'ignored'
       } finally {
-        if (controllers.current.get(`ask:${taskId}`) === controller)
-          controllers.current.delete(`ask:${taskId}`)
+        if (controllers.current.get(key) === controller) controllers.current.delete(key)
       }
     },
     [followUp],
   )
 
-  const start = useCallback(
-    async (
-      request: AiTaskRequest,
-      provider?: AssistantProvider,
-      authorizeEgress?: AiTaskEgressAuthorizer,
-    ) => {
+  const start = useCallback<AiTaskContextValue['start']>(
+    async (request, provider, authorizeEgress, retrySnapshot) => {
       const parsed = aiTaskRequestSchema.parse(request)
-      const active = getActiveConnection()
-      if (!active) throw new Error('no active connection to run a task against')
-      if (active.instanceId !== parsed.instanceId || active.baseUrl !== parsed.connectionId) {
+      const { taskId, kind } = parsed
+      const generation = getConnectionGeneration()
+      if (!getActiveConnection()) throw new Error('no active connection to run a task against')
+      if (!matches(parsed, generation))
         throw new Error('task connection changed; start a new task against the active instance')
+      const store = useAiTaskStore.getState()
+      const previous = store.tasks[taskId]
+      const prior = retrySnapshot ? (previous?.result as DiagnosisResult | undefined) : undefined
+      if (
+        retrySnapshot &&
+        (!prior?.snapshot ||
+          prior.diagnosis ||
+          kind !== 'diagnose' ||
+          previous.request.kind !== kind ||
+          previous.request.target.kind !== parsed.target.kind ||
+          previous.request.target.name !== parsed.target.name ||
+          previous.state === 'stale' ||
+          pinnedTasks.current.get(taskId)?.generation !== generation)
+      ) {
+        throw new Error('Cannot retry a diagnosis outside its captured target')
       }
-
-      cancel(parsed.taskId)
-      const selectedProvider = provider ?? loadSelectedProvider()
-      const pinnedProvider = selectedProvider
-        ? {
-            ...selectedProvider,
-            ...(selectedProvider.headers ? { headers: { ...selectedProvider.headers } } : {}),
-          }
+      cancel(taskId)
+      const selected = provider ?? loadSelectedProvider()
+      const pinned = selected
+        ? { ...selected, ...(selected.headers ? { headers: { ...selected.headers } } : {}) }
         : undefined
-      pinnedTasks.current.set(parsed.taskId, { provider: pinnedProvider, authorizeEgress })
-      useAiTaskStore.getState().create(parsed)
+      pinnedTasks.current.set(taskId, { provider: pinned, authorizeEgress, generation })
+      store.create(parsed, prior)
       const controller = new AbortController()
+      const { signal } = controller
       const checkBoundary = () => {
-        controller.signal.throwIfAborted()
-        const connection = getActiveConnection()
-        if (
-          connection?.instanceId !== parsed.instanceId ||
-          connection.baseUrl !== parsed.connectionId
-        ) {
-          cancel(parsed.taskId)
-          controller.signal.throwIfAborted()
+        signal.throwIfAborted()
+        if (!matches(parsed, generation)) {
+          cancel(taskId)
+          signal.throwIfAborted()
         }
       }
       const beforeSend = async (info: ProviderSendInfo) => {
         checkBoundary()
-        await authorizeEgress?.(
-          { ...info, taskId: parsed.taskId, kind: parsed.kind },
-          controller.signal,
-        )
+        const grant = await authorizeEgress?.({ ...info, taskId, kind }, signal)
         checkBoundary()
+        return grant
       }
-      controllers.current.set(parsed.taskId, controller)
+      controllers.current.set(taskId, controller)
       try {
         const result = await runner(parsed, {
-          signal: controller.signal,
-          ...(pinnedProvider ? { provider: pinnedProvider } : {}),
+          signal,
+          provider: pinned,
           beforeSend,
+          ...(prior ? { snapshot: prior.snapshot } : {}),
         })
         checkBoundary()
-        if (!controller.signal.aborted) {
-          useAiTaskStore.getState().finish(parsed.taskId, result)
-        }
+        store.finish(taskId, result)
       } catch (err) {
-        if (
-          isAbortError(err) &&
-          !controller.signal.aborted &&
-          controllers.current.get(parsed.taskId) === controller
-        )
-          cancel(parsed.taskId)
-        if (!controller.signal.aborted) {
-          useAiTaskStore
-            .getState()
-            .fail(parsed.taskId, err instanceof Error ? err.message : String(err))
-        }
+        if (signal.aborted || controllers.current.get(taskId) !== controller) return
+        if (isAbortError(err) || !matches(parsed, generation)) cancel(taskId)
+        else store.fail(taskId, err instanceof Error ? err.message : String(err))
       } finally {
-        if (controllers.current.get(parsed.taskId) === controller)
-          controllers.current.delete(parsed.taskId)
+        if (controllers.current.get(taskId) === controller) controllers.current.delete(taskId)
       }
     },
     [runner, cancel],
   )
 
-  // A task is pinned to the instance it was created for. Leaving that instance
-  // cancels work in flight and marks finished results stale: the operator is no
-  // longer looking at the installation the answer describes.
   useEffect(() => {
-    // The route names the instance in view; a task pinned to another one is
-    // out of scope the moment the operator navigates away from it.
     const routeInstanceId = location.pathname.split('/')[2] || null
-    const active = getActiveConnection()
-    const { tasks, cancel: cancelTask, markStale } = useAiTaskStore.getState()
-    for (const task of Object.values(tasks)) {
+    const { tasks, markStale } = useAiTaskStore.getState()
+    for (const { request, state } of Object.values(tasks)) {
+      const { taskId } = request
       if (
-        task.request.instanceId === routeInstanceId &&
-        (!active ||
-          (task.request.instanceId === active.instanceId &&
-            task.request.connectionId === active.baseUrl))
+        request.instanceId === routeInstanceId &&
+        matches(request, pinnedTasks.current.get(taskId)?.generation)
       )
         continue
-      if (task.state === 'running') cancelTask(task.request.taskId)
-      else markStale(task.request.taskId)
-      pinnedTasks.current.delete(task.request.taskId)
+      cancel(taskId)
+      if (state !== 'running') markStale(taskId)
+      pinnedTasks.current.delete(taskId)
     }
-    for (const [controllerId, controller] of controllers.current) {
-      const taskId = controllerId.startsWith('ask:') ? controllerId.slice(4) : controllerId
-      const task = tasks[taskId]
-      if (
-        task?.request.instanceId !== routeInstanceId ||
-        (active &&
-          (task?.request.instanceId !== active.instanceId ||
-            task?.request.connectionId !== active.baseUrl))
-      )
-        controller.abort()
-    }
-  }, [location.pathname])
+  }, [location.pathname, cancel])
 
-  // Unmounting the provider (leaving the app shell) aborts everything: an
-  // answer that arrives afterwards has nowhere to land.
   useEffect(() => {
     const inflight = controllers.current
     return () => {

@@ -89,6 +89,12 @@ describe('runBriefing', () => {
     const result = await run()
     expect(streamChat).toHaveBeenCalledTimes(1)
     expect(vi.mocked(streamChat).mock.calls[0][2]).toEqual([])
+    expect(vi.mocked(streamChat).mock.calls[0][5]?.categories).toEqual([
+      'target_window',
+      'alerts',
+      'write_history',
+      'coverage',
+    ])
     expect(result.brief.timeline.map((item) => item.at)).toEqual(['2026-11-29T09:00:00Z', at])
     expect(result.snapshot).toBe(snapshot)
     expect(vi.mocked(streamChat).mock.calls[0][1][1].content).toContain('"complete":false')

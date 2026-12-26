@@ -26,11 +26,9 @@ import {
   getDiagnosticsSnapshot,
   getDriver,
   getDrivers,
-  getDriverTags,
   getPausedDrivers,
   getRules,
   getStats,
-  getTags,
   getTransport,
   getTransports,
   pauseDriver,
@@ -40,15 +38,17 @@ import {
   writeTag,
 } from '@/api/endpoints'
 import { getTagsCatalog } from '@/api/endpoints/tagCatalog'
+import { captureWriteTarget } from '@/api/writeTarget'
 import contract from '@/features/assistant/tools.contract.json'
+import { filterArg, tagResults } from '@/features/assistant/toolTags'
+import { failedTool, prepareToolWrite } from '@/features/assistant/toolWrite'
 import type { AssistantToolSpec, ToolResult } from '@/features/assistant/types'
 import { clip } from '@/lib/clipText'
-import type { WriteCommand } from '@/types/models'
+import { WriteFailure } from '@/lib/writeValidation'
 import { rulePreviewBatchInputSchema } from '@/types/rulePreview'
 import { tagCatalogParamsSchema } from '@/types/tagCatalog'
 
-/** Points listed per call; more is a flood, and the UI has filters for it. */
-const MAX_LISTED_TAGS = 50
+export { filterPoints } from '@/features/assistant/toolTags'
 
 interface ContractTool {
   name: string
@@ -80,16 +80,13 @@ function reasonOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function run(fn: () => Promise<{ content: string; summary: string }>): Promise<ToolResult> {
+async function run(fn: () => Promise<ToolResult>, write = false): Promise<ToolResult> {
   try {
-    const r = await fn()
-    return { content: clip(r.content), summary: r.summary }
+    const result = await fn()
+    const content = clip(result.content)
+    return { ...result, content, ...(content !== result.content ? { evidence: false } : {}) }
   } catch (err) {
-    // Failed calls still return something to the model, with the engine's
-    // words intact: "is read-only (protect: read-only)" and "429 ... retry in"
-    // are actionable, "tool failed" is not.
-    const reason = reasonOf(err)
-    return { content: JSON.stringify({ error: reason }), failed: true, toolError: reason }
+    return failedTool(err, reasonOf(err), write)
   }
 }
 
@@ -98,31 +95,15 @@ function argStr(args: Record<string, unknown>, key: string): string {
   return typeof v === 'string' ? v : ''
 }
 
-/**
- * filterPoints narrows a /tags snapshot to the names a query asked for.
- *
- * `exact` covers corec-mcp's read_tag: it returns just the named point, and an
- * empty list on a miss.
- *
- * Empty needle = no filter (the whole snapshot), in both modes.
- */
-export function filterPoints(
-  entries: [string, unknown][],
-  needle: string,
-  exact: boolean,
-): [string, unknown][] {
-  if (!needle) return entries
-  return entries.filter(([name]) => (exact ? name === needle : name.includes(needle)))
-}
-
-type Executor = (args: Record<string, unknown>) => Promise<ToolResult>
+type Executor = AssistantToolSpec['execute']
 
 /** One executor per contract tool; the contract supplies name/schema/class. */
 const executors: Record<string, Executor> = {
   list_drivers: () =>
     run(async () => {
       const res = await getDrivers()
-      const drivers = (res.drivers ?? []).map((d) => ({
+      if (!Array.isArray(res.drivers)) throw new Error('invalid driver list')
+      const drivers = res.drivers.map((d) => ({
         name: d.name,
         type: d.type,
         state: d.state,
@@ -140,6 +121,7 @@ const executors: Record<string, Executor> = {
       const name = argStr(args, 'name')
       if (!name.trim()) throw new Error('driver_status requires a non-empty name')
       const d = await getDriver(name)
+      if (d.name !== name || typeof d.state !== 'number') throw new Error('invalid driver response')
       return {
         content: JSON.stringify({
           name: d.name,
@@ -155,33 +137,7 @@ const executors: Record<string, Executor> = {
       }
     }),
 
-  list_tags: (args) =>
-    run(async () => {
-      const driver = argStr(args, 'driver')
-      const needle = argStr(args, 'tag')
-      // The per-driver route returns {tags: null} for an unknown driver
-      // rather than 404 (src/types/api.ts), so null is a normal answer here.
-      const res = driver ? await getDriverTags(driver) : await getTags()
-      if (res.tags === null) {
-        return {
-          content: JSON.stringify({ tags: null, note: `no cached values for driver ${driver}` }),
-          summary: `${driver}: no cached values`,
-        }
-      }
-      const entries = Object.entries(res.tags)
-      const filtered = filterPoints(entries, needle, false)
-      const capped = filtered.slice(0, MAX_LISTED_TAGS)
-      const tags = Object.fromEntries(capped)
-      //   matched  is how many the filter hit
-      //   returned is how many are in this object, so the two can be compared
-      const out = { tags, matched: filtered.length, returned: capped.length }
-      if (filtered.length > MAX_LISTED_TAGS) {
-        Object.assign(out, {
-          note: `showing ${MAX_LISTED_TAGS} of ${filtered.length}; narrow by driver/tag`,
-        })
-      }
-      return { content: JSON.stringify(out), summary: `${filtered.length} tag(s)` }
-    }),
+  list_tags: (args) => run(() => tagResults(args, false)),
 
   get_tags_catalog: (args) =>
     run(async () => {
@@ -204,25 +160,7 @@ const executors: Record<string, Executor> = {
       }
     }),
 
-  read_tag: (args) =>
-    run(async () => {
-      const driver = argStr(args, 'driver')
-      const tag = argStr(args, 'tag')
-      if (!driver || !tag) throw new Error('read_tag requires non-empty driver and tag')
-      const res = await getDriverTags(driver)
-      if (res.tags === null) {
-        return {
-          content: JSON.stringify({ tags: {}, note: `no cached values for driver ${driver}` }),
-          summary: `${driver}/${tag}: no cached values`,
-        }
-      }
-      const found = res.tags[tag]
-      const tags = found === undefined ? {} : { [tag]: found }
-      return {
-        content: JSON.stringify({ tags }),
-        summary: found === undefined ? `${driver}/${tag}: no such point` : `${driver}/${tag}`,
-      }
-    }),
+  read_tag: (args) => run(() => tagResults(args, true)),
 
   list_transports: () =>
     run(async () => {
@@ -278,11 +216,24 @@ const executors: Record<string, Executor> = {
 
   failed_writes: (args) =>
     run(async () => {
-      const source = argStr(args, 'source') === 'ingress' ? 'ingress' : undefined
-      const driver = argStr(args, 'driver')
-      const tag = argStr(args, 'tag')
+      const source = filterArg(args, 'source') || 'engine'
+      if (source !== 'ingress' && source !== 'engine') throw new Error('invalid source filter')
+      const driver = filterArg(args, 'driver')
+      const tag = filterArg(args, 'tag')
       const res = await getDeadLetters(source)
-      const entries = (res.failed_writes ?? []).filter(
+      const rows = res.failed_writes === null ? [] : res.failed_writes
+      if (
+        !Array.isArray(rows) ||
+        rows.length !== res.count ||
+        rows.some(
+          (row) =>
+            !row?.command ||
+            typeof row.command.driver !== 'string' ||
+            typeof row.command.tag !== 'string',
+        )
+      )
+        throw new Error('invalid failed write response')
+      const entries = rows.filter(
         (e) => (!driver || e.command.driver === driver) && (!tag || e.command.tag === tag),
       )
       return {
@@ -293,14 +244,14 @@ const executors: Record<string, Executor> = {
 
   diagnostics_snapshot: (args) =>
     run(async () => {
-      const include = argStr(args, 'include')
+      const include = filterArg(args, 'include')
       const limit = typeof args.limit === 'number' ? args.limit : undefined
       const snapshot = await getDiagnosticsSnapshot({
-        driver: argStr(args, 'driver') || undefined,
-        transport: argStr(args, 'transport') || undefined,
-        tag: argStr(args, 'tag') || undefined,
-        since: argStr(args, 'since') || undefined,
-        until: argStr(args, 'until') || undefined,
+        driver: filterArg(args, 'driver') || undefined,
+        transport: filterArg(args, 'transport') || undefined,
+        tag: filterArg(args, 'tag') || undefined,
+        since: filterArg(args, 'since') || undefined,
+        until: filterArg(args, 'until') || undefined,
         include: include
           ? include
               .split(',')
@@ -311,26 +262,22 @@ const executors: Record<string, Executor> = {
       })
       return {
         content: JSON.stringify(snapshot),
+        evidence:
+          snapshot.evidence.length > 0 && !snapshot.truncated && !snapshot.unavailable.length,
         summary: `${snapshot.evidence.length} evidence item(s), ${snapshot.unavailable.length} gap(s)`,
       }
     }),
 
   list_alerts: (args) =>
     run(async () => {
-      const driver = argStr(args, 'driver')
+      const driver = filterArg(args, 'driver')
       const res = await getAlerts()
-      const alerts = res.alerts
-        .filter((a) => !driver || a.driver === driver)
-        .map((a) => ({
-          key: a.key,
-          rule: a.rule,
-          driver: a.driver,
-          tag: a.tag,
-          quality: a.quality,
-          count: a.count,
-          acked: a.acked,
-          last_fired: a.last_fired,
-        }))
+      if (
+        res.active_count !== res.alerts.length ||
+        res.acked_count !== res.alerts.filter((a) => a.acked).length
+      )
+        throw new Error('inconsistent alert counts')
+      const alerts = res.alerts.filter((a) => !driver || a.driver === driver)
       // active_count/unacked_count are counted over the filtered set;
       // total_active/total_acked keep the engine-wide figures from /alerts.
       const active = alerts.length
@@ -338,6 +285,7 @@ const executors: Record<string, Executor> = {
       return {
         content: JSON.stringify({
           active_count: active,
+          acked_count: acked,
           unacked_count: active - acked,
           total_active: res.active_count,
           total_acked: res.acked_count,
@@ -349,14 +297,14 @@ const executors: Record<string, Executor> = {
 
   get_configs: (args) =>
     run(async () => {
-      const scope = argStr(args, 'scope')
-      const name = argStr(args, 'name')
+      const scope = filterArg(args, 'scope')
+      const name = filterArg(args, 'name')
       const allowedScopes = ['all', 'global', 'drivers', 'transports', 'rules'] as const
       type Scope = (typeof allowedScopes)[number]
+      if (scope && !(allowedScopes as readonly string[]).includes(scope))
+        throw new Error('invalid config scope')
       const projection = await getConfigProjection({
-        ...(scope && (allowedScopes as readonly string[]).includes(scope)
-          ? { scope: scope as Scope }
-          : {}),
+        ...(scope ? { scope: scope as Scope } : {}),
         ...(name ? { name } : {}),
       })
       const parts = [
@@ -390,42 +338,38 @@ const executors: Record<string, Executor> = {
       }
     }),
 
-  write_tag: (args) =>
+  write_tag: (args, prepared) =>
     run(async () => {
-      const driver = argStr(args, 'driver')
-      const tag = argStr(args, 'tag')
-      if (!driver) throw new Error('write_tag requires a non-empty driver')
-      if (!tag) throw new Error('write_tag requires a non-empty tag')
-      const type = argStr(args, 'type') as WriteCommand['type']
-      const cmd: WriteCommand = { driver, tag, type, value: args.value }
-      if (args.raw === true) cmd.raw = true
+      const cmd = prepared ?? (await prepareToolWrite(args, captureWriteTarget()))
       const res = await writeTag(cmd)
-      return { content: JSON.stringify(res), summary: `wrote ${driver}/${tag}` }
-    }),
+      if (res?.success === false) throw new WriteFailure('rejected', 'invalidCommand', res.error)
+      if (res?.success !== true || res.error) throw new WriteFailure('unknown')
+      return { content: JSON.stringify(res), summary: `${cmd.driver}/${cmd.tag}` }
+    }, true),
 
   pause_driver: (args) =>
     run(async () => {
       const name = argStr(args, 'name')
-      if (!name.trim()) throw new Error('pause_driver requires a non-empty name')
-      await pauseDriver(name)
+      if (!name.trim()) throw new WriteFailure('unsent')
+      if ((await pauseDriver(name)) !== undefined) throw new WriteFailure('unknown')
       return { content: JSON.stringify({ paused: name }), summary: `paused ${name}` }
-    }),
+    }, true),
 
   resume_driver: (args) =>
     run(async () => {
       const name = argStr(args, 'name')
-      if (!name.trim()) throw new Error('resume_driver requires a non-empty name')
-      await resumeDriver(name)
+      if (!name.trim()) throw new WriteFailure('unsent')
+      if ((await resumeDriver(name)) !== undefined) throw new WriteFailure('unknown')
       return { content: JSON.stringify({ resumed: name }), summary: `resumed ${name}` }
-    }),
+    }, true),
 
   ack_alert: (args) =>
     run(async () => {
       const key = argStr(args, 'key')
-      if (!key) throw new Error('ack_alert requires a non-empty key')
-      await ackAlert(key)
+      if (!key.trim()) throw new WriteFailure('unsent')
+      if ((await ackAlert(key)) !== undefined) throw new WriteFailure('unknown')
       return { content: JSON.stringify({ acknowledged: key }), summary: `acked ${key}` }
-    }),
+    }, true),
 }
 
 // Fail at load, not at call time: a contract tool without an executor would
@@ -453,6 +397,7 @@ export function assistantTools(allowWrite: boolean): AssistantToolSpec[] {
       toolClass: t.class,
       danger: t.danger,
       rest: t.rest,
+      ...(t.name === 'write_tag' ? { prepare: prepareToolWrite } : {}),
       execute: executors[t.name],
     }))
 }

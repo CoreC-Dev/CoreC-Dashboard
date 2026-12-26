@@ -51,7 +51,18 @@ export async function runBriefing(
   const evidenceIds = snapshot.evidence.map((item) => item.id)
   let content: string
   try {
-    const response = await streamChat(provider, messages, [], () => {}, signal, { beforeSend })
+    const categories = [
+      ...new Set([
+        'target_window',
+        ...snapshot.evidence.map((e) => e.source),
+        ...snapshot.coverage.map((c) => c.source),
+        'coverage',
+      ]),
+    ]
+    const response = await streamChat(provider, messages, [], () => {}, signal, {
+      beforeSend,
+      categories,
+    })
     content = response.content
     recordEgress({
       at: new Date().toISOString(),

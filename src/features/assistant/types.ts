@@ -4,7 +4,9 @@
  * AssistantMessage/ToolCall/ToolResult are re-exported from types/assistant.ts
  * so a feature never reaches into types/ by two different names.
  */
+import type { WriteTarget } from '@/api/writeTarget'
 import type { ToolResult } from '@/types/assistant'
+import type { WriteCommand } from '@/types/models'
 
 export type { AssistantMessage, AssistantProvider, ToolCall, ToolResult } from '@/types/assistant'
 
@@ -27,6 +29,7 @@ export interface AssistantToolSpec {
   danger?: ToolDanger
   /** Canonical CoreC route, retained for local contract-aware UI and audits. */
   rest?: { method: 'GET' | 'POST'; path: string }
-  /** Executes the call. Throws on failure; the caller turns it into a toolError. */
-  execute: (args: Record<string, unknown>) => Promise<ToolResult>
+  /** Resolve unit, route and normalized value before the operator sees a write. */
+  prepare?: (args: Record<string, unknown>, target: WriteTarget) => Promise<WriteCommand>
+  execute: (args: Record<string, unknown>, command?: WriteCommand) => Promise<ToolResult>
 }

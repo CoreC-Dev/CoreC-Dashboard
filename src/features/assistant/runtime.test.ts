@@ -21,6 +21,10 @@ async function importRuntime(
     streamChat: vi.fn(async () => turnFactory()),
     estimateChatRequestBytes: vi.fn(() => 100),
   }))
+  const { useConnectionStore } = await import('@/stores/connectionStore')
+  useConnectionStore.getState().setConnected(true)
+  const { setActiveConnection } = await import('@/api/activeConnection')
+  setActiveConnection({ instanceId: 'test', baseUrl: 'http://corec.test', secret: '' })
   return import('@/features/assistant/runtime')
 }
 
@@ -66,6 +70,7 @@ describe('runTurn', () => {
     )
 
     expect(res.text).toBe('3 drivers.')
+    expect(res.unverified).toBe(true)
     expect(res.truncated).toBe(false)
     expect(tools[0].execute).not.toHaveBeenCalled()
   })
@@ -86,6 +91,7 @@ describe('runTurn', () => {
     expect(confirm).not.toHaveBeenCalled()
     expect(tools[0].execute).toHaveBeenCalledTimes(1)
     expect(res.text).toBe('there are 3')
+    expect(res.unverified).toBe(false)
   })
 
   it('asks before a write tool and reports a refusal truthfully', async () => {

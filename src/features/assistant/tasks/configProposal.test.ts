@@ -70,6 +70,19 @@ beforeEach(async () => {
 })
 
 describe('runConfigProposal', () => {
+  it('accepts an assessment with no proposed change', async () => {
+    const { streamChat } = await import('@/features/assistant/provider')
+    vi.mocked(streamChat).mockResolvedValue({
+      content: JSON.stringify({ ...validProposal, changes: [] }),
+      toolCalls: [],
+    })
+    const { runConfigProposal } = await import('@/features/assistant/tasks/configProposal')
+    const result = await runConfigProposal(request(), provider, {
+      signal: new AbortController().signal,
+    })
+    expect(result.proposal.changes).toEqual([])
+  })
+
   it('returns the draft with its computed impact', async () => {
     const { streamChat } = await import('@/features/assistant/provider')
     vi.mocked(streamChat).mockResolvedValue({

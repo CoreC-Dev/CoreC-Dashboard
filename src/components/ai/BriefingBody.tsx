@@ -59,6 +59,7 @@ export function BriefingBody({ result }: { result: BriefingResult }) {
         </ul>
       </section>
       <p className="text-xs text-muted-foreground">{t('aiTask.briefGenerated')}</p>
+      {!snapshot.evidence.length && <p className="font-semibold">{t('assistant.unverified')}</p>}
       <p className="font-medium leading-relaxed">{brief.summary}</p>
       <section className="space-y-2">
         <h3 className="font-semibold">{t('aiTask.briefAffected')}</h3>

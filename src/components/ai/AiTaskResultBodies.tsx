@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { computeImpact, type ImpactedEntity } from '@/lib/configImpact'
-import { isSecretPath } from '@/lib/configPatch'
+import { isScalarProposalChange, isSecretPath } from '@/lib/configPatch'
 import type { ConfigProjection } from '@/types/api'
 import type { ConfigProposal } from '@/types/configProposal'
 import type { DiagnosisResult } from '@/types/diagnosis'
@@ -35,6 +35,7 @@ export const DiagnosisBody: React.FC<{
         >
           {t('aiTask.invalidDiagnosis')}
         </p>
+        <p className="text-xs">{t('aiTask.capturedAt', { at: snapshot.captured_at })}</p>
         <section className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t('aiTask.fallbackEvidence')}
@@ -60,6 +61,7 @@ export const DiagnosisBody: React.FC<{
 
   return (
     <div className="space-y-5 text-sm">
+      {!diagnosis.facts.length && <p className="font-semibold">{t('assistant.unverified')}</p>}
       <p className="font-medium leading-relaxed">{diagnosis.summary}</p>
 
       {unsupportedFacts > 0 ? (
@@ -166,6 +168,7 @@ export const DiagnosisBody: React.FC<{
           {answers.map((a) => (
             <div key={a.question} className="text-xs">
               <p className="font-medium">{a.question}</p>
+              <p className="font-semibold">{t('assistant.unverified')}</p>
               <p className="text-muted-foreground">{a.answer}</p>
             </div>
           ))}
@@ -181,12 +184,7 @@ export const ProposalBody: React.FC<{
   stageMessage: string | null
 }> = ({ result, onStage, stageMessage }) => {
   const { t } = useTranslation()
-  const writableIndexes = result.proposal.changes
-    .map((change, index) => (isSecretPath(change.path) ? -1 : index))
-    .filter((index) => index >= 0)
-  const [selectedIndexes, setSelectedIndexes] = useState<Set<number>>(
-    () => new Set(writableIndexes),
-  )
+  const [selectedIndexes, setSelectedIndexes] = useState<Set<number>>(() => new Set())
   const selectedChanges = result.proposal.changes.filter((_, index) => selectedIndexes.has(index))
   const impacted = computeImpact(result.projection, {
     ...result.proposal,
@@ -200,14 +198,24 @@ export const ProposalBody: React.FC<{
       </p>
       <section className="space-y-2">
         <h3 className="font-semibold">{t('aiTask.proposalChanges')}</h3>
+        {!result.proposal.changes.length && (
+          <p role="status">
+            {t(
+              result.proposal.unknowns.length
+                ? 'aiTask.proposalInsufficient'
+                : 'aiTask.proposalNoChange',
+            )}
+          </p>
+        )}
         {result.proposal.changes.map((change, index) => {
           const secret = isSecretPath(change.path)
+          const allowed = !secret && isScalarProposalChange(change)
           return (
             <div key={`${change.path}:${index}`} className="rounded-md border p-2">
               <label className="flex items-start gap-2">
                 <Checkbox
                   checked={selectedIndexes.has(index)}
-                  disabled={secret}
+                  disabled={!allowed}
                   onCheckedChange={(checked) =>
                     setSelectedIndexes((current) => {
                       const next = new Set(current)
@@ -218,18 +226,19 @@ export const ProposalBody: React.FC<{
                   }
                   aria-label={t('aiTask.proposalSelectChange', { path: change.path })}
                 />
-                <span className="font-mono text-xs">{change.path}</span>
+                <span className="font-mono text-xs break-all">{change.path}</span>
+                <Badge variant="secondary">{t(`aiTask.confidence.${change.confidence}`)}</Badge>
               </label>
-              {secret ? (
+              {!allowed ? (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {t('aiTask.secretProposalHidden')}
+                  {t(secret ? 'aiTask.secretProposalHidden' : 'aiTask.proposalUnsafe')}
                 </p>
               ) : (
                 <p className="mt-1 break-all text-xs">
                   {JSON.stringify(change.before ?? null)} → {JSON.stringify(change.after)}
                 </p>
               )}
-              <p className="mt-1 text-xs text-muted-foreground">{change.reason}</p>
+              {!secret && <p className="mt-1 text-xs text-muted-foreground">{change.reason}</p>}
             </div>
           )
         })}
@@ -270,9 +279,15 @@ export const ProposalBody: React.FC<{
           </ul>
         </section>
       ) : null}
-      <Button onClick={() => onStage(selectedChanges)} disabled={selectedChanges.length === 0}>
-        {t('aiTask.proposalStage')}
-      </Button>
+      {result.proposal.changes.length > 0 && (
+        <Button
+          className="h-auto py-2 whitespace-normal"
+          onClick={() => onStage(selectedChanges)}
+          disabled={selectedChanges.length === 0}
+        >
+          {t('aiTask.proposalStage')}
+        </Button>
+      )}
       {stageMessage ? (
         <p className="text-xs" role="status">
           {stageMessage}

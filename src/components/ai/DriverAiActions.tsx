@@ -17,7 +17,15 @@ export function DriverAiActions({ name }: { name: string }) {
     const previous = requests.current[kind]
     const state = previous ? useAiTaskStore.getState().tasks[previous.taskId]?.state : undefined
     const pinned =
-      previous && (!state || state === 'done' || state === 'running')
+      previous &&
+      previous.instanceId === connection.instanceId &&
+      previous.connectionId === connection.baseUrl &&
+      previous.target.name === name &&
+      (!state ||
+        state === 'done' ||
+        state === 'running' ||
+        state === 'error' ||
+        (useAiTaskStore.getState().tasks[previous.taskId]?.result && state === 'cancelled'))
         ? previous
         : {
             taskId: `${kind}-${crypto.randomUUID()}`,

@@ -8,8 +8,8 @@
  * No automatic retries; errors are shown to the operator, who decides to send
  * again.
  */
-import { getActiveConnection } from '@/api/activeConnection'
-import type { ProviderSendInfo } from '@/lib/aiEgress'
+import { getActiveConnection, getConnectionGeneration } from '@/api/activeConnection'
+import type { ProviderSendInfo, SendGrant } from '@/lib/aiEgress'
 import { assertNoSecrets, classifyEndpoint, isHostAllowed } from '@/lib/aiEgress'
 import type { AssistantMessage, AssistantProvider, ToolCall } from '@/types/assistant'
 
@@ -97,7 +97,9 @@ function requestBody(
 }
 
 export interface ProviderSendOptions {
-  beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
+  beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<SendGrant>
+  categories?: string[]
+  onDispatch?: () => void
 }
 
 /** Exact UTF-8 size of the JSON request body sent by streamChat (HTTP headers excluded). */
@@ -150,6 +152,7 @@ export async function streamChat(
   const serializedBody = JSON.stringify(body)
   const requestBytes = new TextEncoder().encode(serializedBody).byteLength
   const { host, external } = classifyEndpoint(provider.baseUrl)
+  const generation = getConnectionGeneration()
   const connectionSecret = getActiveConnection()?.secret
   assertNoSecrets(body, [
     provider.apiKey ?? '',
@@ -161,9 +164,22 @@ export async function streamChat(
   if (external && !isHostAllowed(host) && !options.beforeSend) {
     throw new Error('This external model host is not approved. Add it in Settings before sending.')
   }
-  await options.beforeSend?.({ host, external, requestBytes }, signal)
+  const usedTools = [...new Set(messages.flatMap((m) => (m.toolName ? [m.toolName] : [])))]
+  const grant = await options.beforeSend?.(
+    {
+      host,
+      external,
+      requestBytes,
+      origin: new URL(provider.baseUrl).origin,
+      categories: options.categories,
+      tools: usedTools,
+    },
+    signal,
+  )
   signal.throwIfAborted()
-  if (external && !isHostAllowed(host)) {
+  if (generation !== getConnectionGeneration())
+    throw new DOMException('Connection changed', 'AbortError')
+  if (external && grant !== 'once' && !isHostAllowed(host)) {
     throw new Error('This external model host is not approved. Add it in Settings before sending.')
   }
 
@@ -188,6 +204,7 @@ export async function streamChat(
   const onAbort = () => rejectAbort?.(controller.signal.reason)
   controller.signal.addEventListener('abort', onAbort, { once: true })
   try {
+    options.onDispatch?.()
     return await Promise.race([
       readCompletion(provider, serializedBody, onDelta, controller.signal),
       aborted,
@@ -208,6 +225,7 @@ async function readCompletion(
   signal.throwIfAborted()
   const res = await fetch(endpoint(provider.baseUrl), {
     method: 'POST',
+    redirect: 'error',
     headers: headers(provider),
     body: serializedBody,
     signal,

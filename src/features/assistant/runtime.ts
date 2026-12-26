@@ -1,60 +1,44 @@
-/**
- * features/assistant/runtime.ts - one conversation turn, with tool calling.
- *
- * Loop: provider -> (tool calls?) -> execute -> feed back -> provider ... until
- * the model answers in prose, the step budget runs out, or the operator
- * cancels.
- *
- * Two guards:
- *
- *  - Step budget. MAX_STEPS ends the turn and the transcript says the
- *    assistant stopped calling tools.
- *  - Write confirmation. Every write-class tool asks before it runs. A refusal
- *    is reported to the model truthfully ("the operator declined").
- */
-import { getActiveConnection } from '@/api/activeConnection'
+import { captureWriteTarget, isWriteTargetCurrent, type WriteTarget } from '@/api/writeTarget'
 import { DELIVERY_GUIDANCE } from '@/features/assistant/delivery'
 import {
   type ChatTurn,
   estimateChatRequestBytes,
   type OutboundTool,
+  type ProviderSendOptions,
   streamChat,
 } from '@/features/assistant/provider'
+import { trackTool } from '@/features/assistant/toolReceipts'
+import { failedTool } from '@/features/assistant/toolWrite'
 import type {
   AssistantMessage,
   AssistantProvider,
   AssistantToolSpec,
+  ToolCall,
+  ToolResult,
 } from '@/features/assistant/types'
-import type { ProviderSendInfo } from '@/lib/aiEgress'
 import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
+import { WriteFailure } from '@/lib/writeValidation'
+import type { WriteCommand } from '@/types/models'
 
-/** Tool-calling rounds per user turn before the runtime stops asking. */
 const MAX_STEPS = 8
 
 export interface ConfirmRequest {
   tool: AssistantToolSpec
   args: Record<string, unknown>
+  target: string
+  command?: WriteCommand
 }
 
-export interface TurnCallbacks {
-  /** Called with each prose fragment so the UI can stream. */
+export interface TurnCallbacks extends Pick<ProviderSendOptions, 'beforeSend' | 'onDispatch'> {
   onDelta: (text: string) => void
-  /**
-   * Asks a human to approve a write-class call and resolves true/false.
-   * Must not resolve without an explicit answer.
-   */
   confirm: (req: ConfirmRequest) => Promise<boolean>
-  beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
 }
 
-/** Result of running a turn. */
 export interface TurnResult {
-  /** Final assistant prose (after any tool rounds). */
   text: string
-  /** True when the step budget was exhausted and tool calling was cut off. */
   truncated: boolean
-  /** Messages to append to the transcript (assistant + tool rounds). */
   messages: AssistantMessage[]
+  unverified: boolean
 }
 
 function outbound(tools: AssistantToolSpec[]): OutboundTool[] {
@@ -64,27 +48,109 @@ function outbound(tools: AssistantToolSpec[]): OutboundTool[] {
   }))
 }
 
-function parseArgs(raw: string): Record<string, unknown> {
-  if (!raw) return {}
+function parseArgs(raw: string): Record<string, unknown> | null {
   try {
-    const v = JSON.parse(raw) as unknown
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+    const v: unknown = JSON.parse(raw || '{}')
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
   } catch {
-    // A model that emits malformed JSON gets an error it can read, not a throw
-    // that kills the turn.
-    return {}
+    return null
   }
 }
 
-/**
- * runTurn executes one user turn against the provider, executing tool calls as
- * the model asks for them.
- *
- * `tools` must already be the authorization-filtered set (see
- * assistantTools(allowWrite)); this function will not introduce a tool the
- * caller did not hand it. It still refuses to run a write-class tool without
- * going through cb.confirm.
- */
+function checkTarget(target: WriteTarget) {
+  if (!isWriteTargetCurrent(target)) throw new DOMException('Target changed', 'AbortError')
+}
+
+async function perform(
+  call: ToolCall,
+  spec: AssistantToolSpec | undefined,
+  target: WriteTarget,
+  cb: TurnCallbacks,
+  signal: AbortSignal,
+) {
+  const args = parseArgs(call.arguments)
+  const write = spec?.toolClass === 'write'
+  const receipt = trackTool(target, call.name, write, signal, args ?? {})
+  let command: WriteCommand | undefined
+  let result: ToolResult
+  let started = false
+  try {
+    if (!spec) throw new Error(`unknown tool ${call.name}`)
+    if (!args) throw new Error('Invalid tool arguments')
+    if (write) {
+      if (spec.prepare) command = await spec.prepare(args, target)
+      checkTarget(target)
+      const approved = await cb.confirm({ tool: spec, args, target: target.label, command })
+      if (!approved)
+        throw new WriteFailure('unsent', 'invalidCommand', 'the operator declined this write')
+    }
+    checkTarget(target)
+    receipt.start(command)
+    checkTarget(target)
+    started = true
+    result = await spec.execute(args, command)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    result = failedTool(started ? error : new WriteFailure('unsent'), reason, write)
+  }
+  // Complete this even after a stop or navigation; it belongs to the original target.
+  receipt.finish(result, command)
+  return result
+}
+
+const toolData: Record<string, string> = {
+  list_drivers: 'driver_status',
+  driver_status: 'driver_status',
+  list_paused_drivers: 'driver_status',
+  list_transports: 'transport_status',
+  transport_status: 'transport_status',
+  get_stats: 'engine_stats',
+  read_tag: 'tag_value',
+  list_tags: 'tag_value',
+  list_alerts: 'alerts',
+  failed_writes: 'dead_letters',
+  get_configs: 'redacted_config_projection',
+  diagnostics_snapshot: 'diagnostic_evidence',
+  list_rules: 'rule_expression',
+  preview_rules_batch: 'rule_expression',
+  get_tags_catalog: 'tag_catalog',
+  validate_configs: 'config_validation',
+  write_tag: 'control_actions',
+  ack_alert: 'control_actions',
+  pause_driver: 'control_actions',
+  resume_driver: 'control_actions',
+}
+
+/** Only report the kinds returned so far, not all the tools that could run. */
+export function chatDataCategories(messages: AssistantMessage[], hasTools: boolean) {
+  const categories = new Set(['conversation'])
+  if (hasTools) categories.add('tool_schemas')
+  for (const message of messages) {
+    if (message.role !== 'tool') continue
+    categories.add('tool_results')
+    if (message.toolError || !message.toolName) continue
+    const kind = toolData[message.toolName]
+    if (typeof kind === 'string') categories.add(kind)
+  }
+  return [...categories]
+}
+
+/** No previous turn, static projection, validation, or write proves a fresh read. */
+const liveReads = new Set([
+  'list_drivers',
+  'driver_status',
+  'list_tags',
+  'read_tag',
+  'list_transports',
+  'transport_status',
+  'get_stats',
+  'list_rules',
+  'failed_writes',
+  'diagnostics_snapshot',
+  'list_alerts',
+  'list_paused_drivers',
+])
+
 export async function runTurn(
   provider: AssistantProvider,
   history: AssistantMessage[],
@@ -92,101 +158,85 @@ export async function runTurn(
   cb: TurnCallbacks,
   signal: AbortSignal,
 ): Promise<TurnResult> {
+  const target = captureWriteTarget(signal)
   const appended: AssistantMessage[] = []
-  // The provider sees the transcript we were given plus everything this turn
-  // appended; `appended` is what the UI keeps.
   const working: AssistantMessage[] = [
     {
       role: 'system',
-      content: `For data delivery questions, look for delivery in list_transports or a diagnostics_snapshot scoped to the primary transport (include transport_status).\n${DELIVERY_GUIDANCE}`,
+      content: `Use current, exact tool results for operational claims. State when information is missing, stale, partial or unverified. A write acknowledgement is not a readback. Never infer success from unknown, unsent, or rejected results. Do not repeat a refused or uncertain action. For data delivery questions, look for delivery in list_transports or a diagnostics_snapshot scoped to the primary transport (include transport_status).\n${DELIVERY_GUIDANCE}`,
     },
     ...history,
   ]
   const defs = outbound(tools)
-  const connection = getActiveConnection()
-  const checkConnection = () => {
-    if (!connection) return
-    const current = getActiveConnection()
-    if (current?.instanceId !== connection.instanceId || current.baseUrl !== connection.baseUrl) {
-      throw new DOMException('The active instance changed', 'AbortError')
-    }
-  }
-
+  const { host } = classifyEndpoint(provider.baseUrl)
+  let evidence = false
+  let incomplete = false
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) break
-
+    checkTarget(target)
     let turn: ChatTurn
-    const { host } = classifyEndpoint(provider.baseUrl)
-    const requestBytes = estimateChatRequestBytes(provider, working, defs)
+    const bytes = estimateChatRequestBytes(provider, working, defs)
+    let dispatched = false
     try {
-      checkConnection()
       turn = await streamChat(provider, working, defs, cb.onDelta, signal, {
-        beforeSend: cb.beforeSend,
+        beforeSend: async (info) => {
+          checkTarget(target)
+          const grant = await cb.beforeSend?.(info, signal)
+          checkTarget(target)
+          return grant
+        },
+        categories: chatDataCategories(working, defs.length > 0),
+        onDispatch: () => {
+          checkTarget(target)
+          dispatched = true
+          cb.onDispatch?.()
+        },
       })
       recordEgress({
         at: new Date().toISOString(),
         host,
         kind: 'assistant-chat',
-        bytes: requestBytes,
+        bytes,
         evidenceIds: [],
         status: 'sent',
       })
     } catch (err) {
-      recordEgress({
-        at: new Date().toISOString(),
-        host,
-        kind: 'assistant-chat',
-        bytes: requestBytes,
-        evidenceIds: [],
-        status: 'failed',
-      })
+      if (dispatched)
+        recordEgress({
+          at: new Date().toISOString(),
+          host,
+          kind: 'assistant-chat',
+          bytes,
+          evidenceIds: [],
+          status: 'failed',
+        })
       if (signal.aborted) break
       throw err
     }
-
     if (signal.aborted) break
-    const assistantMsg: AssistantMessage = {
+    checkTarget(target)
+    const message: AssistantMessage = {
       role: 'assistant',
       content: turn.content,
-      ...(turn.toolCalls.length > 0 ? { toolCalls: turn.toolCalls } : {}),
+      ...(turn.toolCalls.length ? { toolCalls: turn.toolCalls } : {}),
     }
-    appended.push(assistantMsg)
-    working.push(assistantMsg)
-
-    if (turn.toolCalls.length === 0) {
-      return { text: turn.content, truncated: false, messages: appended }
+    appended.push(message)
+    working.push(message)
+    if (!turn.toolCalls.length) {
+      return {
+        text: turn.content,
+        truncated: false,
+        messages: appended,
+        unverified: !evidence || incomplete,
+      }
     }
-
     for (const call of turn.toolCalls) {
       if (signal.aborted) break
-      checkConnection()
+      checkTarget(target)
       const spec = tools.find((t) => t.name === call.name)
-      const args = parseArgs(call.arguments)
-
-      let result: { content: string; failed?: boolean; toolError?: string }
-      if (!spec) {
-        result = {
-          content: `unknown tool ${call.name}`,
-          failed: true,
-          toolError: `unknown tool ${call.name}`,
-        }
-      } else if (spec.toolClass === 'write') {
-        const approved = await cb.confirm({ tool: spec, args })
-        if (signal.aborted) break
-        checkConnection()
-        if (!approved) {
-          result = {
-            content: JSON.stringify({ refused: true, reason: 'the operator declined this write' }),
-            failed: true,
-            toolError: 'the operator declined this write',
-          }
-        } else {
-          result = await spec.execute(args)
-        }
-      } else {
-        result = await spec.execute(args)
-      }
-
+      const result = await perform(call, spec, target, cb, signal)
+      if (result.failed || result.evidence === false) incomplete = true
+      else if (spec?.toolClass === 'read' && liveReads.has(call.name)) evidence = true
       const toolMsg: AssistantMessage = {
         role: 'tool',
         toolCallId: call.id,
@@ -198,10 +248,5 @@ export async function runTurn(
       working.push(toolMsg)
     }
   }
-
-  return {
-    text: '',
-    truncated: true,
-    messages: appended,
-  }
+  return { text: '', truncated: true, messages: appended, unverified: true }
 }

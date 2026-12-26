@@ -7,6 +7,7 @@
  * applied against a stale baseline; secrets are refused by the patch layer, not
  * by trusting the prompt.
  */
+import { getConnectionGeneration } from '@/api/activeConnection'
 import { getConfigProjection } from '@/api/endpoints'
 import type { ProviderSendOptions } from '@/features/assistant/provider'
 import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
@@ -32,6 +33,7 @@ Rules:
    "changes": [{"path": string, "before": <value>, "after": <value>, "reason": string, "confidence": "low"|"medium"|"high"}],
    "unknowns": [{"path": string, "question": string}],
    "risks": [{"kind": string, "detail": string}]}
+- When no change is needed or the evidence is insufficient, return changes: []. Put missing information in unknowns. Never invent a change to fill the list.
 - config_digest must be copied exactly from the projection you were given.
 - path is a dotted path into the configuration, e.g. "drivers.plc1.settings.timeout" or "drivers.plc1.tags[0].address".
 - Replace only an existing scalar leaf and include its scalar before/after values; never replace an object or array.
@@ -45,11 +47,14 @@ export async function runConfigProposal(
   options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
 ): Promise<ConfigProposalResult> {
   options.signal.throwIfAborted()
+  const generation = getConnectionGeneration()
   const scoped = await getConfigProjection({
     scope: request.target.kind === 'driver' ? 'drivers' : scopeFor(request.target.kind),
     ...(request.target.kind === 'driver' ? { name: request.target.name } : {}),
   })
   options.signal.throwIfAborted()
+  if (generation !== getConnectionGeneration())
+    throw new DOMException('Connection changed', 'AbortError')
   const all = await getConfigProjection({ scope: 'all' })
   options.signal.throwIfAborted()
   if (all.config_digest !== scoped.config_digest) {
@@ -124,7 +129,9 @@ export async function runConfigProposal(
       role: 'user',
       content: JSON.stringify({
         target: request.target,
-        request: request.instruction ?? 'Draft the change this target needs.',
+        request:
+          request.instruction ??
+          'Assess whether this target needs a change. No changes is a valid outcome.',
         projection,
         impact_context: {
           entities: impactContext,
