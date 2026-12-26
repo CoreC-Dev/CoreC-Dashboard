@@ -2,7 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { DialogScopeLabel } from '@/components/ui/dialog-scope'
+import { DialogScopeLabel, useDialogFocus } from '@/components/ui/dialog-scope'
 import { cn } from '@/lib/cn'
 
 const Dialog = DialogPrimitive.Root
@@ -16,7 +16,7 @@ const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn('fixed inset-0 z-50 bg-black/40 backdrop-blur-sm overlay-motion', className)}
+    className={cn('fixed inset-0 z-50 bg-black/45 overlay-motion', className)}
     {...props}
   />
 ))
@@ -27,6 +27,7 @@ const DialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
 >(({ className, children, ...props }, ref) => {
   const { t } = useTranslation()
+  const focus = useDialogFocus(props)
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -36,13 +37,14 @@ const DialogContent = React.forwardRef<
           'fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] sm:w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-5 sm:p-6 shadow-[var(--shadow-panel)] squircle dialog-motion sm:rounded-3xl',
           // Clamp the height to the viewport and scroll the overflow;
           // overflow-y-auto only shows a scrollbar when content overflows.
-          'max-h-[calc(100vh-2rem)] overflow-y-auto overscroll-contain grid-cols-1 [overflow-wrap:anywhere]',
+          'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain grid-cols-1 [overflow-wrap:anywhere]',
           className,
         )}
         {...props}
+        {...focus}
       >
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-md p-1.5 opacity-70 ring-offset-background transition-all hover:opacity-100 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none">
+        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-md p-1.5 opacity-70 ring-offset-background press-icon hover:opacity-100 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none">
           <X className="h-4 w-4" />
           <span className="sr-only">{t('common.close')}</span>
         </DialogPrimitive.Close>

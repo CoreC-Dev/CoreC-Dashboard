@@ -18,8 +18,8 @@ export const DashboardCharts: React.FC = () => {
   const { t } = useTranslation()
 
   return (
-    <div className="grid grid-cols-1 gap-4 card-stagger lg:grid-cols-2">
-      <Card className="border-border bg-card card-enter">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Card className="border-border bg-card">
         <CardHeader className="space-y-0 px-5 pb-1 pt-4">
           <CardTitle className="text-sm font-semibold">{t('dashboard.trafficChart')}</CardTitle>
         </CardHeader>
@@ -29,7 +29,7 @@ export const DashboardCharts: React.FC = () => {
           </Suspense>
         </CardContent>
       </Card>
-      <Card className="border-border bg-card card-enter">
+      <Card className="border-border bg-card">
         <CardHeader className="space-y-0 px-5 pb-1 pt-4">
           <CardTitle className="text-sm font-semibold">{t('dashboard.memoryChart')}</CardTitle>
         </CardHeader>

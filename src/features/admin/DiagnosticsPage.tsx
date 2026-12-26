@@ -80,7 +80,10 @@ const HistogramBars: React.FC<{
               <span>{fmtNum(item.count)}</span>
             </div>
             <div className="h-1.5 rounded-sm bg-muted/70 overflow-hidden" aria-hidden="true">
-              <div className={`h-full rounded-sm ${barClass}`} style={{ width: `${widthPct}%` }} />
+              <div
+                className={`meter-fill h-full rounded-sm ${barClass}`}
+                style={{ transform: `scaleX(${widthPct / 100})` }}
+              />
             </div>
           </div>
         )
@@ -130,14 +133,14 @@ export const DiagnosticsPage: React.FC = () => {
 
   // Deep links like /diagnostics?section=writes land on the write
   // history (HashRouter routes eat #anchors, so the jump is a query
-  // param + scrollIntoView — the same mechanism the in-page chips use).
+  // param). Land directly; only explicit jumps within a page should scroll.
   const [searchParams] = useSearchParams()
   useEffect(() => {
     const target = searchParams.get('section')
     if (!target) return
     document
       .getElementById(`diagnostics-${target}`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      ?.scrollIntoView({ behavior: 'instant', block: 'start' })
   }, [searchParams])
 
   // Auto-refresh toggle — when off, refetchInterval is disabled (false).

@@ -6,6 +6,7 @@ import { AppShell } from '@/components/layout/AppShell'
 import { ConnectionGate } from '@/components/layout/ConnectionGate'
 import { LinkRecovery, RouteTitle } from '@/components/layout/RouteIdentity'
 import { Toaster } from '@/components/layout/Toaster'
+import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AiTaskProvider } from '@/contexts/AiTaskContext'
 import { ConnectionProvider } from '@/contexts/ConnectionContext'
@@ -77,10 +78,11 @@ registerRouteLoaders({
 // Minimal Suspense fallback while a lazy chunk loads.
 const LoadingFallback: React.FC = () => (
   <div
-    className="flex flex-col items-center justify-center h-full min-h-[50vh] gap-2"
+    className="route-pending flex flex-col items-center justify-center h-full min-h-[50vh] gap-2"
     role="status"
     aria-label={i18n.t('common.loading', { defaultValue: 'Loading…' })}
   >
+    <TopProgressBar />
     <Skeleton className="h-4 w-40" />
     <Skeleton className="h-3 w-28" />
   </div>

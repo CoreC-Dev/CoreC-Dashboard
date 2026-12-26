@@ -69,6 +69,8 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+  vi.mocked(Element.prototype.scrollIntoView).mockClear()
 })
 
 describe('diagnostics page IA', () => {
@@ -181,13 +183,31 @@ describe('diagnostics page IA', () => {
     expect(screen.getByText('/debug/pprof/mutex')).toBeTruthy()
   })
 
+  it('respects changes to reduced motion on each explicit jump', async () => {
+    const matchMedia = vi.fn().mockReturnValue({ matches: false })
+    vi.stubGlobal('matchMedia', matchMedia)
+    renderPage()
+    const chip = await screen.findByRole('button', { name: 'Metrics' })
+    fireEvent.click(chip)
+    expect(Element.prototype.scrollIntoView).toHaveBeenLastCalledWith({
+      behavior: 'smooth',
+      block: 'start',
+    })
+    matchMedia.mockReturnValue({ matches: true })
+    fireEvent.click(chip)
+    expect(Element.prototype.scrollIntoView).toHaveBeenLastCalledWith({
+      behavior: 'instant',
+      block: 'start',
+    })
+  })
+
   it('a ?section= deep link lands on that section (write-history hop)', async () => {
     renderPage('?section=writes')
     await screen.findByTestId('section-anchor-nav')
     // The write-history deep link scrolls the page to the writes section,
     // not the top.
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith(
-      expect.objectContaining({ behavior: 'smooth' }),
+      expect.objectContaining({ behavior: 'instant' }),
     )
   })
 })

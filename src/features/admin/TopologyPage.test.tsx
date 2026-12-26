@@ -275,7 +275,9 @@ describe('TopologyPage — loading is not "empty"', () => {
     // loading and must NOT claim "no southbound drivers attached".
     expect(await screen.findByTestId('topo-transport-mqtt-out')).toBeTruthy()
     expect(screen.queryByText('No southbound drivers attached')).toBeNull()
-    expect(screen.getByAltText('CoreC')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Southbound Drivers' })).toHaveTextContent(
+      'Loading...',
+    )
   })
 
   it('a pending transports query shows a loading state, never the no-transports alarm', async () => {
@@ -286,7 +288,9 @@ describe('TopologyPage — loading is not "empty"', () => {
 
     expect(await screen.findByTestId('topo-driver-plc1')).toBeTruthy()
     expect(screen.queryByText('No northbound transports attached')).toBeNull()
-    expect(screen.getByAltText('CoreC')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Northbound Transports' })).toHaveTextContent(
+      'Loading...',
+    )
   })
 })
 

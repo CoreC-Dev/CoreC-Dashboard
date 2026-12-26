@@ -9,7 +9,6 @@ import { siteHost, usePageLabel } from '@/components/layout/RouteIdentity'
 import { SidebarNav } from '@/components/layout/SidebarNav'
 import { streamBadgeTone } from '@/components/layout/StreamStatusBadge'
 import { StreamStatusBanner } from '@/components/layout/StreamStatusBanner'
-import { TopProgressBar } from '@/components/layout/TopProgressBar'
 import { useSidebarState } from '@/components/layout/useSidebarState'
 import { DialogScope } from '@/components/ui/dialog-scope'
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet'
@@ -68,7 +67,6 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
             }}
           />
         </div>
-        <TopProgressBar />
 
         {isMobile && (
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
@@ -84,7 +82,7 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
               }}
             >
               <SheetTitle>{t('aria.navigation')}</SheetTitle>
-              <SheetClose className="self-end rounded-lg px-3 py-2 text-sm hover:bg-muted">
+              <SheetClose className="pressable self-end rounded-lg px-3 py-2 text-sm hover:bg-muted">
                 {t('common.close')}
               </SheetClose>
               <div className="flex flex-col gap-3 overflow-y-auto flex-1 min-h-0">
@@ -101,7 +99,7 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
           {!isMobile && (
             <aside
               className={cn(
-                'sidebar-transition shrink-0 flex flex-col py-2 gap-2 overflow-y-auto',
+                'shrink-0 flex flex-col py-2 gap-2 overflow-y-auto',
                 collapsed ? 'w-[80px] px-2 items-center' : 'w-[220px] px-3',
               )}
             >
@@ -122,7 +120,7 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
                       drawerPath.current = pathname
                       setMobileOpen(true)
                     }}
-                    className="grid place-items-center size-11 rounded-xl bg-card border border-border shrink-0"
+                    className="press-icon grid place-items-center size-11 rounded-xl bg-card border border-border shrink-0"
                   >
                     <Menu className="size-5" />
                   </button>
@@ -131,7 +129,7 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
                     className="hidden min-[380px]:block shrink-0"
                     aria-label={t('aria.corecHome')}
                   >
-                    <img src="/logo-animated.svg" alt="CoreC" className="size-8" />
+                    <img src="/logo.svg" alt="CoreC" className="size-8" />
                   </Link>
                 </>
               )}
@@ -140,7 +138,9 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
                   <bdi>{instance?.name}</bdi>{' '}
                   <span className="text-xs font-normal text-muted-foreground">{host}</span>
                 </div>
-                <div>{page}</div>
+                <div key={page} className="value-received">
+                  {page}
+                </div>
               </div>
               {!isMobile && (
                 <span className="text-xs text-muted-foreground" aria-hidden>
@@ -154,7 +154,10 @@ export const AppShell: React.FC<{ assistant?: React.ReactNode }> = ({ assistant 
                 role="status"
                 className="flex items-center gap-2 px-3 pt-1 text-xs text-muted-foreground"
               >
-                <span aria-hidden className={cn('size-2.5 rounded-full shrink-0', tone.dot)} />
+                <span
+                  aria-hidden
+                  className={cn('size-2.5 rounded-full shrink-0 transition-colors', tone.dot)}
+                />
                 {t(tone.labelKey)}
               </div>
             )}

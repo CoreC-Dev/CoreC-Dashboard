@@ -142,7 +142,7 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match = '', defa
       </button>
 
       {open && (
-        <div className="space-y-2.5 border-t border-border px-2.5 py-2.5">
+        <div className="disclosure-enter space-y-2.5 border-t border-border px-2.5 py-2.5">
           <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
             {t('ruleWizard.playgroundSamplePoint')}
           </div>

@@ -82,7 +82,7 @@ export function RuleAlertCard() {
   const busy = useAlertStore((s) => s.snapshotRefreshing)
   const ready = status === 'ready'
   return (
-    <Card className="border-border bg-card card-enter">
+    <Card className="border-border bg-card">
       <CardHeader className="p-4 pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
           <CardTitle className="text-sm font-semibold flex items-center gap-2">

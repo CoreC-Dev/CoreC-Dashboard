@@ -216,14 +216,14 @@ export const TransportDetailPage: React.FC = () => {
           </div>
           <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
             <div
-              className={`h-full rounded-full transition-all ${
+              className={`meter-fill h-full rounded-full ${
                 queueActive ? 'bg-status-warning' : 'bg-status-running'
               }`}
-              style={{ width: `${queuePct}%` }}
+              style={{ transform: `scaleX(${queuePct / 100})` }}
             />
           </div>
           {queueActive && (
-            <div className="flex items-start gap-2 rounded-lg border border-status-warning/20 bg-status-warning/10 p-2.5 text-status-warning">
+            <div className="banner-enter flex items-start gap-2 rounded-lg border border-status-warning/20 bg-status-warning/10 p-2.5 text-status-warning">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="text-xs">
                 {t('transports.commandsQueued', { count: formatNumber(transport.queue_size) })}
@@ -345,7 +345,7 @@ export const TransportDetailPage: React.FC = () => {
           </Button>
         </CardHeader>
         {yamlOpen && (
-          <CardContent>
+          <CardContent className="disclosure-enter">
             {yamlSnippet.trim() ? (
               <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all text-foreground">
                 {yamlSnippet}

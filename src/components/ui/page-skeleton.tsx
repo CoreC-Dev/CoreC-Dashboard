@@ -19,7 +19,7 @@ export function TableSkeleton({
   className?: string
 }): React.ReactElement {
   return (
-    <div className={cn('p-4', className)} aria-busy="true" aria-hidden>
+    <div className={cn('skeleton-group p-4', className)} aria-busy="true" aria-hidden>
       <div className="mb-3 grid grid-cols-12 items-center gap-3">
         <Skeleton className="col-span-3 h-3" />
         <Skeleton className="col-span-2 h-3" />
@@ -51,7 +51,7 @@ export function ListCardsSkeleton({
   className?: string
 }): React.ReactElement {
   return (
-    <div className={cn('space-y-5', className)} aria-busy="true" aria-hidden>
+    <div className={cn('skeleton-group space-y-5', className)} aria-busy="true" aria-hidden>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {Array.from({ length: cards }, (_, i) => (
           <div key={i} className="rounded-3xl squircle border border-border bg-card p-5">
@@ -75,7 +75,7 @@ export function ListCardsSkeleton({
 /** Detail page placeholder: header + two stacked panels. */
 export function DetailSkeleton({ className }: { className?: string }): React.ReactElement {
   return (
-    <div className={cn('space-y-6', className)} aria-busy="true" aria-hidden>
+    <div className={cn('skeleton-group space-y-6', className)} aria-busy="true" aria-hidden>
       <div className="space-y-2">
         <Skeleton className="h-7 w-56" />
         <Skeleton className="h-4 w-80" />
@@ -112,7 +112,7 @@ export function InlinePanelSkeleton({
   className?: string
 }): React.ReactElement {
   return (
-    <div className={cn('space-y-3 p-4', className)} aria-busy="true" aria-hidden>
+    <div className={cn('skeleton-group space-y-3 p-4', className)} aria-busy="true" aria-hidden>
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className="flex items-center gap-3">
           <Skeleton className="h-3 w-28 shrink-0" />

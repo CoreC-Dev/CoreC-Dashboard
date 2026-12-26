@@ -1,0 +1,151 @@
+/* One clock per kind of state change. Geometry and data always commit immediately.
+   Tailwind's transition-colors / transition-opacity use the same feedback clock. */
+:root {
+  --motion-press: 70ms;
+  --motion-quick: 110ms;
+  --motion-state: 160ms;
+  --motion-surface: 210ms;
+  --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 0.8, 0.6);
+  --default-transition-duration: var(--motion-quick);
+  --default-transition-timing-function: var(--ease-smooth);
+}
+
+/* Fit long connection names without displacing actions or enlarging the page. */
+.inventory-grid > :is(.inventory-config, .inventory-runtime) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.inventory-grid :is(.inventory-config, .inventory-runtime) :where(.flex, .flex > div, .truncate) {
+  min-inline-size: 0;
+}
+.inventory-grid :is(.inventory-config, .inventory-runtime) :where(svg) { flex-shrink: 0; }
+
+/* Do not let a disabled action, stale status or danger cue look pending. */
+.pressable, .press-icon, .choice-control {
+  transition-property: color, background-color, border-color, opacity;
+  transition-duration: var(--motion-quick);
+  transition-timing-function: var(--ease-smooth);
+}
+.danger-pulse:enabled:not(:focus-visible) {
+  outline: 2px solid hsl(var(--destructive) / 0.22);
+  outline-offset: 2px;
+}
+[data-state='open'] > .trigger-chevron, [aria-expanded='true'] > .rail-chevron { rotate: 180deg; }
+.choice-mark[data-state='unchecked'] { opacity: 0; }
+.meter-fill { transform-origin: left center; }
+.skeleton-shimmer {
+  max-width: 100%;
+  background: hsl(var(--muted));
+}
+.radar-ping { opacity: 0; }
+
+/* Motion is opt-in. In particular, don't leave a delay, a displaced element,
+   or an animationend dependency behind when the preference changes. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin, .animate-pulse { animation: none; }
+  .transition-transform { transition: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Feedback follows the pointer; release reverses from the current scale. */
+  .pressable, .press-icon, .choice-control {
+    transition-property: color, background-color, border-color, opacity, scale;
+  }
+  :is(.pressable, .press-icon, .choice-control):not(:disabled, [aria-disabled='true']):active {
+    scale: 0.98;
+    transition-duration: var(--motion-press);
+  }
+  :is(.press-icon, .choice-control):enabled:active { scale: 0.94; }
+  .choice-complete { animation: mark-in var(--motion-quick) var(--ease-smooth); }
+  .choice-mark {
+    transition: scale var(--motion-state) var(--ease-smooth), opacity var(--motion-quick);
+  }
+  .choice-mark[data-state='unchecked'] { scale: 0.72; }
+  .switch-thumb { transition: translate var(--motion-state) var(--ease-smooth); }
+  .trigger-chevron, .rail-chevron { transition: rotate var(--motion-state) var(--ease-smooth); }
+  .selection-glide, .meter-fill { transition: transform var(--motion-state) var(--ease-smooth); }
+  .instance-item[data-moving] { animation: move-item var(--motion-surface) var(--ease-smooth); }
+  .icon-morph { animation: icon-arrive var(--motion-state) var(--ease-smooth); }
+
+  /* One layer for a route, never one animation per result, card, or diff line.
+     No fill forwards: after entry the pane isn't a permanent stacking context. */
+  .page-enter:not(:has(> .route-pending)) {
+    animation: content-in var(--motion-state) var(--ease-smooth);
+  }
+  .transition-transform { transition-duration: var(--motion-state); }
+  .disclosure-enter { animation: content-in var(--motion-quick) var(--ease-smooth); }
+  .step-enter[data-direction='back'] { --step-x: -6px; }
+  .step-enter[data-direction] { animation: step-in var(--motion-state) var(--ease-smooth); }
+  .banner-enter, .notice-motion[data-state='open'], .toast-motion[data-state='open'] {
+    animation: feedback-in var(--motion-state) var(--ease-smooth);
+  }
+  .toast-motion { --feedback-y: 4px; }
+  .notice-motion[data-state='closed'], .toast-motion[data-state='closed'] {
+    animation: feedback-out var(--motion-quick) var(--ease-exit) forwards;
+    pointer-events: none;
+  }
+  /* Disclosure layout changes once. Unsupported browsers use native toggling. */
+  @supports selector(details::details-content) and (transition-behavior: allow-discrete) {
+    details::details-content {
+      opacity: 0;
+      transition: opacity var(--motion-quick) var(--ease-smooth),
+        content-visibility var(--motion-quick) allow-discrete;
+    }
+    details[open]::details-content { opacity: 1; }
+  }
+
+  /* Radix Presence waits for a named exit animation. Animate visibility for
+     that lifecycle; transitions handle the pixels so a reversal can't jump.
+     Keep centering (translate) separate from dialog / menu scale. */
+  :is(.overlay-motion, .dialog-motion, .popover-motion, .sheet-motion-left, .sheet-motion-right) {
+    transition-property: opacity, scale, translate;
+    transition-duration: var(--motion-surface);
+    transition-timing-function: var(--ease-smooth);
+  }
+  .popover-motion {
+    transform-origin: var(--radix-popper-transform-origin, center);
+    transition-duration: var(--motion-quick);
+  }
+  .overlay-motion { transition-duration: var(--motion-state); }
+  .sheet-motion-left { --sheet-edge: -100%; }
+  .sheet-motion-right { --sheet-edge: 100%; }
+  :is(.overlay-motion, .dialog-motion, .popover-motion, .sheet-motion-left, .sheet-motion-right)[data-state='closed'] {
+    pointer-events: none;
+    transition-duration: var(--motion-quick);
+    transition-timing-function: var(--ease-exit);
+    animation: surface-retire var(--motion-quick) linear forwards;
+  }
+  :is(.overlay-motion, .dialog-motion, .popover-motion)[data-state='closed'] { opacity: 0; }
+  :is(.dialog-motion, .popover-motion)[data-state='closed'] { scale: 0.985; }
+  :is(.sheet-motion-left, .sheet-motion-right)[data-state='closed'] { translate: var(--sheet-edge) 0; }
+  @starting-style {
+    :is(.overlay-motion, .dialog-motion, .popover-motion)[data-state='open'] { opacity: 0; }
+    :is(.dialog-motion, .popover-motion)[data-state='open'] { scale: 0.985; }
+    :is(.sheet-motion-left, .sheet-motion-right)[data-state='open'] { translate: var(--sheet-edge) 0; }
+  }
+
+  /* Pending only: short work completes before a moving indicator appears.
+     One subdued pulse per group instead of dozens of animated skeletons. */
+  .pending-bar { animation: pending 1.2s var(--ease-smooth) var(--motion-state) infinite backwards; }
+  .skeleton-group { animation: waiting 1.6s ease-in-out 250ms infinite; }
+  .animate-spin { animation-delay: 120ms; }
+  .animate-pulse { animation: waiting 1.6s ease-in-out 250ms 2; }
+  .radar-ping { animation: probing 1s var(--ease-smooth) var(--motion-state) 2; }
+  .value-received { animation: reading-in var(--motion-state) var(--ease-smooth); }
+  .reading-highlight { animation: reading-out var(--motion-surface) var(--ease-smooth); }
+}
+
+@keyframes mark-in { from { opacity: 0; scale: 0.72; } }
+@keyframes move-item { from { translate: var(--move-from); } }
+@keyframes content-in { from { opacity: 0.68; } }
+@keyframes icon-arrive { from { opacity: 0.5; scale: 0.9; rotate: -12deg; } }
+@keyframes step-in { from { opacity: 0.65; translate: var(--step-x, 6px) 0; } }
+@keyframes feedback-in { from { opacity: 0.55; translate: 0 var(--feedback-y, -3px); } }
+@keyframes feedback-out { to { opacity: 0; translate: 0 var(--feedback-y, -3px); } }
+@keyframes surface-retire { from { visibility: visible; } to { visibility: hidden; } }
+@keyframes pending { from { translate: -100% 0; } to { translate: 300% 0; } }
+@keyframes waiting { 50% { opacity: 0.62; } }
+@keyframes probing { from { scale: 1; opacity: 0.6; } to { scale: 1.9; opacity: 0; } }
+@keyframes reading-in { from { opacity: 0.72; } }
+@keyframes reading-out { from { opacity: 1; } to { opacity: 0; } }

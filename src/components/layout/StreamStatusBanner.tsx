@@ -22,8 +22,9 @@ export const StreamStatusBanner: React.FC = () => {
     <div className="flex flex-col gap-2 mb-3" role="status">
       {banner && (
         <div
+          key={banner.kind}
           className={cn(
-            'flex flex-wrap items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm',
+            'banner-enter flex flex-wrap items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm',
             banner.kind === 'rejected'
               ? 'border-status-error/40 bg-status-error/10 text-status-error'
               : 'border-status-warning/40 bg-status-warning/10 text-status-warning',
@@ -32,7 +33,7 @@ export const StreamStatusBanner: React.FC = () => {
           {banner.kind === 'rejected' ? (
             <AlertOctagon className="w-4 h-4 shrink-0" aria-hidden />
           ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" aria-hidden />
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
           )}
           <span className="min-w-0 flex-1 basis-44">
             {banner.kind === 'rejected'
@@ -66,7 +67,7 @@ export const StreamStatusBanner: React.FC = () => {
         </div>
       )}
       {rateLimited && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-status-warning/40 bg-status-warning/10 px-4 py-2.5 text-sm text-status-warning">
+        <div className="banner-enter flex items-center gap-2.5 rounded-xl border border-status-warning/40 bg-status-warning/10 px-4 py-2.5 text-sm text-status-warning">
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
           <span className="min-w-0">{t('monitor.streamRateLimited')}</span>
         </div>

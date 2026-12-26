@@ -4,7 +4,12 @@ import i18n from '@/i18n'
 
 /** First-load placeholder that mirrors the final dashboard layout. */
 export const DashboardSkeleton: React.FC = () => (
-  <div className="space-y-6" role="status" aria-busy="true" aria-label={i18n.t('common.loading')}>
+  <div
+    className="skeleton-group space-y-6"
+    role="status"
+    aria-busy="true"
+    aria-label={i18n.t('common.loading')}
+  >
     <div className="space-y-2">
       <Skeleton className="h-7 w-44" />
       <Skeleton className="h-4 w-64" />

@@ -40,7 +40,7 @@ export const ConnStateLabel: Record<number, { key: string; dotColor: string; bad
     },
     [ConnState.Connecting]: {
       key: 'common.connecting',
-      dotColor: 'bg-amber-400 animate-pulse',
+      dotColor: 'bg-amber-400',
       badgeColor: 'text-status-warning bg-amber-500/10 border-amber-500/30',
     },
     [ConnState.Connected]: {

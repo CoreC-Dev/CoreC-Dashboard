@@ -5,15 +5,7 @@
  * ConfigCenterParts.tsx (toolbar) and ConfigCenterForm.tsx (form-mode cards).
  */
 import Editor from '@monaco-editor/react'
-import {
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Eye,
-  FileText,
-  GitCompare,
-  History,
-} from 'lucide-react'
+import { ChevronRight, Download, Eye, FileText, GitCompare, History } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -62,11 +54,11 @@ export const DiffPreview: React.FC<{
           aria-label={t('config.diffToggle')}
           className="h-9 w-9"
         >
-          {diffOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          <ChevronRight className={`w-4 h-4 transition-transform ${diffOpen ? 'rotate-90' : ''}`} />
         </Button>
       </CardHeader>
       {diffOpen && (
-        <CardContent className="p-4 pt-0">
+        <CardContent className="disclosure-enter p-4 pt-0">
           {hasDiffChanges ? (
             <div className="rounded-lg border border-border overflow-hidden">
               <div className="flex items-center space-x-4 px-3 py-1.5 bg-muted/40 border-b border-border text-xs">
@@ -86,9 +78,9 @@ export const DiffPreview: React.FC<{
                       key={`diff-${idx}`}
                       className={`px-3 py-0.5 whitespace-pre-wrap break-all ${
                         line.type === 'added'
-                          ? 'bg-status-running/10 text-status-running diff-line-add'
+                          ? 'bg-status-running/10 text-status-running'
                           : line.type === 'removed'
-                            ? 'bg-status-error/10 text-status-error diff-line-remove'
+                            ? 'bg-status-error/10 text-status-error'
                             : 'text-muted-foreground'
                       }`}
                     >

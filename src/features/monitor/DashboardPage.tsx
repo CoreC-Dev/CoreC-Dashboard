@@ -19,6 +19,7 @@ import { isUnauthorized } from '@/api/connectionProbe'
 import { useDeadLetters, useDrivers, useHealthzReady, useStats, useTransports } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { CountUpNumber } from '@/components/ui/count-up-number'
 import { EmptyState } from '@/components/ui/empty-state'
 import { DashboardCharts } from '@/features/monitor/DashboardCharts'
 import { DashboardDeadLetterCard } from '@/features/monitor/DashboardDeadLetterCard'
@@ -225,9 +226,9 @@ export const DashboardPage: React.FC = () => {
       {statsStale && (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-xl border border-status-warning/40 bg-status-warning/10 px-4 py-2.5 text-sm text-status-warning"
+          className="banner-enter flex items-center gap-2.5 rounded-xl border border-status-warning/40 bg-status-warning/10 px-4 py-2.5 text-sm text-status-warning"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" aria-hidden />
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
           <span className="min-w-0">
             {t('dashboard.refreshFailed', {
               time: new Date(statsUpdatedAt).toLocaleString(i18n.language),
@@ -260,8 +261,8 @@ export const DashboardPage: React.FC = () => {
         stale={statsStale}
       />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 card-stagger">
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.engineStatus')}
@@ -271,7 +272,9 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 flex min-w-0 items-center gap-2">
-            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass}`} />
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full transition-colors ${statusDotClass}`}
+            />
             <span className="truncate text-[22px] font-semibold leading-none tracking-tight capitalize">
               {/* A missing status reads "Unknown" — never a green
                * "running" claim the server never made. */}
@@ -285,7 +288,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
         </div>
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.sampleRate')}
@@ -295,13 +298,13 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum">
-            {Number.isFinite(stats.points_per_sec) ? stats.points_per_sec.toFixed(1) : '—'}
+            <CountUpNumber value={stats.points_per_sec} format={(rate) => rate.toFixed(1)} />
           </div>
           <div className="mt-2 text-xs text-muted-foreground">
             {t('dashboard.pointsPerSecond', { defaultValue: 'points / second' })}
           </div>
         </div>
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.drivers')}
@@ -320,7 +323,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className={`mt-2 text-xs font-medium ${driverToneClass}`}>{driverStatusLabel}</div>
         </div>
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.sinks')}
@@ -341,7 +344,7 @@ export const DashboardPage: React.FC = () => {
             {transportStatusLabel}
           </div>
         </div>
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.totalRead')}
@@ -351,14 +354,14 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum">
-            {Number.isFinite(stats.total_read) ? formatNumber(stats.total_read) : '—'}
+            <CountUpNumber value={stats.total_read} format={formatNumber} />
           </div>
           <div className="mt-2 text-xs text-muted-foreground tnum">
             {t('dashboard.pub')}:{' '}
             {Number.isFinite(stats.total_publish) ? formatNumber(stats.total_publish) : '—'}
           </div>
         </div>
-        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
+        <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet">
           <div className="flex items-start justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('dashboard.dropped')}
@@ -368,7 +371,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum text-status-error">
-            {Number.isFinite(stats.total_dropped) ? formatNumber(stats.total_dropped) : '—'}
+            <CountUpNumber value={stats.total_dropped} format={formatNumber} />
           </div>
           <div className="mt-2 text-xs text-muted-foreground tnum">
             {t('dashboard.errors')}:{' '}

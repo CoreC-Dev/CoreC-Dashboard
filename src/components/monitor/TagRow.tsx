@@ -26,32 +26,28 @@ export const TagRow = memo(function TagRow({
 }: TagRowProps) {
   const { t } = useTranslation()
   const detailsId = useId()
-  const overlayRef = useRef<HTMLDivElement>(null)
-  const lastValueRef = useRef<number | null>(null)
-  const lastFlashAtRef = useRef(0)
+  const lastValue = useRef(point.value)
+  const lastHighlight = useRef(-Infinity)
+  const [highlight, setHighlight] = useState(0)
   const [flashDir, setFlashDir] = useState<'up' | 'down' | 'none'>('none')
 
   useEffect(() => {
-    const num =
-      typeof point.value === 'number' || typeof point.value === 'boolean'
-        ? Number(point.value)
-        : null
-    const prev = lastValueRef.current
-    lastValueRef.current = num
-    if (flashTick <= 0) return
-    setFlashDir(
-      num !== null && prev !== null && num !== prev ? (num > prev ? 'up' : 'down') : 'none',
-    )
-    const el = overlayRef.current
-    if (!el?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const prev = lastValue.current
+    const next = point.value
+    lastValue.current = next
+    if (flashTick <= 0 || Object.is(prev, next)) {
+      setFlashDir('none')
+      return
+    }
+    const comparable =
+      (typeof next === 'boolean' && typeof prev === 'boolean') ||
+      (Number.isFinite(next) && Number.isFinite(prev))
+    setFlashDir(comparable ? (Number(next) > Number(prev) ? 'up' : 'down') : 'none')
+    // Keep the reading and direction live even when samples arrive in bursts.
     const time = performance.now()
-    if (time - lastFlashAtRef.current < 250) return
-    lastFlashAtRef.current = time
-    const anim = el.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: 1000,
-      easing: 'ease-out',
-    })
-    return () => anim.cancel()
+    if (time - lastHighlight.current < 500) return
+    lastHighlight.current = time
+    setHighlight(flashTick)
   }, [flashTick, point.value])
 
   return (
@@ -70,18 +66,18 @@ export const TagRow = memo(function TagRow({
             {t('common.device')}: <bdi className="whitespace-pre-wrap">{point.device || '—'}</bdi>
           </span>
         </th>
-        <td className="min-w-0 max-w-full text-base">
+        <td className="relative min-w-0 max-w-full pr-4 text-base">
           <TagValue point={point} />
           {flashDir !== 'none' && (
-            <span aria-hidden className="ml-1 text-xs text-primary">
+            <span aria-hidden className="absolute right-0 top-1 text-xs text-primary">
               {flashDir === 'up' ? '▲' : '▼'}
             </span>
           )}
-          {flashTick > 0 && (
+          {highlight > 0 && (
             <div
-              ref={overlayRef}
+              key={highlight}
               aria-hidden
-              className="pointer-events-none absolute inset-0 bg-primary/10 opacity-0"
+              className="reading-highlight pointer-events-none absolute inset-0 rounded bg-primary/10 opacity-0"
             />
           )}
         </td>
@@ -105,7 +101,10 @@ export const TagRow = memo(function TagRow({
             <span className="sr-only">
               {point.driver} / {point.device || '—'} / {point.tag}
             </span>
-            <ChevronDown aria-hidden className={`size-4 shrink-0 ${details ? 'rotate-180' : ''}`} />
+            <ChevronDown
+              aria-hidden
+              className={`size-4 shrink-0 transition-transform ${details ? 'rotate-180' : ''}`}
+            />
           </Button>
         </td>
       </tr>
@@ -114,7 +113,7 @@ export const TagRow = memo(function TagRow({
           <td
             id={detailsId}
             colSpan={5}
-            className="block space-y-2 px-3 py-3 text-sm [overflow-wrap:anywhere]"
+            className="disclosure-enter block space-y-2 px-3 py-3 text-sm [overflow-wrap:anywhere]"
           >
             {details}
           </td>

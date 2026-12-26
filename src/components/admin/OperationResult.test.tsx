@@ -21,11 +21,26 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
 
 const OK = { type: 'success' as const, text: 'Config applied and hot-reloaded.' }
 const FAIL = { type: 'error' as const, text: 'engine busy' }
+
+function mockExit(node: HTMLElement) {
+  let finish!: () => void
+  let cancel!: () => void
+  const finished = new Promise<void>((resolve, reject) => {
+    finish = resolve
+    cancel = reject
+  })
+  const getAnimations = vi.fn(() => [
+    { animationName: 'notice-out', playState: 'running', finished },
+  ])
+  Object.assign(node, { getAnimations })
+  return { finish, cancel, getAnimations }
+}
 
 describe('OperationResult rendering', () => {
   it('renders nothing without a status', () => {
@@ -37,6 +52,8 @@ describe('OperationResult rendering', () => {
     render(<OperationResult status={OK} context="Connection parameters" />)
 
     const strip = screen.getByRole('status')
+    expect(strip).toHaveClass('notice-motion')
+    expect(strip).toHaveAttribute('data-state', 'open')
     expect(strip).toHaveTextContent('Connection parameters')
     expect(strip).toHaveTextContent('Config applied and hot-reloaded.')
     expect(strip.className).toContain('bg-status-running/10')
@@ -82,6 +99,8 @@ describe('OperationResult dismissal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByText(OK.text)).toBeNull()
+    act(() => vi.advanceTimersByTime(5000))
     expect(onDismiss).toHaveBeenCalledTimes(1)
   })
 
@@ -111,5 +130,97 @@ describe('OperationResult dismissal', () => {
     })
     // 3s + re-render + 2s = the single 5s window elapsed: hidden.
     expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
+describe('OperationResult motion', () => {
+  it('keeps focus and the same entrance across unrelated renders, but enters for a new result', () => {
+    const { rerender } = render(<OperationResult status={OK} />)
+    const strip = screen.getByRole('status')
+    const close = screen.getByRole('button')
+    close.focus()
+    rerender(<OperationResult status={OK} context="Connection parameters" />)
+    expect(screen.getByRole('status')).toBe(strip)
+    expect(close).toHaveFocus()
+
+    rerender(<OperationResult status={{ ...OK }} />)
+    expect(screen.getByRole('status')).not.toBe(strip)
+    expect(screen.getByRole('status')).toHaveAttribute('data-state', 'open')
+  })
+
+  it('notifies at the deadline and retains only the inert visual until the animation finishes', async () => {
+    const first = vi.fn()
+    const latest = vi.fn()
+    const { rerender } = render(<OperationResult status={FAIL} onDismiss={first} />)
+    const strip = screen.getByRole('alert')
+    const close = screen.getByRole('button')
+    const exit = mockExit(strip)
+    act(() => vi.advanceTimersByTime(4000))
+    rerender(<OperationResult status={FAIL} onDismiss={latest} />)
+    act(() => vi.advanceTimersByTime(1000))
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledTimes(1)
+    expect(strip).toHaveAttribute('data-state', 'closed')
+    expect(strip).toHaveAttribute('inert')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(close).toBeDisabled()
+    fireEvent.click(close)
+    rerender(<OperationResult status={null} onDismiss={latest} />)
+    act(() => vi.advanceTimersByTime(1000))
+    expect(strip).toBeInTheDocument()
+    expect(exit.getAnimations).toHaveBeenCalledTimes(1)
+    await act(async () => exit.finish())
+    expect(strip).not.toBeInTheDocument()
+    expect(latest).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets an urgent replacement interrupt a parent-owned timeout without a stale completion', async () => {
+    const onDismiss = vi.fn()
+    const { rerender } = render(<OperationResult status={OK} autoDismissMs={0} />)
+    const strip = screen.getByRole('status')
+    const exit = mockExit(strip)
+    rerender(<OperationResult status={null} autoDismissMs={0} onDismiss={onDismiss} />)
+    expect(strip).toHaveAttribute('data-state', 'closed')
+    rerender(<OperationResult status={FAIL} onDismiss={onDismiss} />)
+    expect(strip).not.toBeInTheDocument()
+    const urgent = screen.getByRole('alert')
+    expect(urgent).toHaveTextContent(FAIL.text)
+    await act(async () => exit.finish())
+    expect(screen.getByRole('alert')).toBe(urgent)
+    expect(onDismiss).not.toHaveBeenCalled()
+  })
+
+  it('finishes manual dismissal on animation cancellation', async () => {
+    render(<OperationResult status={OK} />)
+    const strip = screen.getByRole('status')
+    const exit = mockExit(strip)
+    fireEvent.click(screen.getByRole('button'))
+    expect(strip).toHaveAttribute('data-state', 'closed')
+    await act(async () => exit.cancel())
+    expect(strip).not.toBeInTheDocument()
+  })
+
+  it('does not retain a cleared strip for transitions or an already finished entry', () => {
+    const { rerender } = render(<OperationResult status={OK} autoDismissMs={0} />)
+    const strip = screen.getByRole('status')
+    const finished = Promise.resolve()
+    Object.assign(strip, {
+      getAnimations: () => [
+        { transitionProperty: 'color', playState: 'running', finished },
+        { animationName: 'notice-in', playState: 'finished', finished },
+      ],
+    })
+    rerender(<OperationResult status={null} autoDismissMs={0} />)
+    expect(strip).not.toBeInTheDocument()
+  })
+
+  it('does not wait for animations with reduced motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    render(<OperationResult status={OK} />)
+    const strip = screen.getByRole('status')
+    const exit = mockExit(strip)
+    fireEvent.click(screen.getByRole('button'))
+    expect(strip).not.toBeInTheDocument()
+    expect(exit.getAnimations).not.toHaveBeenCalled()
   })
 })

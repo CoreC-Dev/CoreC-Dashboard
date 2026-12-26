@@ -45,7 +45,7 @@ const ConfirmCard: React.FC<{
       />
     )
   return (
-    <div className="mx-3 mb-2 rounded-xl border border-border bg-muted/40 px-3 py-2 space-y-2 max-h-[45dvh] overflow-y-auto [overflow-wrap:anywhere]">
+    <div className="banner-enter mx-3 mb-2 rounded-xl border border-border bg-muted/40 px-3 py-2 space-y-2 max-h-[45dvh] overflow-y-auto [overflow-wrap:anywhere]">
       <p className="text-xs font-medium" role="status">
         {t('assistant.confirm.title', { tool: pending.tool.name })}
       </p>
@@ -185,7 +185,7 @@ const Conversation: React.FC<{
       {error && (
         <p
           role="alert"
-          className="mx-3 mb-2 max-h-24 overflow-y-auto rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive [overflow-wrap:anywhere]"
+          className="banner-enter mx-3 mb-2 max-h-24 overflow-y-auto rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive [overflow-wrap:anywhere]"
         >
           {error}
         </p>
@@ -227,7 +227,7 @@ const Conversation: React.FC<{
         />
         {streaming ? (
           <Button variant="outline" size="icon" onClick={stop} aria-label={t('assistant.stop')}>
-            <Square className="w-4 h-4" />
+            <Square className="icon-morph w-4 h-4" />
           </Button>
         ) : (
           <Button
@@ -236,7 +236,7 @@ const Conversation: React.FC<{
             disabled={!text.trim() || Boolean(pending)}
             aria-label={t('assistant.send')}
           >
-            <Send className="w-4 h-4" />
+            <Send className="icon-morph w-4 h-4" />
           </Button>
         )}
       </footer>

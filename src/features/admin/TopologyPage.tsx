@@ -26,7 +26,7 @@ import { formatNumber, formatUptime } from '@/lib/utils'
  * aria-hidden; rotated 90° in the mobile stacked layout. */
 const FlowArrow: React.FC = () => (
   <div className="flex items-center justify-center" aria-hidden="true">
-    <div className="flex h-10 w-10 rotate-90 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-primary transition-transform md:rotate-0">
+    <div className="flex h-10 w-10 rotate-90 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-primary md:rotate-0">
       <ArrowRight className="h-5 w-5" />
     </div>
   </div>
@@ -187,9 +187,9 @@ export const TopologyPage: React.FC = () => {
               {/* Loading is not "no drivers" — the dashed empty state
                    renders only once the query has settled. */}
               {driversLoading && drivers.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-4">
-                  <img src="/logo-animated.svg" alt="CoreC" className="h-8 w-8" />
-                  <InlinePanelSkeleton rows={3} className="w-full p-0" />
+                <div role="status" aria-label={t('nav.drivers')}>
+                  <span className="sr-only">{t('common.loading')}</span>
+                  <InlinePanelSkeleton rows={3} className="w-full px-0" />
                 </div>
               ) : drivers.length === 0 ? (
                 <div className="p-3 rounded-lg border border-dashed text-xs text-muted-foreground text-center">
@@ -258,7 +258,7 @@ export const TopologyPage: React.FC = () => {
           {/* CoreC Engine Node */}
           <div className="shrink-0 flex flex-col items-center justify-center p-6 rounded-3xl squircle bg-primary/5 border-2 border-primary/30 shadow-xl glow-primary text-center max-w-xs w-full">
             <div className="w-12 h-12 rounded-lg bg-primary text-primary-foreground flex items-center justify-center mb-3 shadow-lg">
-              <Radio className="w-6 h-6 animate-pulse" />
+              <Radio className="w-6 h-6" />
             </div>
             <div className="font-bold text-base text-foreground">{nodeName}</div>
             <div className="text-xs text-primary font-mono font-medium mt-0.5">
@@ -291,9 +291,9 @@ export const TopologyPage: React.FC = () => {
 
             <div className="space-y-2">
               {transportsLoading && transports.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-4">
-                  <img src="/logo-animated.svg" alt="CoreC" className="h-8 w-8" />
-                  <InlinePanelSkeleton rows={3} className="w-full p-0" />
+                <div role="status" aria-label={t('nav.transports')}>
+                  <span className="sr-only">{t('common.loading')}</span>
+                  <InlinePanelSkeleton rows={3} className="w-full px-0" />
                 </div>
               ) : transports.length === 0 ? (
                 <div className="p-3 rounded-lg border border-dashed text-xs text-muted-foreground text-center">

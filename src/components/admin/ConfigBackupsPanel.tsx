@@ -213,15 +213,15 @@ function BackupDiff({ backup, close }: { backup: ConfigBackupInfo; close: () => 
         ) : current.isPending || content.isPending ? (
           <p role="status">{t('config.backupsDiffLoading')}</p>
         ) : lines.some((line) => line.type !== 'equal') ? (
-          <ScrollArea className="h-[50vh] rounded-lg border font-mono text-xs">
+          <ScrollArea className="disclosure-enter h-[50vh] rounded-lg border font-mono text-xs">
             {lines.map((line, index) => (
               <div
                 key={index}
                 className={`whitespace-pre-wrap break-all px-3 py-0.5 ${
                   line.type === 'added'
-                    ? 'diff-line-add bg-status-running/10 text-status-running'
+                    ? 'bg-status-running/10 text-status-running'
                     : line.type === 'removed'
-                      ? 'diff-line-remove bg-status-error/10 text-status-error'
+                      ? 'bg-status-error/10 text-status-error'
                       : 'text-muted-foreground'
                 }`}
               >

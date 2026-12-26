@@ -283,7 +283,7 @@ export const NodeConfigEditor: React.FC = () => {
                       key={meta.role}
                       htmlFor={`${id}-role-${meta.role}`}
                       className={cn(
-                        'flex flex-col gap-1 rounded-lg border p-2.5 cursor-pointer transition-all',
+                        'flex flex-col gap-1 rounded-lg border p-2.5 cursor-pointer transition-colors',
                         currentRole === meta.role
                           ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
                           : 'border-border hover:border-primary/40 hover:bg-accent/30',

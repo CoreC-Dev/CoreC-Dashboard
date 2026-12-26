@@ -52,7 +52,7 @@ function AuthExpiredOverlay({
   const canSubmit = secret.trim().length >= 8
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-4">
-      <div className="w-full min-w-0 max-w-md rounded-3xl squircle border border-border bg-card p-6 space-y-4 shadow-lg">
+      <div className="page-enter w-full min-w-0 max-w-md rounded-3xl squircle border border-border bg-card p-6 space-y-4 shadow-lg">
         <div className="space-y-1.5" role="alert">
           <h2 className="text-lg font-semibold text-status-error">
             {t('connection.authExpiredTitle')}
@@ -91,14 +91,14 @@ function AuthExpiredOverlay({
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="btn-ripple min-h-10 rounded-full border border-border bg-card px-5 text-sm font-semibold hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              className="pressable min-h-10 rounded-full border border-border bg-card px-5 text-sm font-semibold hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('connection.backToInstances')}
             </button>
             <button
               type="submit"
               disabled={!canSubmit}
-              className="btn-ripple btn-lime min-h-10 rounded-full px-5 text-sm font-semibold text-primary-foreground focus-visible:ring-2 disabled:opacity-50"
+              className="pressable btn-lime min-h-10 rounded-full px-5 text-sm font-semibold text-primary-foreground focus-visible:ring-2 disabled:opacity-50"
             >
               {t('connection.reconnect')}
             </button>

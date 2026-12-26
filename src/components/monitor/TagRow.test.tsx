@@ -120,6 +120,21 @@ describe('TagRow', () => {
     expect(screen.queryByText('just now')).toBeNull()
   })
 
+  it('only highlights a changed reading, not an initial snapshot, repeat or entire row', () => {
+    const view = render(row({ value: 2 }, 8))
+    view.rerender(row({ value: 2 }, 9))
+    expect(view.container.querySelector('.reading-highlight')).toBeNull()
+    view.rerender(row({ value: 3 }, 10))
+    const highlight = view.container.querySelector('.reading-highlight')
+    expect(highlight?.parentElement).toBe(screen.getByText('3').closest('td'))
+    view.rerender(row({ value: 3 }, 11))
+    expect(view.container.querySelector('.reading-highlight')).toBe(highlight)
+    expect(screen.queryByText('▲')).toBeNull()
+    view.rerender(row({ value: null }, 12))
+    expect(screen.getByText('No reading')).toBeTruthy()
+    expect(screen.queryByText('▼')).toBeNull()
+  })
+
   it('uses a neutral direction indicator and separate bad-quality label', () => {
     const view = render(row({ value: 50 }, 1))
     view.rerender(row({ value: 40, quality: 1 }, 2))

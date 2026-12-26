@@ -113,7 +113,7 @@ export const PprofDownloads: React.FC = () => {
           </Button>
         </CardHeader>
         {open && (
-          <CardContent className="p-4 pt-0">
+          <CardContent className="disclosure-enter p-4 pt-0">
             {pprofError && (
               <div className="mb-3 p-2.5 rounded-lg bg-status-error/10 border border-status-error/20 text-status-error text-xs flex items-start space-x-2">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />

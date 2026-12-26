@@ -115,8 +115,8 @@ export const AlertsPage: React.FC = () => {
 
       <AlertBriefingAction />
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 card-stagger">
-        <Card className="border-border bg-card card-enter">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Card className="border-border bg-card">
           <CardHeader className="p-4 pb-2">
             <CardDescription className="text-xs flex items-center justify-between">
               <span>{t('alerts.ruleAlertsCard')}</span>
@@ -135,7 +135,7 @@ export const AlertsPage: React.FC = () => {
           </CardContent>
         </Card>
 
-        <Card className="border-border bg-card card-enter">
+        <Card className="border-border bg-card">
           <CardHeader className="p-4 pb-2">
             <CardDescription className="text-xs flex items-center justify-between">
               <span>{t('alerts.deadLetterQueue')}</span>
@@ -152,7 +152,7 @@ export const AlertsPage: React.FC = () => {
           </CardContent>
         </Card>
 
-        <Card className="border-border bg-card card-enter">
+        <Card className="border-border bg-card">
           <CardHeader className="p-4 pb-2">
             <CardDescription className="text-xs flex items-center justify-between">
               <span>{t('alerts.alertRulesConfigured')}</span>
@@ -182,7 +182,7 @@ export const AlertsPage: React.FC = () => {
           </CardContent>
         </Card>
 
-        <Card className="border-border bg-card card-enter">
+        <Card className="border-border bg-card">
           <CardHeader className="p-4 pb-2">
             <CardDescription className="text-xs flex items-center justify-between">
               <span>{t('alerts.systemErrorStream')}</span>
@@ -217,7 +217,7 @@ export const AlertsPage: React.FC = () => {
         onRefresh={() => refetch()}
       />
 
-      <Card className="border-border bg-card card-enter">
+      <Card className="border-border bg-card">
         <CardHeader className="p-4 flex flex-row flex-wrap items-start justify-between gap-2">
           <div>
             <CardTitle className="text-sm font-semibold flex items-center space-x-2">

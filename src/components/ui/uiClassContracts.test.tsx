@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Paint-level UI contracts that jsdom cannot compute: the class strings that
 // carry the design tokens.
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -32,6 +32,40 @@ describe('Card continuous corners', () => {
   })
 })
 
+function Surface({ open }: { open: boolean }) {
+  return (
+    <>
+      <button type="button">Origin</button>
+      <button type="button">Next</button>
+      <Dialog open={open}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Settings</DialogTitle>
+          <input aria-label="Name" />
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+describe('Controlled dialog focus after exit', () => {
+  it('restores the opener without a Radix trigger, but never steals new focus', async () => {
+    const { rerender } = render(<Surface open={false} />)
+    const origin = screen.getByText('Origin')
+    const next = screen.getByText('Next')
+    origin.focus()
+    rerender(<Surface open />)
+    expect(screen.getByRole('textbox')).toHaveFocus()
+    rerender(<Surface open={false} />)
+    await waitFor(() => expect(origin).toHaveFocus())
+    rerender(<Surface open />)
+    rerender(<Surface open={false} />)
+    next.focus()
+    // Radix dispatches close autofocus after unmount.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(next).toHaveFocus()
+  })
+})
+
 describe('DialogContent viewport clamp', () => {
   // The content element must clamp to the viewport and scroll its own
   // overflow; overflow-y-auto only shows a scrollbar when content actually
@@ -45,7 +79,7 @@ describe('DialogContent viewport clamp', () => {
       </Dialog>,
     )
     const content = screen.getByRole('dialog')
-    expect(content.className).toContain('max-h-[calc(100vh-2rem)]')
+    expect(content.className).toContain('max-h-[calc(100dvh-2rem)]')
     expect(content.className).toContain('overflow-y-auto')
   })
 })

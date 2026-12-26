@@ -2,7 +2,7 @@ import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
 import type { VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { buttonVariants } from '@/components/ui/button'
-import { DialogScopeLabel } from '@/components/ui/dialog-scope'
+import { DialogScopeLabel, useDialogFocus } from '@/components/ui/dialog-scope'
 import { cn } from '@/lib/cn'
 
 const AlertDialog = AlertDialogPrimitive.Root
@@ -16,7 +16,7 @@ const AlertDialogOverlay = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Overlay>
 >(({ className, ...props }, ref) => (
   <AlertDialogPrimitive.Overlay
-    className={cn('fixed inset-0 z-50 bg-black/40 backdrop-blur-sm overlay-motion', className)}
+    className={cn('fixed inset-0 z-50 bg-black/45 overlay-motion', className)}
     {...props}
     ref={ref}
   />
@@ -26,23 +26,27 @@ AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName
 const AlertDialogContent = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
-  <AlertDialogPortal>
-    <AlertDialogOverlay />
-    <AlertDialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        'fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] sm:w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-5 sm:p-6 shadow-[var(--shadow-panel)] squircle dialog-motion sm:rounded-3xl',
-        'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain scroll-pt-14 grid-cols-1 [overflow-wrap:anywhere]',
-        className,
-      )}
-      {...props}
-    >
-      <DialogScopeLabel sticky />
-      {children}
-    </AlertDialogPrimitive.Content>
-  </AlertDialogPortal>
-))
+>(({ className, children, ...props }, ref) => {
+  const focus = useDialogFocus(props)
+  return (
+    <AlertDialogPortal>
+      <AlertDialogOverlay />
+      <AlertDialogPrimitive.Content
+        ref={ref}
+        className={cn(
+          'fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] sm:w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-5 sm:p-6 shadow-[var(--shadow-panel)] squircle dialog-motion sm:rounded-3xl',
+          'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain scroll-pt-14 grid-cols-1 [overflow-wrap:anywhere]',
+          className,
+        )}
+        {...props}
+        {...focus}
+      >
+        <DialogScopeLabel sticky />
+        {children}
+      </AlertDialogPrimitive.Content>
+    </AlertDialogPortal>
+  )
+})
 AlertDialogContent.displayName = AlertDialogPrimitive.Content.displayName
 
 const AlertDialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (

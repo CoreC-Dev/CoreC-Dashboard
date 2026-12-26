@@ -56,10 +56,7 @@ export const StreamStatusBadge: React.FC = () => {
       role="status"
       title={t(tone.labelKey)}
       aria-label={t(tone.labelKey)}
-      className={cn(
-        'self-center w-2.5 h-2.5 rounded-full shrink-0 transition-colors duration-300',
-        tone.dot,
-      )}
+      className={cn('self-center w-2.5 h-2.5 rounded-full shrink-0 transition-colors', tone.dot)}
     />
   )
 }

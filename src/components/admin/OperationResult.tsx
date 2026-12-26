@@ -1,29 +1,18 @@
-/**
- * OperationResult — the shared transient feedback strip.
- *
- * Success green / error red, an optional context label naming WHICH
- * operation produced it, a 5s auto-fade, and a manual close.
- *
- * Dismissal is local: the strip hides itself after the fade
- * or on close, keyed on the status OBJECT's identity — every producer
- * (useEntityEditConfig, useStatusMessage consumers…) sets a fresh object
- * per operation, so repeating the operation re-shows the strip while
- * plain re-renders never restart the timer. Parents that want their state
- * cleared too can pass onDismiss.
- */
 import { AlertCircle, CheckCircle2, X } from 'lucide-react'
 import type React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useFeedbackMotion } from '@/hooks/useFeedbackMotion'
 import { cn } from '@/lib/cn'
 
+/** Each fresh status object represents one operation, even when its text repeats. */
 export interface OperationResultStatus {
   type: 'success' | 'error'
   text: string
 }
 
 interface OperationResultProps {
-  /** Current operation outcome; null renders nothing. */
+  /** Current operation outcome; null closes the strip. */
   status: OperationResultStatus | null
   /**
    * Operation context: a short label naming the operation — e.g.
@@ -33,7 +22,7 @@ interface OperationResultProps {
   context?: React.ReactNode
   /** ms before the strip auto-fades; 0 disables the auto-fade. Default 5000. */
   autoDismissMs?: number
-  /** Optional parent-state clear, called when the strip hides (fade or X). */
+  /** Called once at the local dismissal deadline or on close, before any visual exit. */
   onDismiss?: () => void
 }
 
@@ -46,38 +35,37 @@ export const OperationResult: React.FC<OperationResultProps> = ({
   onDismiss,
 }) => {
   const { t } = useTranslation()
-  // The status object this strip has locally hidden (faded / closed).
-  // Keyed on identity, not text: a NEW object — even with identical text,
-  // i.e. the operator re-ran the same operation — shows again.
   const [hiddenFor, setHiddenFor] = useState<OperationResultStatus | null>(null)
-  const onDismissRef = useRef(onDismiss)
-  onDismissRef.current = onDismiss
-
-  useEffect(() => {
-    if (!status) return
-    // A new message object resets any previous local hide.
-    setHiddenFor((prev) => (prev === status ? prev : null))
-    if (autoDismissMs <= 0) return
-    const id = window.setTimeout(() => {
-      setHiddenFor(status)
-      onDismissRef.current?.()
-    }, autoDismissMs)
-    return () => window.clearTimeout(id)
-  }, [status, autoDismissMs])
-
-  if (!status || hiddenFor === status) return null
-
-  const isError = status.type === 'error'
-  const hide = () => {
-    setHiddenFor(status)
-    onDismissRef.current?.()
+  const visible = status === hiddenFor ? null : status
+  const [strip, setStrip] = useState({ status: visible, key: 0 })
+  if (hiddenFor && hiddenFor !== status) setHiddenFor(null)
+  if (visible && visible !== strip.status) {
+    setStrip({ status: visible, key: strip.key + 1 })
   }
+
+  const motion = useFeedbackMotion(!!visible, () => setStrip({ ...strip, status: null }))
+  const hide = () => {
+    if (!visible) return
+    setHiddenFor(visible)
+    onDismiss?.()
+  }
+  const onTimeout = useEffectEvent(hide)
+  useLayoutEffect(() => {
+    if (!visible || autoDismissMs <= 0) return
+    const id = window.setTimeout(() => onTimeout(), autoDismissMs)
+    return () => window.clearTimeout(id)
+  }, [visible, autoDismissMs])
+
+  if (!strip.status) return null
+  const isError = strip.status.type === 'error'
 
   return (
     <div
+      key={strip.key}
+      {...motion}
       role={isError ? 'alert' : 'status'}
       className={cn(
-        'flex items-center gap-2 rounded-lg border p-3 text-xs',
+        'notice-motion flex items-center gap-2 rounded-lg border p-3 text-xs',
         isError
           ? 'border-status-error/20 bg-status-error/10 text-status-error'
           : 'border-status-running/20 bg-status-running/10 text-status-running',
@@ -96,9 +84,10 @@ export const OperationResult: React.FC<OperationResultProps> = ({
           </span>
         </span>
       )}
-      <span className="break-all flex-1">{status.text}</span>
+      <span className="break-all flex-1">{strip.status.text}</span>
       <button
         type="button"
+        disabled={!visible}
         aria-label={t('common.close')}
         onClick={hide}
         className="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
