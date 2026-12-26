@@ -5,8 +5,7 @@
 // a blank password is OMITTED from the generated YAML so the apply merge
 // keeps the server's stored value.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { act } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TransportDetailPage } from '@/features/admin/TransportDetailPage'
@@ -45,6 +44,7 @@ vi.mock('@/api/endpoints', () => ({
         '',
       ].join('\n'),
     ),
+  validateConfigs: vi.fn().mockResolvedValue({ valid: true, env_materialization: false }),
   updateConfigs: vi.fn().mockResolvedValue(undefined),
 }))
 

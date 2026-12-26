@@ -1,3 +1,4 @@
+import { patchConfigSource } from '@/lib/configDraftYaml'
 import {
   dumpConfigYaml,
   findDerivedTag,
@@ -40,15 +41,17 @@ export function createGetterSlice(
 ): GetterSlice {
   return {
     getWorkingYaml: () => {
-      const { workingConfig } = get()
+      const { workingConfig, savedYaml } = get()
       if (!workingConfig) return null
-      return dumpConfigYaml(workingConfig)
+      return savedYaml == null
+        ? dumpConfigYaml(workingConfig)
+        : patchConfigSource(savedYaml, workingConfig)
     },
 
     getSavedYaml: () => {
-      const { savedConfig } = get()
+      const { savedConfig, savedYaml } = get()
       if (!savedConfig) return null
-      return dumpConfigYaml(savedConfig)
+      return savedYaml ?? dumpConfigYaml(savedConfig)
     },
 
     findDriver: (name: string) => {

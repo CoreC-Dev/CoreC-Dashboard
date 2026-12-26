@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // Regression: the driver/transport detail pages' quick-edit reload
 // button must open the shared ConfigApplyConfirmationDialog (the SAME gate
-// as the list pages) before any PUT /configs fires — zero requests before
-// an explicit confirm, verbatim error kept in-dialog on failure.
+// as the list pages) before any PUT /configs fires — validation on preview,
+// no write before explicit confirmation, verbatim error kept in-dialog on failure.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -17,6 +17,7 @@ import { useConnectionStore } from '@/stores/connectionStore'
 vi.setConfig({ testTimeout: 15_000 })
 
 vi.mock('@/api/endpoints', () => ({
+  getRules: vi.fn().mockResolvedValue({ rules: [] }),
   getDriver: vi.fn().mockResolvedValue({
     name: 'plc1',
     type: 'modbus-tcp',
@@ -28,7 +29,12 @@ vi.mock('@/api/endpoints', () => ({
     error_count: 0,
     reconnect_count: 0,
   }),
-  getDriverTags: vi.fn().mockResolvedValue({ tags: null }),
+  getTagSnapshot: vi.fn().mockResolvedValue({
+    scope: { driver: 'plc1' },
+    complete: true,
+    startedAt: 0,
+    points: [],
+  }),
   getTransport: vi.fn().mockResolvedValue({
     name: 'mqtt-out',
     type: 'mqtt',
@@ -40,6 +46,7 @@ vi.mock('@/api/endpoints', () => ({
     queue_size: 0,
     dropped_commands: 0,
   }),
+  validateConfigs: vi.fn().mockResolvedValue({ valid: true, env_materialization: false }),
   updateConfigs: vi.fn().mockResolvedValue(undefined),
   getConfigsRaw: vi
     .fn()
@@ -122,9 +129,13 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     })
 
     // The SHARED apply dialog opens — with the engine-suspend warning and
-    // the YAML diff — and nothing has been sent yet.
+    // the YAML diff — and only the read-only check has been sent.
     expect(await screen.findByText('Apply Configuration Changes')).toBeTruthy()
-    expect(screen.getByText(/suspends the ENTIRE engine/)).toBeTruthy()
+    expect(screen.getByText(/pauses data collection/)).toBeTruthy()
+    expect(api.validateConfigs).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('10.0.0.99'),
+      undefined,
+    )
     expect(api.updateConfigs).not.toHaveBeenCalled()
 
     // Diff shows the edited value on the "after" side.
@@ -174,6 +185,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     expect(screen.getByDisplayValue('10.0.0.99')).toBe(host)
     fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
     const confirm = await screen.findByRole('button', { name: 'Confirm & hot-reload' })
+    await waitFor(() => expect(confirm).toBeEnabled())
     fireEvent.click(confirm)
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toMatch(/latest server configuration/),
@@ -219,7 +231,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     })
 
     // The dialog stays open and surfaces the server error in place.
-    expect(await screen.findByText(/Apply failed — the config was not reloaded:/)).toBeTruthy()
+    expect(await screen.findByText(/Check the server state before trying again:/)).toBeTruthy()
     expect(screen.getAllByText('engine busy').length).toBeGreaterThan(0)
     expect(screen.queryByText('Apply Configuration Changes')).toBeTruthy()
 
@@ -241,7 +253,7 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     })
 
     expect(await screen.findByText('Apply Configuration Changes')).toBeTruthy()
-    expect(screen.getByText(/suspends the ENTIRE engine/)).toBeTruthy()
+    expect(screen.getByText(/pauses data collection/)).toBeTruthy()
     expect(api.updateConfigs).not.toHaveBeenCalled()
 
     // Cancel closes the dialog without any PUT.

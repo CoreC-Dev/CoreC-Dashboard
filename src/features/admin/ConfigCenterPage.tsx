@@ -12,6 +12,7 @@ import {
   YamlFormBridgeButtons,
 } from '@/components/admin/ConfigCenterParts'
 import { ChangeHistoryCard, DiffPreview, YamlEditorCard } from '@/components/admin/ConfigCenterYaml'
+import { ConfigReceiptPanel } from '@/components/admin/ConfigReceiptPanel'
 import { EventLogTerminal } from '@/components/admin/EventLogTerminal'
 import {
   AlertDialog,
@@ -25,8 +26,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { ConfigApplyConfirmationDialog } from '@/components/wizard/ConfigApplyConfirmationDialog'
-import { DiscardChangesDialog } from '@/components/wizard/DiscardChangesDialog'
-import { UnsavedChangesBanner } from '@/components/wizard/UnsavedChangesBanner'
 import { ValidationBanner } from '@/components/wizard/ValidationBanner'
 import { DerivedTagsEditor } from '@/features/admin/DerivedTagsEditor'
 import { GlobalConfigEditor } from '@/features/admin/GlobalConfigEditor'
@@ -63,8 +62,13 @@ export const ConfigCenterPage: React.FC = () => {
     hasValidationErrors,
     applyDialogProps,
     openApplyDialog,
-    revertWorkingConfig,
-    getSavedYaml,
+    discardForm,
+    discardAll,
+    editorDirty,
+    staleDraft,
+    clearHistory,
+    pendingKind,
+    bridgeDiff,
     seedLoadFailed,
     retrySeed,
     mode,
@@ -103,12 +107,7 @@ export const ConfigCenterPage: React.FC = () => {
     handleDryRunValidate,
     handleRestore,
     yamlApplying,
-    yamlApplyOpen,
-    setYamlApplyOpen,
-    yamlApplyError,
-    yamlConflict,
-    yamlApplyWarnings,
-    handleYamlApplyConfirm,
+    yamlDialogProps,
   } = useConfigCenter()
 
   return (
@@ -151,6 +150,12 @@ export const ConfigCenterPage: React.FC = () => {
       </div>
 
       <StatusMessageView statusMsg={statusMsg} />
+      <ConfigReceiptPanel />
+      {staleDraft && (
+        <p role="alert" className="text-sm text-status-warning">
+          {t('config.draftStale')}
+        </p>
+      )}
 
       {/* The server config failed to load: creating or applying now
            could wipe a running config we have never seen. The store blocks
@@ -181,7 +186,10 @@ export const ConfigCenterPage: React.FC = () => {
            goes through the auto-dismissing status strip; warnings and server
            rejections must stay readable here. */}
       {dryRunResult && (
-        <div className="space-y-2">
+        <div
+          role={dryRunResult.outcome === 'valid-with-warnings' ? 'status' : 'alert'}
+          className="space-y-2"
+        >
           {dryRunResult.outcome === 'valid-with-warnings' && (
             <>
               <div className="rounded-md border border-status-running/20 bg-status-running/10 p-3 text-xs text-status-running flex items-center gap-2">
@@ -218,20 +226,35 @@ export const ConfigCenterPage: React.FC = () => {
         </div>
       )}
 
-      {/* Dirty + validation banners — pending form edits stay visible while
-           working in YAML view. */}
-      <UnsavedChangesBanner
-        dirty={configDirty}
-        unsavedChangesLabel={
-          mode === 'yaml'
-            ? `${t('config.unsavedChanges')} ${t('configCenter.editedInFormView')}`
-            : t('config.unsavedChanges')
-        }
-        applyChangesLabel={t('config.applyChanges')}
-        hasValidationErrors={hasValidationErrors}
-        onApply={() => openApplyDialog()}
-        onDiscard={revertWorkingConfig}
-      />
+      {(editorDirty || configDirty) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 p-3 text-xs">
+          <div className="space-y-1">
+            <p className="font-semibold">
+              {[configDirty && t('config.formDraft'), editorDirty && t('config.yamlDraft')]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            <p>{t('config.draftMemory')}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {configDirty && (
+              <>
+                <Button variant="outline" size="sm" onClick={discardForm}>
+                  {t('config.discardForm')}
+                </Button>
+                <Button size="sm" disabled={hasValidationErrors} onClick={openApplyDialog}>
+                  {t('config.applyForm')}
+                </Button>
+              </>
+            )}
+            {editorDirty && (
+              <Button variant="outline" size="sm" onClick={discardAll}>
+                {t('config.discardAll')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       <ValidationBanner />
 
       {mode === 'form' ? (
@@ -265,8 +288,6 @@ export const ConfigCenterPage: React.FC = () => {
           <RuleGroupEditor />
 
           <DerivedTagsEditor />
-
-          <ConfigApplyConfirmationDialog {...applyDialogProps} />
         </div>
       ) : (
         <div className="space-y-5">
@@ -282,37 +303,39 @@ export const ConfigCenterPage: React.FC = () => {
         </div>
       )}
 
-      {/* Server-side backups — restore timeline persisted by CoreC itself.
-          Sits next to the local ChangeHistoryCard: both are rollback
-          surfaces, but these survive browser resets and are taken by the
-          server on every reload, not only on Dashboard submissions. */}
+      {/* Server backups and in-memory submissions are independent. */}
       <ConfigBackupsPanel />
 
-      <ChangeHistoryCard history={history} onRestore={handleRestore} />
+      <ChangeHistoryCard history={history} onRestore={handleRestore} onClear={clearHistory} />
+      <ConfigApplyConfirmationDialog {...applyDialogProps} />
+      <ConfigApplyConfirmationDialog {...yamlDialogProps} />
 
-      {/* YAML-mode apply confirmation — safety gate before PUT /configs
-          from the Monaco editor's "Hot Reload" button. Shows a diff
-          against the last saved YAML and requires explicit confirmation. */}
-      <ConfigApplyConfirmationDialog
-        open={yamlApplyOpen}
-        onOpenChange={(v) => !yamlApplying && setYamlApplyOpen(v)}
-        conflict={yamlConflict.active}
-        beforeYaml={yamlConflict.yaml ?? getSavedYaml()}
-        afterYaml={yamlContent}
-        applying={yamlApplying}
-        onConfirm={handleYamlApplyConfirm}
-        validationWarnings={yamlApplyWarnings}
-        applyError={yamlApplyError ?? undefined}
-      />
-
-      {/* Loading from the server, a template or a file replaces both sides wholesale;
-           when unapplied edits exist the operator confirms the discard first
-           (same DiscardChangesDialog as the banner's Discard button). */}
-      <DiscardChangesDialog
-        open={loadConfirmOpen}
-        onOpenChange={(v) => !v && cancelPendingLoad()}
-        onConfirm={confirmPendingLoad}
-      />
+      <AlertDialog open={loadConfirmOpen} onOpenChange={(open) => !open && cancelPendingLoad()}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingKind === 'form' ? t('config.discardForm') : t('config.discardAll')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingKind === 'form'
+                ? t('config.discardFormDesc')
+                : pendingKind === 'all'
+                  ? t('config.discardAllDesc')
+                  : t('config.replaceDraftDesc')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={confirmPendingLoad}>
+              {pendingKind === 'form'
+                ? t('config.discardForm')
+                : pendingKind === 'all'
+                  ? t('config.discardAll')
+                  : t('config.replaceDraft')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Hot-reload acknowledgement when the editor content does
            not include the form side's unapplied edits. */}
@@ -339,11 +362,19 @@ export const ConfigCenterPage: React.FC = () => {
       {/* Mode-switch bridge: the form side and the YAML editor
            diverged; the operator picks which side to keep before switching. */}
       <AlertDialog open={bridgeTarget !== null} onOpenChange={(v) => !v && bridgeCancel()}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('configCenter.bridgeTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('configCenter.bridgeDesc')}</AlertDialogDescription>
           </AlertDialogHeader>
+          <pre className="max-h-[40dvh] overflow-auto whitespace-pre-wrap break-all rounded border p-2 text-xs">
+            {bridgeDiff.map((line, index) => (
+              <span className="block" key={index}>
+                {line.type === 'added' ? '+ ' : line.type === 'removed' ? '− ' : '  '}
+                {line.text}
+              </span>
+            ))}
+          </pre>
           <AlertDialogFooter className="gap-2 sm:flex-col sm:items-stretch">
             <AlertDialogAction className="h-8 text-xs" onClick={bridgeImport}>
               {t('configCenter.bridgeImport')}

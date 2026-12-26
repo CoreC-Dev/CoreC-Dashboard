@@ -1,10 +1,10 @@
 import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useConfigSnapshot, useUpdateConfig } from '@/api/hooks'
-import { isConfigConflict, useConfigConflict } from '@/hooks/useConfigConflict'
+import { useConfigSnapshot } from '@/api/hooks'
+import { useConfigPut } from '@/hooks/useConfigPut'
 import { parseConfigYaml } from '@/lib/configYaml'
-import { useConfigHistoryStore } from '@/stores/configHistoryStore'
+import { useConfigStore } from '@/stores/configStore'
 import type { CoreCConfig } from '@/types/config'
 
 /**
@@ -43,8 +43,6 @@ interface UseEntityEditConfigOptions<TField extends { key: string; kind?: string
   ) => string
   /** i18n key for the success message. */
   successKey: string
-  /** i18n key for the failure message fallback. */
-  failureKey: string
 }
 
 /** State managed by useEntityEditConfig — passed to EntityEditConfigCard as a single prop. */
@@ -58,12 +56,7 @@ export interface EntityEditConfigState {
   previewYaml: string
   applyYaml: string
   statusMsg: { type: 'success' | 'error'; text: string } | null
-  /**
-   * Hot-reload the apply YAML via PUT /configs. Resolves to whether the
-   * reload succeeded so the caller's confirmation dialog (detail
-   * pages wrap this behind ConfigApplyConfirmationDialog) can stay open
-   * on failure.
-   */
+  /** Stage a preview. Only the confirmation dialog can perform the reload. */
   handleReload: () => Promise<boolean>
   /** Verbatim error of the last failed reload — surfaced inside the confirmation dialog. */
   reloadError: string | null
@@ -73,14 +66,10 @@ export interface EntityEditConfigState {
 export function useEntityEditConfig<TField extends { key: string; kind?: string }>(
   options: UseEntityEditConfigOptions<TField>,
 ) {
-  const { fields, prefillValues, buildPreviewYaml, buildApplyYaml, successKey, failureKey } =
-    options
+  const { fields, prefillValues, buildPreviewYaml, buildApplyYaml, successKey } = options
 
   const { t } = useTranslation()
-  const updateConfig = useUpdateConfig()
-  const addSnapshot = useConfigHistoryStore((s) => s.addSnapshot)
   const { data: snapshot } = useConfigSnapshot()
-  const conflict = useConfigConflict(updateConfig)
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<{
     entity: string
@@ -93,9 +82,7 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   )
-  // Last failed reload's message, kept separately so the confirmation dialog
-  // can render it in place (applyError slot) while statusMsg feeds the card.
-  const [reloadError, setReloadError] = useState<string | null>(null)
+  const [previewEntity, setPreviewEntity] = useState<string>()
   // The fields and the full-document merge must come from the same snapshot.
   const { filled, secretSavedKeys } = useMemo(() => {
     const saved = new Set<string>()
@@ -142,29 +129,32 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
     }))
   }
 
-  const handleReload = async () => {
-    if (conflict.active || updateConfig.isPending) return false
-    if (!baseline || !applyYaml) {
-      setReloadError(t('configCenter.applyBlockedSeed'))
-      return false
-    }
-    setStatusMsg(null)
-    setReloadError(null)
-    try {
-      const etag = await updateConfig.mutateAsync({ payload: applyYaml, ifMatch: baseline.etag })
+  const { dialogProps, setOpen: setPreviewOpen } = useConfigPut({
+    source: 'entity',
+    beforeYaml: rawYaml ?? null,
+    afterYaml: applyYaml,
+    etag: baseline?.etag,
+    blocked: previewEntity !== options.entityName,
+    onApplied: (yaml, etag, receipt) => {
       setDraft((prev) =>
-        prev === draft ? { entity: options.entityName, baseline: { yaml: applyYaml, etag } } : prev,
+        prev === draft ? { entity: options.entityName, baseline: { yaml, etag } } : prev,
       )
-      addSnapshot(applyYaml)
-      setStatusMsg({ type: 'success', text: t(successKey) })
-      return true
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : ''
-      const text = isConfigConflict(err) ? t('configCenter.conflict') : msg || t(failureKey)
-      setReloadError(text)
-      setStatusMsg({ type: 'error', text })
-      return false
-    }
+      const syncError = useConfigStore.getState().markSavedFromYaml(yaml, etag)
+      const unsaved = receipt?.persistence === 'failed' || receipt?.persistence === 'no-path'
+      setStatusMsg(
+        unsaved
+          ? { type: 'error', text: t('configReceipt.unsaved') }
+          : syncError
+            ? { type: 'error', text: t('configCenter.applySyncFailed', { error: syncError }) }
+            : { type: 'success', text: t(successKey) },
+      )
+    },
+  })
+  const handleReload = async () => {
+    setStatusMsg(null)
+    setPreviewEntity(options.entityName)
+    setPreviewOpen(true)
+    return false
   }
 
   return {
@@ -177,9 +167,8 @@ export function useEntityEditConfig<TField extends { key: string; kind?: string 
     applyYaml,
     statusMsg,
     handleReload,
-    reloadError: conflict.active ? conflict.message : reloadError,
-    conflict: conflict.active,
-    beforeYaml: conflict.yaml ?? rawYaml ?? null,
-    isReloading: updateConfig.isPending,
+    dialogProps,
+    reloadError: dialogProps.applyError ?? null,
+    isReloading: dialogProps.applying,
   }
 }

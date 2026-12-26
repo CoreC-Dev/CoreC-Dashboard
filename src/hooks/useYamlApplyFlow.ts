@@ -19,22 +19,22 @@
  */
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ApiError } from '@/api/client'
-import { useUpdateConfig, useValidateConfig } from '@/api/hooks'
 import type { ConfigMode } from '@/hooks/useConfigCenter'
-import { isConfigConflict, useConfigConflict } from '@/hooks/useConfigConflict'
+import { useConfigPut } from '@/hooks/useConfigPut'
 import type { StatusMessage } from '@/hooks/useStatusMessage'
 import { yamlDiffersFromConfig } from '@/lib/configYaml'
-import { useConfigHistoryStore } from '@/stores/configHistoryStore'
+import { useConfigDraftStore } from '@/stores/configDraftStore'
 import { isSeedBlocked, useConfigStore } from '@/stores/configStore'
 
 interface YamlApplyFlowOptions {
   /** Current Monaco editor content (the YAML that would be PUT). */
   yamlContent: string
   /** Null until the editor has a known server snapshot (possibly unversioned). */
-  baseline: { etag?: string } | null
+  baseline: { yaml: string; etag?: string } | null
   /** Setter for the editor content (used by the bridge "keep form" choice). */
   setYamlContent: (yaml: string) => void
+  /** Decides whether a view switch is lossless using the last common draft. */
+  bridgeAction: () => 'keep' | 'import' | 'sync' | 'choose'
   /** Current editing mode. */
   mode: ConfigMode
   /** Raw mode setter (bridge switches only after the user picked a side). */
@@ -52,18 +52,39 @@ interface YamlApplyFlowOptions {
 export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
   const { yamlContent, setYamlContent, mode, setMode, loadFromYaml, getWorkingYaml } = options
   const { t } = useTranslation()
-  const updateMutation = useUpdateConfig()
-  const conflict = useConfigConflict(updateMutation)
-  const validateConfig = useValidateConfig()
-  const addSnapshot = useConfigHistoryStore((s) => s.addSnapshot)
-  const markSavedFromYaml = useConfigStore((s) => s.markSavedFromYaml)
-
-  const [yamlApplyOpen, setYamlApplyOpen] = useState(false)
-  const [yamlApplyError, setYamlApplyError] = useState<string | null>(null)
-  // Server dry-run state: validating flag + warnings to surface in the
-  // apply dialog alongside the local zod warnings.
-  const [serverValidating, setServerValidating] = useState(false)
-  const [yamlApplyWarnings, setYamlApplyWarnings] = useState<string[] | null>(null)
+  const {
+    updateMutation,
+    dialogProps: yamlDialogProps,
+    setOpen: setYamlApplyOpen,
+    conflict,
+  } = useConfigPut({
+    source: 'yaml',
+    beforeYaml: options.baseline?.yaml ?? null,
+    afterYaml: yamlContent,
+    etag: options.baseline?.etag,
+    blocked: useConfigStore(isSeedBlocked),
+    isCurrent: () => {
+      const draft = useConfigDraftStore.getState()
+      return (
+        !!options.baseline &&
+        draft.baseline === options.baseline &&
+        draft.yaml === yamlContent &&
+        !isSeedBlocked(useConfigStore.getState())
+      )
+    },
+    onApplied: (yaml, etag, receipt) => {
+      const syncErr = useConfigStore.getState().markSavedFromYaml(yaml, etag)
+      const unsaved = receipt?.persistence === 'failed' || receipt?.persistence === 'no-path'
+      options.setStatusMsg(
+        syncErr
+          ? { type: 'error', text: t('configCenter.applySyncFailed', { error: syncErr }) }
+          : unsaved
+            ? { type: 'error', text: t('configReceipt.unsaved') }
+            : { type: 'success', text: t('config.reloadSuccess') },
+      )
+      options.onApplied(yaml, etag)
+    },
+  })
   // `bridgeTarget` holds the mode the user tried to switch to while form and
   // YAML had diverged (3-way dialog: import / overwrite / cancel).
   // `applyGuardOpen` gates hot reload when the editor content does not
@@ -71,24 +92,22 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
   const [bridgeTarget, setBridgeTarget] = useState<ConfigMode | null>(null)
   const [applyGuardOpen, setApplyGuardOpen] = useState(false)
 
-  // The form view edits configStore.workingConfig; the YAML view edits the
-  // raw `yamlContent` string — two manually bridged states. Evaluated on
-  // demand (mode switch / hot reload click), never per keystroke.
-  const yamlDiffersFromForm = (): boolean =>
-    yamlDiffersFromConfig(yamlContent, useConfigStore.getState().workingConfig)
+  const yamlDiffersFromForm = (): boolean => {
+    const { dirty, workingConfig } = useConfigStore.getState()
+    return dirty && yamlDiffersFromConfig(yamlContent, workingConfig)
+  }
 
-  // ModeSwitcher entry point. Switching views with diverged content
-  // asks the user to pick a side.
+  // Both the view tabs and the explicit synchronization buttons use this gate.
   const requestModeSwitch = (next: ConfigMode) => {
     if (next === mode) return
-    if (yamlDiffersFromForm()) setBridgeTarget(next)
+    const action = options.bridgeAction()
+    if (action === 'choose') setBridgeTarget(next)
+    else if (action === 'import' && next === 'form') importEditor(next)
+    else if (action === 'sync' && next === 'yaml') syncForm(next)
     else setMode(next)
   }
 
-  // Bridge choice: keep the YAML — parse the editor text into the form side
-  // (semantics of the manual "Import YAML → Form" button), then switch.
-  const bridgeImport = () => {
-    const target = bridgeTarget
+  const importEditor = (target: ConfigMode | null) => {
     setBridgeTarget(null)
     const err = loadFromYaml(yamlContent)
     if (err) {
@@ -99,10 +118,7 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
     if (target) setMode(target)
   }
 
-  // Bridge choice: keep the form — dump the working config into the editor
-  // (semantics of the manual "View as YAML" button), then switch.
-  const bridgeOverwrite = () => {
-    const target = bridgeTarget
+  const syncForm = (target: ConfigMode | null) => {
     setBridgeTarget(null)
     const yaml = getWorkingYaml()
     if (!yaml) {
@@ -113,11 +129,12 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
     if (target) setMode(target)
   }
 
+  const bridgeImport = () => importEditor(bridgeTarget)
+  const bridgeOverwrite = () => syncForm(bridgeTarget)
   const bridgeCancel = () => setBridgeTarget(null)
 
   const handleHotReload = () => {
-    updateMutation.reset()
-    setYamlApplyError(null)
+    if (updateMutation.isPending) return
     // Never offer the hot-reload path while the server config is
     // unknown: the PUT would replace a config we could never show a diff
     // for (the editor would still hold DEFAULT_SAMPLE_YAML).
@@ -141,78 +158,16 @@ export function useYamlApplyFlow(options: YamlApplyFlowOptions) {
 
   const applyGuardCancel = () => setApplyGuardOpen(false)
 
-  const handleYamlApplyConfirm = async () => {
-    // Belt-and-braces: the entry guard above should have blocked this
-    // path already, but the confirm handler must never PUT against an
-    // unknown server config either.
-    if (conflict.active || serverValidating || updateMutation.isPending) return
-    if (!options.baseline || isSeedBlocked(useConfigStore.getState())) {
-      setYamlApplyError(t('configCenter.applyBlockedSeed'))
-      return
-    }
-    options.setStatusMsg(null)
-    setYamlApplyError(null)
-    // Server-side dry-run before the destructive PUT:
-    // { valid: false } blocks the PUT with the server message; warnings
-    // surface in the dialog; 404/501 (endpoint unavailable) proceeds,
-    // and any other transport error blocks.
-    setServerValidating(true)
-    try {
-      const res = await validateConfig.mutateAsync(yamlContent)
-      if (!res.valid) {
-        setYamlApplyError(res.error || t('configCenter.serverValidateFailed', { error: '' }))
-        return
-      }
-      setYamlApplyWarnings(res.warnings?.length ? res.warnings : null)
-    } catch (err: unknown) {
-      if (!(err instanceof ApiError && (err.status === 404 || err.status === 501))) {
-        const msg = err instanceof Error ? err.message : String(err)
-        setYamlApplyError(msg || t('config.dryRunFailed', { error: msg }))
-        return
-      }
-    } finally {
-      setServerValidating(false)
-    }
-    try {
-      const etag = await updateMutation.mutateAsync({
-        payload: yamlContent,
-        ifMatch: options.baseline.etag,
-      })
-      addSnapshot(yamlContent)
-      setYamlApplyOpen(false)
-      // Record what the SERVER actually accepted as the saved baseline.
-      // Divergent edits stay pending (dirty).
-      const syncErr = markSavedFromYaml(yamlContent, etag)
-      if (syncErr) {
-        options.setStatusMsg({
-          type: 'error',
-          text: t('configCenter.applySyncFailed', { error: syncErr }),
-        })
-      } else {
-        options.setStatusMsg({ type: 'success', text: t('config.reloadSuccess') })
-      }
-      options.onApplied(yamlContent, etag)
-    } catch (err: unknown) {
-      const msg = isConfigConflict(err)
-        ? t('configCenter.conflict')
-        : err instanceof Error
-          ? err.message
-          : t('config.reloadFailed')
-      setYamlApplyError(msg || t('config.reloadFailed'))
-    }
-  }
-
   return {
     updateMutation,
-    // True while the server dry-run or the PUT itself is in flight — the
-    // page passes this to the dialog's `applying` prop.
-    yamlApplying: serverValidating || updateMutation.isPending,
-    yamlApplyOpen,
+    yamlDialogProps,
+    yamlApplying: yamlDialogProps.applying,
+    yamlApplyOpen: yamlDialogProps.open,
     setYamlApplyOpen,
     yamlConflict: conflict,
-    yamlApplyError: conflict.active ? conflict.message : yamlApplyError,
-    yamlApplyWarnings: yamlApplyWarnings ?? undefined,
-    handleYamlApplyConfirm,
+    yamlApplyError: yamlDialogProps.applyError ?? null,
+    yamlApplyWarnings: yamlDialogProps.validationWarnings,
+    handleYamlApplyConfirm: yamlDialogProps.onConfirm,
     requestModeSwitch,
     bridgeTarget,
     bridgeImport,

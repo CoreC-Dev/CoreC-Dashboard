@@ -3,11 +3,10 @@
 // via registryToEditFields.
 import { dump } from 'js-yaml'
 import type React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EntityEditConfigCard } from '@/components/admin/DetailPageParts'
 import { ConfigApplyConfirmationDialog } from '@/components/wizard/ConfigApplyConfirmationDialog'
-import type { EntityEditConfigState } from '@/hooks/useEntityEditConfig'
 import { useEntityEditConfig } from '@/hooks/useEntityEditConfig'
 import { dumpConfigYaml, parseConfigYaml, upsertDriver } from '@/lib/configYaml'
 import { type RegistryEditField, registryToEditFields } from '@/lib/registryAdapter'
@@ -71,7 +70,6 @@ function buildDriverYaml(
 export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ driver }) => {
   const { t } = useTranslation()
   const fields = useMemo(() => getDriverFields(driver.type), [driver.type])
-  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const prefillValues = useCallback(
     (cfg: CoreCConfig): Record<string, string> | null => {
@@ -129,28 +127,12 @@ export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ dr
     buildPreviewYaml,
     buildApplyYaml,
     successKey: 'drivers.editConfig.reloadSuccess',
-    failureKey: 'drivers.editConfig.reloadFailed',
   })
-
-  // The reload button opens the ConfigApplyConfirmationDialog the list pages
-  // use (YAML diff + change summary + engine-suspend warning). The PUT only
-  // fires from the dialog's explicit confirm, and the dialog stays open
-  // showing the verbatim error when the reload fails.
-  const editWithGate: EntityEditConfigState = {
-    ...edit,
-    handleReload: async () => {
-      // Gate: do not reload here — only stage the confirmation dialog.
-      // Resolves false because nothing was reloaded on this call; the
-      // dialog's confirm invokes the real (ungated) edit.handleReload.
-      setConfirmOpen(true)
-      return false
-    },
-  }
 
   return (
     <>
       <EntityEditConfigCard
-        edit={editWithGate}
+        edit={edit}
         fields={fields}
         fieldIdPrefix="driver-field-"
         labelFor={(f) => t(f.labelKey)}
@@ -167,20 +149,7 @@ export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ dr
           hideSecretAriaLabel: t('drivers.editConfig.hideSecret'),
         }}
       />
-      <ConfigApplyConfirmationDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        conflict={edit.conflict}
-        beforeYaml={edit.beforeYaml}
-        afterYaml={edit.applyYaml}
-        applying={edit.isReloading}
-        applyError={edit.reloadError ?? undefined}
-        onConfirm={() => {
-          void edit.handleReload().then((ok) => {
-            if (ok) setConfirmOpen(false)
-          })
-        }}
-      />
+      <ConfigApplyConfirmationDialog {...edit.dialogProps} />
     </>
   )
 }

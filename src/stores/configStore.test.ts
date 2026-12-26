@@ -672,6 +672,17 @@ describe('configStore — YAML output', () => {
     expect(yaml).toContain('high-temp')
   })
 
+  it('preserves the exact saved text and does not implicitly regenerate a lossy edit', () => {
+    const yaml = '# station\nglobal: {log-level: "info"}\ndrivers: [{name: first}]\n'
+    const store = useConfigStore.getState()
+    store.replaceFromServer(yaml, '"base"')
+    store.updateGlobalField('log-level', 'debug')
+    expect(store.getWorkingYaml()).toBe(yaml.replace('info', 'debug'))
+    store.removeDriver('first')
+    expect(store.getWorkingYaml()).toBeNull()
+    expect(store.getSavedYaml()).toBe(yaml)
+  })
+
   it('getWorkingYaml returns null when no config loaded', () => {
     useConfigStore.setState({ workingConfig: null })
     expect(useConfigStore.getState().getWorkingYaml()).toBeNull()

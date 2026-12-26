@@ -31,6 +31,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
+import { ConfigImpact } from '@/components/wizard/ConfigImpact'
+import type { ConfigPreflight } from '@/hooks/useConfigPreflight'
 import { cn } from '@/lib/cn'
 import { parseConfigYaml } from '@/lib/configYaml'
 import { computeLcsDiff } from '@/lib/yamlDiff'
@@ -159,7 +161,16 @@ export function computeConfigDiff(
   // Sections that require engine restart: global (api/engine/buffer),
   // node, rule-providers, rule-groups. Drivers/transports/rules are
   // hot-updatable (log-level, tags, settings can change at runtime).
-  const requiresRestart = global || node || ruleProviders || ruleGroups
+  const restartField = (config: typeof before, key: string) =>
+    (config?.global as Record<string, unknown> | undefined)?.[key]
+  const requiresRestart =
+    node ||
+    ruleProviders ||
+    ruleGroups ||
+    ['api', 'engine', 'buffer', 'log-format'].some(
+      (key) =>
+        stableStringify(restartField(before, key)) !== stableStringify(restartField(after, key)),
+    )
 
   return {
     drivers,
@@ -193,11 +204,16 @@ export function computeLineDiff(before: string, after: string): DiffLine[] {
 
 export interface ConfigApplyConfirmationDialogProps {
   open: boolean
+  source: 'form' | 'yaml' | 'entity' | 'backup'
+  backup?: string
+  preflight: ConfigPreflight
   onOpenChange: (open: boolean) => void
   /** Before YAML (saved config). null = new config (everything is "added"). */
   beforeYaml: string | null
   /** After YAML (working config — what will be applied). */
   afterYaml: string
+  /** Original form source when a generated document needs explicit review. */
+  regeneratedFrom?: string
   /** Structural diff summary (pre-computed by caller or computed here). */
   diff?: ConfigDiffSummary
   /** Whether the apply is in progress (disables controls). */
@@ -216,9 +232,13 @@ export interface ConfigApplyConfirmationDialogProps {
 
 export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDialogProps> = ({
   open,
+  preflight,
+  source,
+  backup,
   onOpenChange,
   beforeYaml,
   afterYaml,
+  regeneratedFrom,
   diff,
   applying = false,
   onConfirm,
@@ -230,11 +250,19 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
   const { t } = useTranslation()
 
   const lineDiff = useMemo(
-    () => computeLineDiff(beforeYaml ?? '', afterYaml),
-    [beforeYaml, afterYaml],
+    () => (open ? computeLineDiff(beforeYaml ?? '', afterYaml) : []),
+    [open, beforeYaml, afterYaml],
   )
 
+  const sourceDiff = useMemo(
+    () =>
+      open && regeneratedFrom && regeneratedFrom !== beforeYaml
+        ? computeLineDiff(regeneratedFrom, afterYaml)
+        : [],
+    [open, regeneratedFrom, beforeYaml, afterYaml],
+  )
   const summary = useMemo(() => {
+    if (!open) return computeConfigDiff(null, null)
     if (diff) return diff
     // Parse the before/after YAML strings to compute a real diff.
     // If parsing fails (shouldn't happen — working YAML is always valid
@@ -246,127 +274,145 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
     } catch {
       return computeConfigDiff(null, null)
     }
-  }, [diff, beforeYaml, afterYaml])
+  }, [open, diff, beforeYaml, afterYaml])
 
   const hasValidationErrors = validationErrors && validationErrors.length > 0
   const hasValidationWarnings = validationWarnings && validationWarnings.length > 0
 
+  if (!open) return null
+  const authorized = preflight.state === 'ready' || preflight.state === 'unsupported'
+  const restoring = source === 'backup'
   return (
     <AlertDialog open={open} onOpenChange={(v) => !applying && onOpenChange(v)}>
       <AlertDialogContent className="max-w-4xl max-h-[90vh] flex flex-col">
         <AlertDialogHeader>
           <AlertDialogTitle className="text-base flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-status-warning" />
-            {t('applyDialog.title')}
+            {t(restoring ? 'config.backupsRestoreTitle' : 'applyDialog.title')}
           </AlertDialogTitle>
           <AlertDialogDescription className="text-xs">
-            {t('applyDialog.description')}
+            {t(restoring ? 'config.backupsRestoreDesc' : 'applyDialog.description')}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {/* Warning banner */}
-        <div className="rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs text-status-warning dark:text-status-warning flex items-start gap-2">
-          <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-          <span>{t('applyDialog.engineSuspendWarning')}</span>
-        </div>
+        <div className="min-h-0 space-y-3 overflow-y-auto break-words [overflow-wrap:anywhere]">
+          <ConfigImpact
+            preflight={preflight}
+            source={source}
+            backup={backup}
+            estimatedRestart={summary.requiresRestart}
+          />
 
-        {/* Validation errors (if any) */}
-        {hasValidationErrors && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1">
-            <div className="font-semibold">{t('applyDialog.validationErrors')}</div>
-            {validationErrors!.map((err, i) => (
-              <div key={i} className="font-mono">
-                • {err}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Non-blocking validation warnings (idle-mode hints) */}
-        {hasValidationWarnings && (
-          <div className="rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs text-status-warning dark:text-status-warning space-y-1">
-            <div className="font-semibold flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              {t('applyDialog.validationWarnings')}
+          {regeneratedFrom && (
+            <div className="space-y-2 rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs">
+              <p role="alert">{t('applyDialog.regeneratedWarning')}</p>
+              {sourceDiff.length > 0 && (
+                <>
+                  <p className="font-semibold">{t('applyDialog.sourceComparison')}</p>
+                  <pre className="max-h-[30vh] overflow-auto whitespace-pre-wrap break-all">
+                    {sourceDiff.map((line, index) => (
+                      <span className="block" key={index}>
+                        {line.type === 'added' ? '+ ' : line.type === 'removed' ? '− ' : '  '}
+                        {line.text}
+                      </span>
+                    ))}
+                  </pre>
+                </>
+              )}
             </div>
-            {validationWarnings!.map((warn, i) => (
-              <div key={i} className="font-mono">
-                • {warn}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Apply-time error (PUT /configs failed) */}
-        {applyError && (
-          <div
-            role="alert"
-            className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1"
-          >
-            <div className="font-semibold flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              {t('applyDialog.applyError')}
+          )}
+          {/* Validation errors (if any) */}
+          {hasValidationErrors && (
+            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1">
+              <div className="font-semibold">{t('applyDialog.validationErrors')}</div>
+              {validationErrors!.map((err, i) => (
+                <div key={i} className="font-mono">
+                  • {err}
+                </div>
+              ))}
             </div>
-            <div className="font-mono break-all">{applyError}</div>
-          </div>
-        )}
+          )}
 
-        {/* Change summary */}
-        <div className="flex flex-wrap gap-2">
-          <ChangeBadge label={t('applyDialog.drivers')} counts={summary.drivers} />
-          <ChangeBadge label={t('applyDialog.transports')} counts={summary.transports} />
-          <ChangeBadge label={t('applyDialog.rules')} counts={summary.rules} />
-          {summary.global && (
-            <Badge variant="outline" className="text-xs gap-1">
-              {t('applyDialog.global')} <span className="text-status-warning">●</span>
-            </Badge>
-          )}
-          {summary.node && (
-            <Badge variant="outline" className="text-xs gap-1">
-              {t('applyDialog.node')} <span className="text-status-warning">●</span>
-            </Badge>
-          )}
-          {summary['rule-providers'] && (
-            <Badge variant="outline" className="text-xs gap-1">
-              {t('applyDialog.ruleProviders')} <span className="text-status-warning">●</span>
-            </Badge>
-          )}
-          {summary['rule-groups'] && (
-            <Badge variant="outline" className="text-xs gap-1">
-              {t('applyDialog.ruleGroups')} <span className="text-status-warning">●</span>
-            </Badge>
-          )}
-        </div>
-
-        {/* Restart warning — shown when changes include restart-required sections */}
-        {summary.requiresRestart && (
-          <div className="rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs text-status-warning dark:text-status-warning flex items-start gap-2">
-            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-            <span>{t('applyDialog.restartRequiredWarning')}</span>
-          </div>
-        )}
-
-        {/* YAML diff viewer */}
-        <div className="flex-1 overflow-auto rounded-md border bg-muted/20 min-h-[200px] max-h-[40vh]">
-          <pre className="text-xs font-mono leading-relaxed p-2">
-            {lineDiff.map((line, i) => (
-              <div
-                key={i}
-                className={cn(
-                  'px-1',
-                  line.type === 'added' &&
-                    'bg-status-running/10 text-status-running dark:text-status-running',
-                  line.type === 'removed' &&
-                    'bg-status-error/10 text-status-error dark:text-status-error line-through',
-                )}
-              >
-                <span className="select-none inline-block w-4 text-muted-foreground/50">
-                  {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
-                </span>
-                {line.text || ' '}
+          {hasValidationWarnings && (
+            <div
+              role="alert"
+              className="rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs text-status-warning dark:text-status-warning space-y-1"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {t('applyDialog.validationWarnings')}
               </div>
-            ))}
-          </pre>
+              {validationWarnings!.map((warn, i) => (
+                <div key={i} className="font-mono">
+                  • {warn}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Apply-time error (PUT /configs failed) */}
+          {applyError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                {t('applyDialog.applyError')}
+              </div>
+              <div className="font-mono break-all">{applyError}</div>
+            </div>
+          )}
+
+          {/* Change summary */}
+          <div className="flex flex-wrap gap-2">
+            <ChangeBadge label={t('applyDialog.drivers')} counts={summary.drivers} />
+            <ChangeBadge label={t('applyDialog.transports')} counts={summary.transports} />
+            <ChangeBadge label={t('applyDialog.rules')} counts={summary.rules} />
+            {summary.global && (
+              <Badge variant="outline" className="text-xs gap-1">
+                {t('applyDialog.global')} <span className="text-status-warning">●</span>
+              </Badge>
+            )}
+            {summary.node && (
+              <Badge variant="outline" className="text-xs gap-1">
+                {t('applyDialog.node')} <span className="text-status-warning">●</span>
+              </Badge>
+            )}
+            {summary['rule-providers'] && (
+              <Badge variant="outline" className="text-xs gap-1">
+                {t('applyDialog.ruleProviders')} <span className="text-status-warning">●</span>
+              </Badge>
+            )}
+            {summary['rule-groups'] && (
+              <Badge variant="outline" className="text-xs gap-1">
+                {t('applyDialog.ruleGroups')} <span className="text-status-warning">●</span>
+              </Badge>
+            )}
+          </div>
+
+          {/* YAML diff viewer */}
+          <div className="flex-1 overflow-auto rounded-md border bg-muted/20 min-h-[200px] max-h-[40vh]">
+            <pre className="text-xs font-mono leading-relaxed p-2">
+              {lineDiff.map((line, i) => (
+                <div
+                  key={i}
+                  className={cn(
+                    'px-1',
+                    line.type === 'added' &&
+                      'bg-status-running/10 text-status-running dark:text-status-running',
+                    line.type === 'removed' &&
+                      'bg-status-error/10 text-status-error dark:text-status-error line-through',
+                  )}
+                >
+                  <span className="select-none inline-block w-4 text-muted-foreground/50">
+                    {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                  </span>
+                  {line.text || ' '}
+                </div>
+              ))}
+            </pre>
+          </div>
         </div>
 
         <AlertDialogFooter className="gap-2">
@@ -379,7 +425,7 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
               e.preventDefault()
               onConfirm()
             }}
-            disabled={applying || conflict || hasValidationErrors}
+            disabled={applying || conflict || hasValidationErrors || !authorized || !!applyError}
             className={cn('h-8 text-xs danger-pulse', hasValidationErrors && 'opacity-50')}
           >
             {applying ? (
@@ -390,7 +436,13 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
             ) : (
               <>
                 <CheckCircle2 className="h-3 w-3 mr-1.5" />
-                {t('applyDialog.confirmApply')}
+                {t(
+                  restoring
+                    ? 'config.backupsRestoreConfirm'
+                    : regeneratedFrom
+                      ? 'applyDialog.applyRegenerated'
+                      : 'applyDialog.confirmApply',
+                )}
               </>
             )}
           </AlertDialogAction>

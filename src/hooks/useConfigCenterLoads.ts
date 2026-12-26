@@ -1,134 +1,137 @@
-/**
- * Template & file loading for the Config Center.
- *
- * Owns the "replace both sides wholesale" entry points:
- * - template picker open state + loading a pre-built template,
- * - .yaml/.yml file upload into the editor and the configStore,
- * - the discard confirmation: a template/file load REPLACES all
- * pending edits, so when either side is dirty the operator must confirm
- * through the shared DiscardChangesDialog before anything is replaced.
- *
- * The caller (useConfigCenter) keeps owning the editor content and the
- * pending-edits predicate; the page consumes everything through
- * useConfigCenter's return value.
- */
-import { type ChangeEvent, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getConnectionGeneration } from '@/api/activeConnection'
 import type { StatusMessage } from '@/hooks/useStatusMessage'
+import { patchConfigSource } from '@/lib/configDraftYaml'
 import type { ConfigTemplate } from '@/lib/configTemplates'
-import { generateRandomSecret } from '@/lib/utils'
+import { dumpConfigYaml, parseConfigYaml } from '@/lib/configYaml'
+import { hasConfigEdits } from '@/stores/configDraftStore'
+import { type ConfigSnapshot, useConfigHistoryStore } from '@/stores/configHistoryStore'
+import { useConfigStore } from '@/stores/configStore'
 
 interface ConfigCenterLoadsOptions {
-  /** Editor content setter (also clears the stale dry-run result). */
-  applyYamlContent: (text: string) => void
-  /** Parse YAML into the configStore form side. */
-  loadFromYaml: (yaml: string) => string | null
-  /** Transient status strip setter, shared with the caller. */
+  stage: (text: string) => string | null
   setStatusMsg: (msg: StatusMessage) => void
-  /** Whether the form side or the editor holds unapplied edits (discard gate). */
-  hasPendingEdits: () => boolean
+  loadServer: () => void
+  discardAll: () => void
+  discardForm: () => void
 }
 
+type Replacement =
+  | { kind: 'file'; text: string; name: string }
+  | { kind: 'template'; template: ConfigTemplate }
+  | { kind: 'history'; snapshot: ConfigSnapshot }
+  | { kind: 'server' | 'all' | 'form' }
+
+/** Every replacement uses the same immediate dirty check, including late file reads. */
 export function useConfigCenterLoads(options: ConfigCenterLoadsOptions) {
-  const { applyYamlContent, loadFromYaml, setStatusMsg, hasPendingEdits } = options
   const { t } = useTranslation()
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
-  // Template/file loads waiting for the operator to confirm the discard.
-  const [pendingTemplate, setPendingTemplate] = useState<ConfigTemplate | null>(null)
-  const [pendingFile, setPendingFile] = useState<File | null>(null)
+  const [pending, setPending] = useState<Replacement | null>(null)
+  const readId = useRef(0)
+  useEffect(
+    () => () => {
+      readId.current++
+    },
+    [],
+  )
 
-  // Read a user-selected .yaml/.yml file into both the Monaco editor and
-  // the configStore.
-  const readFileIntoEditor = (file: File) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = String(reader.result)
-      applyYamlContent(text)
-      const err = loadFromYaml(text)
-      if (err) {
-        setStatusMsg({
-          type: 'error',
-          text: t('config.importYamlFailed', { error: err }),
-        })
-      } else {
-        setStatusMsg({
-          type: 'success',
-          text: t('config.fileLoaded', { name: file.name }),
-        })
+  const replace = (source: Replacement) => {
+    let text: string
+    let success: string
+    switch (source.kind) {
+      case 'server':
+        return options.loadServer()
+      case 'all':
+        return options.discardAll()
+      case 'form':
+        return options.discardForm()
+      case 'history':
+        if (!useConfigHistoryStore.getState().history.includes(source.snapshot)) return
+        text = source.snapshot.yaml
+        success = t('config.historyLoadedIntoEditor')
+        break
+      case 'template': {
+        const saved = useConfigStore.getState().savedConfig
+        if (!saved) {
+          options.setStatusMsg({ type: 'error', text: t('configCenter.applyBlockedSeed') })
+          return
+        }
+        // A preset must not rotate credentials, open a listener, or drop TLS.
+        // Keep the authored API block, including any environment references.
+        try {
+          const template = parseConfigYaml(source.template.yaml)
+          if (saved.global?.api) {
+            template.global = { ...template.global, api: saved.global.api }
+          } else if (template.global) delete template.global.api
+          text = patchConfigSource(source.template.yaml, template) ?? dumpConfigYaml(template)
+        } catch (error) {
+          options.setStatusMsg({
+            type: 'error',
+            text: t('config.importYamlFailed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          })
+          return
+        }
+        success = t('config.templateLoaded', { name: source.template.name })
+        break
       }
+      case 'file':
+        text = source.text
+        success = t('config.fileLoaded', { name: source.name })
+        break
     }
-    reader.onerror = () => setStatusMsg({ type: 'error', text: t('config.fileLoadFailed') })
-    reader.readAsText(file)
+    const error = options.stage(text)
+    options.setStatusMsg(
+      error
+        ? { type: 'error', text: t('config.importYamlFailed', { error }) }
+        : { type: 'success', text: success },
+    )
   }
 
-  // An upload REPLACES both sides wholesale; when unapplied edits exist
-  // the operator confirms the discard first (DiscardChangesDialog).
+  const request = (source: Replacement) => {
+    readId.current++
+    setTemplatePickerOpen(false)
+    if (hasConfigEdits()) setPending(source)
+    else replace(source)
+  }
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
-    // Reset input so the same file can be re-selected
     e.target.value = ''
-    if (hasPendingEdits()) {
-      setPendingFile(file)
-      return
+    const id = ++readId.current
+    const generation = getConnectionGeneration()
+    const current = () => id === readId.current && generation === getConnectionGeneration()
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (current()) request({ kind: 'file', text: String(reader.result), name: file.name })
     }
-    readFileIntoEditor(file)
-  }
-
-  // Load a pre-built configuration template into the working config.
-  // Replaces the weak placeholder secret with a random one. The placeholder
-  // is anchored with its surrounding YAML quotes so a comment mentioning it
-  // can never swallow the replacement; every template ships api.secret as
-  // secret: "REPLACE_ME_WITH_A_STRONG_SECRET".
-  const applyTemplate = (template: ConfigTemplate) => {
-    const yamlWithSecret = template.yaml.replace(
-      '"REPLACE_ME_WITH_A_STRONG_SECRET"',
-      `"${generateRandomSecret()}"`,
-    )
-    applyYamlContent(yamlWithSecret)
-    const err = loadFromYaml(yamlWithSecret)
-    if (err) {
-      setStatusMsg({ type: 'error', text: t('config.importYamlFailed', { error: err }) })
-    } else {
-      setStatusMsg({
-        type: 'success',
-        text: t('config.templateLoaded', { name: template.name }),
-      })
+    reader.onerror = () => {
+      if (current()) options.setStatusMsg({ type: 'error', text: t('config.fileLoadFailed') })
     }
-    setTemplatePickerOpen(false)
-  }
-
-  // Same as file upload: a template replaces pending edits wholesale,
-  // so confirm the discard first when anything is unapplied.
-  const handleLoadTemplate = (template: ConfigTemplate) => {
-    if (hasPendingEdits()) {
-      setPendingTemplate(template)
-      return
-    }
-    applyTemplate(template)
-  }
-
-  const confirmPendingLoad = () => {
-    const file = pendingFile
-    const template = pendingTemplate
-    setPendingFile(null)
-    setPendingTemplate(null)
-    if (file) readFileIntoEditor(file)
-    else if (template) applyTemplate(template)
-  }
-
-  const cancelPendingLoad = () => {
-    setPendingFile(null)
-    setPendingTemplate(null)
+    reader.readAsText(file)
   }
 
   return {
     templatePickerOpen,
     setTemplatePickerOpen,
     handleFileUpload,
-    handleLoadTemplate,
-    loadConfirmOpen: pendingTemplate !== null || pendingFile !== null,
-    confirmPendingLoad,
-    cancelPendingLoad,
+    handleLoadTemplate: (template: ConfigTemplate) => request({ kind: 'template', template }),
+    handleRestore: (snapshot: ConfigSnapshot) => {
+      if (useConfigHistoryStore.getState().history.includes(snapshot))
+        request({ kind: 'history', snapshot })
+    },
+    handleLoadFromServer: () => request({ kind: 'server' }),
+    discardAll: () => request({ kind: 'all' }),
+    discardForm: () => request({ kind: 'form' }),
+    pendingKind: pending?.kind,
+    loadConfirmOpen: !!pending,
+    confirmPendingLoad: () => {
+      setPending(null)
+      if (pending) replace(pending)
+    },
+    cancelPendingLoad: () => setPending(null),
   }
 }

@@ -134,7 +134,7 @@ describe('computeConfigDiff', () => {
     expect(diff.requiresRestart).toBe(true)
   })
 
-  it('sets requiresRestart=true when global changes', () => {
+  it('does not require a restart for a log-level-only change', () => {
     const before = {
       drivers: [{ name: 'd' }],
       transports: [{ name: 't' }],
@@ -147,7 +147,13 @@ describe('computeConfigDiff', () => {
     }
     const diff = computeConfigDiff(before, after)
     expect(diff.global).toBe(true)
-    expect(diff.requiresRestart).toBe(true)
+    expect(diff.requiresRestart).toBe(false)
+  })
+
+  it('identifies management API changes even without server impact metadata', () => {
+    expect(computeConfigDiff({ global: { api: { listen: ':9090' } } }, {}).requiresRestart).toBe(
+      true,
+    )
   })
 
   it('sets requiresRestart=false for driver/transport/rule-only changes', () => {

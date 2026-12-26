@@ -27,13 +27,21 @@ const yaml = `global:
     listen: 127.0.0.1:9090
     secret: test-secret
 `
+let server: { yaml: string; etag: string; capability: string }
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const path = new URL(url).pathname
   if (init?.method === 'PUT' || init?.method === 'PATCH') {
-    return new Response(null, { status: 204, headers: { ETag: '"applied"' } })
+    server.yaml =
+      init.method === 'PUT' ? JSON.parse(String(init.body)).payload : yaml.replace('info', 'debug')
+    server.etag = '"applied"'
+    return new Response(null, { status: 204, headers: { ETag: server.etag } })
   }
-  if (path === '/configs/validate') return Response.json({ valid: true })
-  if (path === '/configs/raw') return new Response(yaml, { headers: { ETag: '"base"' } })
+  if (path === '/configs/validate')
+    return Response.json({ valid: true, warnings: ['management API at risk'] })
+  if (path === '/configs/raw')
+    return new Response(server.yaml, {
+      headers: { ETag: server.etag, 'X-Config-Capabilities': server.capability },
+    })
   if (path === '/configs') return Response.json({ global: { 'log-level': 'info' } })
   return Response.json({ [path.slice(1)]: [] })
 })
@@ -56,6 +64,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
+  server = { yaml, etag: '"base"', capability: 'conditional-patch' }
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   vi.spyOn(client, 'invalidateQueries')
   vi.stubGlobal('fetch', fetchMock)
@@ -86,9 +95,12 @@ async function waitForBaseline(key: string) {
   fetchMock.mockClear()
 }
 
-async function expectSingleRefresh(key: string, method: 'PUT' | 'PATCH') {
+async function expectSingleRefresh(key: string, method: 'PUT' | 'PATCH', verified = true) {
   await waitFor(() => {
-    expect(useConfigStore.getState().savedConfig?.global?.['log-level']).toBe('debug')
+    expect(useConfigStore.getState().savedConfig?.global?.['log-level']).toBe(
+      verified ? 'debug' : 'info',
+    )
+    expect(client.getQueryState(['configsRaw'])?.isInvalidated).toBe(false)
     expect(client.isMutating() + client.isFetching()).toBe(0)
   })
   const requests = fetchMock.mock.calls.map(
@@ -100,10 +112,8 @@ async function expectSingleRefresh(key: string, method: 'PUT' | 'PATCH') {
   for (const target of [key, 'configsRaw']) {
     expect(invalidations.filter(([filters]) => filters?.queryKey?.[0] === target)).toHaveLength(1)
   }
-  if (method === 'PUT') {
-    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
-    expect(new Headers(put?.[1]?.headers).get('If-Match')).toBe('"base"')
-  }
+  const write = fetchMock.mock.calls.find(([, init]) => init?.method === method)
+  expect(new Headers(write?.[1]?.headers).get('If-Match')).toBe('"base"')
 }
 
 it.each([
@@ -118,9 +128,13 @@ it.each([
   expect(buttons).toHaveLength(2)
   fireEvent.click(buttons[0])
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
-  expect(fetchMock).not.toHaveBeenCalled()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(fetchMock.mock.calls[0][0]).toContain('/configs/validate')
+  fetchMock.mockClear()
   fireEvent.click(buttons[1])
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm & hot-reload' }))
+  const confirm = await screen.findByRole('button', { name: 'Confirm & hot-reload' })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
   await expectSingleRefresh(key, 'PUT')
 })
 
@@ -136,13 +150,18 @@ it('form Apply refreshes the config overview and raw config once', async () => {
     useConfigStore.getState().updateGlobalField('log-level', 'debug')
     result.current.openApplyDialog()
   })
-  act(() => result.current.applyDialogProps.onConfirm())
+  await waitFor(() => expect(result.current.applyDialogProps.preflight.state).toBe('ready'))
+  await act(() => result.current.applyDialogProps.onConfirm())
   await expectSingleRefresh('configs', 'PUT')
 })
 
 it('YAML Apply refreshes the config overview and raw config once', async () => {
   const result = await mountCenter()
   act(() => result.current.setYamlContent(yaml.replace('info', 'debug')))
+  act(() => result.current.handleHotReload())
+  await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))
+  expect(result.current.yamlApplyWarnings).toEqual(['management API at risk'])
+  expect(fetchMock).toHaveBeenCalledTimes(1)
   await act(() => result.current.handleYamlApplyConfirm())
   await expectSingleRefresh('configs', 'PUT')
 })
@@ -153,11 +172,110 @@ it('log-level PATCH refreshes the config overview and raw config once', async ()
   await expectSingleRefresh('configs', 'PATCH')
 })
 
-it('defers invalidated reads until reconnect when the config queries are disabled', async () => {
+it('defers invalidated reads until reconnect without advancing an unverified version', async () => {
   const result = await mountCenter()
   act(() => useConnectionStore.getState().setConnected(false))
   await act(() => result.current.handleLogLevelChange('debug'))
   expect(fetchMock).toHaveBeenCalledTimes(1)
   act(() => useConnectionStore.getState().setConnected(true))
+  await expectSingleRefresh('configs', 'PATCH', false)
+  expect(useConfigStore.getState().workingETag).toBe('"base"')
+})
+
+it('revalidates an edited YAML preview and submits only the reviewed bytes with the original ETag', async () => {
+  const result = await mountCenter()
+  act(() => result.current.setYamlContent(`${yaml}# v1\n`))
+  act(() => result.current.handleHotReload())
+  await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))
+  const stale = result.current.handleYamlApplyConfirm
+  const final = `${yaml.replace('info', 'debug')}# v2\n`
+  act(() => result.current.setYamlContent(final))
+  await act(() => stale())
+  await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'POST'])
+  await act(() => result.current.handleYamlApplyConfirm())
+  const checked = fetchMock.mock.calls[1][1]
+  const put = fetchMock.mock.calls[2][1]
+  expect(put?.method).toBe('PUT')
+  for (const req of [checked, put]) {
+    expect(new Headers(req?.headers).get('If-Match')).toBe('"base"')
+    expect(JSON.parse(String(req?.body)).payload).toBe(final)
+  }
+})
+
+it('advances unrelated form and YAML drafts only after a verified conditional PATCH', async () => {
+  const result = await mountCenter()
+  act(() => {
+    useConfigStore.getState().updateGlobalField('engine.workers', 8)
+    result.current.setYamlContent(`# keep\n${yaml}`)
+  })
+  await act(() => result.current.handleLogLevelChange('debug'))
   await expectSingleRefresh('configs', 'PATCH')
+  expect(useConfigStore.getState()).toMatchObject({
+    dirty: true,
+    workingETag: '"applied"',
+    workingConfig: { global: { 'log-level': 'debug', engine: { workers: 8 } } },
+  })
+  expect(result.current.yamlContent).toBe(`# keep\n${server.yaml}`)
+  expect(result.current.yamlDialogProps.preflight.etag).toBe('"applied"')
+  act(() => result.current.openApplyDialog())
+  await waitFor(() => expect(result.current.applyDialogProps.preflight.state).toBe('ready'))
+  await act(() => result.current.applyDialogProps.onConfirm())
+  const write = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
+  expect(new Headers(write?.[1]?.headers).get('If-Match')).toBe('"applied"')
+  expect(String(write?.[1]?.body)).toContain('workers: 8')
+})
+
+it('keeps an overlapping log-level edit on its original version', async () => {
+  const result = await mountCenter()
+  act(() => {
+    useConfigStore.getState().updateGlobalField('log-level', 'warn')
+    result.current.setYamlContent(yaml.replace('info', 'warn'))
+  })
+  await act(() => result.current.handleLogLevelChange('debug'))
+  expect(useConfigStore.getState()).toMatchObject({
+    workingETag: '"base"',
+    savedETag: '"applied"',
+    dirty: true,
+    workingConfig: { global: { 'log-level': 'warn' } },
+  })
+  expect(result.current.yamlContent).toContain('log-level: warn')
+  expect(result.current.yamlDialogProps.preflight.etag).toBe('"base"')
+})
+
+it('does not adopt a third party version returned by the PATCH read-back', async () => {
+  const result = await mountCenter()
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204, headers: { ETag: '"mine"' } }))
+  server.etag = '"theirs"'
+  server.yaml = yaml.replace('info', 'debug')
+  await act(() => result.current.handleLogLevelChange('debug'))
+  expect(result.current.statusMsg?.text).toMatch(/could not be verified/)
+  expect(useConfigStore.getState().workingETag).toBe('"base"')
+  expect(result.current.yamlDialogProps.preflight.etag).toBe('"base"')
+})
+
+it('cannot dispatch a PATCH captured in a different session', async () => {
+  const result = await mountCenter()
+  const change = result.current.handleLogLevelChange
+  setActiveConnection({ instanceId: 'other', baseUrl: 'http://other', secret: '' })
+  await act(() => change('debug'))
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+it('does not retry or advance either baseline on a rejected PATCH', async () => {
+  const result = await mountCenter()
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 412 }))
+  await act(() => result.current.handleLogLevelChange('debug'))
+  expect(result.current.statusMsg?.text).toMatch(/Your draft is intact/)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(useConfigStore.getState()).toMatchObject({ workingETag: '"base"', savedETag: '"base"' })
+  expect(result.current.yamlContent).toBe(yaml)
+})
+
+it('refuses unsafe PATCH on an older server', async () => {
+  server.capability = ''
+  const result = await mountCenter()
+  await act(() => result.current.handleLogLevelChange('debug'))
+  expect(result.current.statusMsg?.text).toMatch(/Upgrade the server/)
+  expect(fetchMock).not.toHaveBeenCalled()
 })

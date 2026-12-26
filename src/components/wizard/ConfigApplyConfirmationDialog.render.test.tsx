@@ -7,11 +7,7 @@
  * @testing-library/react and assert what the operator sees: the diff summary
  * badges and the Apply button's enabled/disabled state.
  *
- * NOTE on the Apply button: the component sets
- * disabled={applying || hasValidationErrors}
- * It does NOT gate on `totalChanges`, so the Apply button stays enabled even
- * when there are zero changes. These tests document that actual behavior
- * (source is intentionally not modified).
+ * A completed preview gates submission even when there are no structural changes.
  */
 import { cleanup, render, screen } from '@testing-library/react'
 import type React from 'react'
@@ -35,6 +31,8 @@ function renderDialog(
 ) {
   const props: React.ComponentProps<typeof ConfigApplyConfirmationDialog> = {
     open: true,
+    source: 'form',
+    preflight: { state: 'ready', envMaterialization: false },
     onOpenChange: vi.fn(),
     beforeYaml: null,
     afterYaml: '',
@@ -74,6 +72,44 @@ describe('ConfigApplyConfirmationDialog (render)', () => {
 
     const applyButton = screen.getByRole('button', { name: /Confirm & hot-reload/ })
     expect(applyButton).toBeEnabled()
+  })
+
+  it('shows the unsaved source diff and names the generated copy before confirmation', () => {
+    renderDialog({
+      beforeYaml: BEFORE_YAML,
+      regeneratedFrom: `# keep this\n${BEFORE_YAML}`,
+      afterYaml: 'drivers: []\n',
+    })
+    expect(screen.getByText(/Comments, formatting or anchors/)).toBeVisible()
+    expect(screen.getByText(/− # keep this/)).toBeVisible()
+    expect(screen.getByRole('button', { name: /Apply generated YAML/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Cancel/ })).toBeEnabled()
+  })
+
+  it('does not authorize a pending check', () => {
+    renderDialog({ preflight: { state: 'checking' } })
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeDisabled()
+  })
+
+  it('shows restart, env and management risks before authorizing this YAML', () => {
+    renderDialog({
+      source: 'yaml',
+      preflight: { state: 'ready', restart: ['global.api'], envMaterialization: true },
+      validationWarnings: ['No management API after restart'],
+    })
+    expect(screen.getByText(/YAML draft/)).toBeVisible()
+    expect(screen.getByText(/global.api/)).toBeVisible()
+    expect(screen.getByText(/literal secrets/)).toBeVisible()
+    expect(screen.getByText(/No management API/)).toBeVisible()
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeEnabled()
+  })
+
+  it('does not imply successful validation on old servers', () => {
+    renderDialog({ preflight: { state: 'unsupported' } })
+    expect(screen.getByText(/has not been checked/)).toBeVisible()
+    expect(screen.getByText(/cannot verify environment references/)).toBeVisible()
+    expect(screen.getByText(/No version protection/)).toBeVisible()
+    expect(screen.queryByText(/Server validation complete/)).toBeNull()
   })
 
   it('apply button is disabled while applying', () => {

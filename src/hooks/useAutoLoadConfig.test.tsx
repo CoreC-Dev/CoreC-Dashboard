@@ -16,6 +16,7 @@ import { useConfigStore } from '@/stores/configStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 
 vi.mock('@/api/activeConnection', () => ({
+  getConnectionGeneration: () => 1,
   getActiveConnection: () => ({
     instanceId: 'test-instance',
     baseUrl: 'http://test',

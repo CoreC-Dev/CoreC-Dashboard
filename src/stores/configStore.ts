@@ -26,6 +26,7 @@ import type {
   RuleProviderConfig,
   TransportConfig,
 } from '@/types/config'
+import type { ServerConfigSnapshot } from '@/types/configDocument'
 import {
   type ConfigProposal,
   configProposalSchema,
@@ -59,6 +60,8 @@ export interface ConfigStoreState {
   /** The draft can predate the saved snapshot when another editor applied first. */
   workingETag?: string
   savedETag?: string
+  /** Exact source for the saved version, including comments and environment references. */
+  savedYaml?: string
   /** The last successfully applied config (for diff/revert). null = never saved. */
   savedConfig: CoreCConfig | null
   /** True when workingConfig differs from savedConfig (has unsaved changes). */
@@ -127,12 +130,20 @@ export interface ConfigStoreState {
    * the live SERVER config changed, so the saved baseline adopts the new
    * value. The working copy mirrors it ONLY when the user has no unapplied
    * edit at that path — a pending edit always wins and stays dirty. */
-  applyGlobalPatch: (path: string, value: unknown) => void
+  applyGlobalPatch: (
+    path: string,
+    value: unknown,
+    proof?: {
+      before: ServerConfigSnapshot
+      after: ServerConfigSnapshot
+      receiptETag: string
+    },
+  ) => boolean
 
   /** Mark the current workingConfig as saved (call after successful PUT).
    *  Only correct when the PUT payload WAS the working config (list-page
    *  applies). For YAML-mode applies see markSavedFromYaml. */
-  markSaved: (etag?: string, submitted?: CoreCConfig | null) => void
+  markSaved: (etag?: string, submitted?: CoreCConfig | null, yaml?: string) => void
   /** Record a successful PUT /configs whose payload was the given YAML —
    * which may differ from the working config (YAML-mode hot reload).
    * The saved baseline becomes the parsed applied YAML (server truth).
@@ -148,9 +159,9 @@ export interface ConfigStoreState {
 
   // Derived getters are not reactive; call on demand.
 
-  /** Dump the working config to a YAML string for PUT /configs. */
+  /** Patch the saved source; null if absent or the edit needs a regenerated preview. */
   getWorkingYaml: () => string | null
-  /** Dump the saved config to YAML (for diff baseline). */
+  /** Exact saved source when available, otherwise a serialized baseline. */
   getSavedYaml: () => string | null
   /** Find a driver/transport/rule by name in the working config. */
   findDriver: (name: string) => DriverConfig | undefined
@@ -201,6 +212,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         set({
           workingConfig: config,
           savedConfig: config,
+          savedYaml: yaml,
           workingETag: etag,
           savedETag: etag,
           dirty: false,
@@ -247,6 +259,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         set({
           workingConfig: { ...workingConfig, global },
           savedConfig: config,
+          savedYaml: yaml,
           workingETag: etag,
           savedETag: etag,
         })
@@ -290,8 +303,9 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       commit(next)
     },
 
-    applyGlobalPatch: (path: string, value: unknown) => {
-      const { workingConfig, savedConfig } = get()
+    applyGlobalPatch: (path, value, proof) => {
+      const { workingConfig, savedConfig, workingETag, savedETag } = get()
+      if (savedETag && !proof) return false
       // The live server config changed → the saved baseline adopts it.
       let nextSaved = savedConfig
       if (savedConfig) {
@@ -300,12 +314,27 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         setNestedPath(savedGlobal, path, value)
         nextSaved.global = savedGlobal
       }
+      if (proof) {
+        const { before, after, receiptETag } = proof
+        if (!before.etag || savedETag !== before.etag || !receiptETag || after.etag !== receiptETag)
+          return false
+        try {
+          if (
+            !configEqual(savedConfig, parseConfigYaml(before.yaml)) ||
+            !configEqual(nextSaved, parseConfigYaml(after.yaml))
+          )
+            return false
+        } catch {
+          return false
+        }
+      }
       // Mirror into the working copy only when the user has no unapplied
       // edit at this path (their pending value wins and stays dirty).
       // configEqual's deepEqual handles primitives via ===, so reusing it
       // for path values is safe.
       let nextWorking = workingConfig
-      if (workingConfig) {
+      let nextVersion = workingETag
+      if (workingConfig && workingETag === savedETag) {
         const workingHasPendingEdit = !configEqual(
           readPath(workingConfig.global, path) as CoreCConfig | null,
           readPath(savedConfig?.global, path) as CoreCConfig | null,
@@ -314,19 +343,25 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
           const workingGlobal = { ...(workingConfig.global ?? {}) } as Record<string, unknown>
           setNestedPath(workingGlobal, path, value)
           nextWorking = { ...workingConfig, global: workingGlobal }
+          nextVersion = proof?.after.etag
         }
       }
       set({
         workingConfig: nextWorking,
+        workingETag: nextVersion,
         savedConfig: nextSaved,
+        savedYaml: proof?.after.yaml,
+        savedETag: proof?.after.etag,
         dirty: !configEqual(nextWorking, nextSaved),
       })
+      return true
     },
 
-    markSaved: (etag = get().workingETag, submitted = get().workingConfig) => {
+    markSaved: (etag = get().workingETag, submitted = get().workingConfig, yaml) => {
       const dirty = !configEqual(get().workingConfig, submitted)
       set({
         savedConfig: submitted ? structuredClone(submitted) : null,
+        savedYaml: yaml,
         savedETag: etag,
         workingETag: dirty ? get().workingETag : etag,
         dirty,
@@ -351,6 +386,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
           set({
             workingConfig: applied,
             savedConfig: applied,
+            savedYaml: yaml,
             workingETag: etag,
             savedETag: etag,
             dirty: false,
@@ -358,7 +394,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         } else {
           // Form edits exist that the applied YAML does not include. Keep
           // them in the working config and only move the saved baseline.
-          set({ savedConfig: applied, savedETag: etag, dirty: true })
+          set({ savedConfig: applied, savedYaml: yaml, savedETag: etag, dirty: true })
         }
         return null
       } catch (err: unknown) {
@@ -384,6 +420,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         savedConfig: null,
         workingETag: undefined,
         savedETag: undefined,
+        savedYaml: undefined,
         dirty: false,
         seedStatus: 'idle',
         seedError: null,

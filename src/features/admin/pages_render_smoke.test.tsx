@@ -99,6 +99,7 @@ vi.mock('@/api/websocket', () => ({
 
 // Mock the active connection module so apiRequest has credentials.
 vi.mock('@/api/activeConnection', () => ({
+  getConnectionGeneration: () => 1,
   getActiveConnection: () => ({
     instanceId: 'test-instance',
     baseUrl: 'http://test',

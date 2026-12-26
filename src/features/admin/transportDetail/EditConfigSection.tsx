@@ -1,12 +1,12 @@
 import { dump } from 'js-yaml'
 import type React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EntityEditConfigCard } from '@/components/admin/DetailPageParts'
 import { ConfigApplyConfirmationDialog } from '@/components/wizard/ConfigApplyConfirmationDialog'
-import type { EntityEditConfigState } from '@/hooks/useEntityEditConfig'
 import { useEntityEditConfig } from '@/hooks/useEntityEditConfig'
 import { dumpConfigYaml, parseConfigYaml, upsertTransport } from '@/lib/configYaml'
+import { decodeHeaderRows, headerMap, headerRows } from '@/lib/httpHeaders'
 import { type RegistryEditField, registryToEditFields } from '@/lib/registryAdapter'
 import { getTransportFieldRegistry, TRANSPORT_TOPLEVEL_FIELDS } from '@/lib/settingsRegistry'
 import type { CoreCConfig, TransportConfig } from '@/types/config'
@@ -93,27 +93,9 @@ export function getTransportFields(type: string): readonly RegistryEditField[] {
   return all.filter((f) => keys.has(f.key))
 }
 
-function parseHeaders(raw: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const part of raw.split(',')) {
-    const idx = part.indexOf(':')
-    if (idx <= 0) continue
-    const k = part.slice(0, idx).trim()
-    const v = part.slice(idx + 1).trim()
-    if (k) out[k] = v
-  }
-  return out
-}
-
-/** Serialize an existing config value into the string form the edit form uses.
- *  Handles objects (e.g. headers) and numbers. */
 function configValueToString(f: RegistryEditField, src: unknown): string {
   if (src === undefined || src === null) return ''
-  if (f.key === 'headers' && typeof src === 'object' && !Array.isArray(src)) {
-    return Object.entries(src as Record<string, unknown>)
-      .map(([k, v]) => `${k}:${String(v)}`)
-      .join(',')
-  }
+  if (f.key === 'headers') return JSON.stringify(headerRows(src))
   if (typeof src === 'object') return JSON.stringify(src)
   return String(src)
 }
@@ -130,8 +112,8 @@ function buildTransportEntry(
     if (raw === '') continue
     let val: unknown
     if (f.key === 'headers') {
-      const headers = parseHeaders(raw)
-      if (Object.keys(headers).length === 0) continue
+      const headers = headerMap(decodeHeaderRows(raw))
+      if (!headers) continue
       val = headers
     } else if (f.boolean) {
       val = raw === 'true'
@@ -167,7 +149,6 @@ export const TransportEditConfigSection: React.FC<{ transport: TransportStatus }
 }) => {
   const { t } = useTranslation()
   const fields = useMemo(() => getTransportFields(transport.type), [transport.type])
-  const [confirmOpen, setConfirmOpen] = useState(false)
 
   const prefillValues = useCallback(
     (cfg: CoreCConfig): Record<string, string> | null => {
@@ -191,6 +172,7 @@ export const TransportEditConfigSection: React.FC<{ transport: TransportStatus }
 
   const buildApplyYaml = useCallback(
     (raw: string, flds: readonly RegistryEditField[], vals: Record<string, string>): string => {
+      if (!headerMap(decodeHeaderRows(vals.headers))) return ''
       const fullConfig = parseConfigYaml(raw)
       const existing = fullConfig.transports?.find((tp) => tp.name === transport.name)
       const entry = buildTransportEntry(transport, flds, vals)
@@ -223,28 +205,12 @@ export const TransportEditConfigSection: React.FC<{ transport: TransportStatus }
     buildPreviewYaml,
     buildApplyYaml,
     successKey: 'transports.editConfig.reloadSuccess',
-    failureKey: 'transports.editConfig.reloadFailed',
   })
-
-  // The reload button opens the ConfigApplyConfirmationDialog the list pages
-  // use (YAML diff + change summary + engine-suspend warning). The PUT only
-  // fires from the dialog's explicit confirm, and the dialog stays open
-  // showing the verbatim error when the reload fails.
-  const editWithGate: EntityEditConfigState = {
-    ...edit,
-    handleReload: async () => {
-      // Gate: do not reload here — only stage the confirmation dialog.
-      // Resolves false because nothing was reloaded on this call; the
-      // dialog's confirm invokes the real (ungated) edit.handleReload.
-      setConfirmOpen(true)
-      return false
-    },
-  }
 
   return (
     <>
       <EntityEditConfigCard
-        edit={editWithGate}
+        edit={edit}
         fields={fields}
         fieldIdPrefix="transport-field-"
         labelFor={(f) => t(f.labelKey)}
@@ -261,20 +227,7 @@ export const TransportEditConfigSection: React.FC<{ transport: TransportStatus }
           hideSecretAriaLabel: t('transports.editConfig.hideSecret'),
         }}
       />
-      <ConfigApplyConfirmationDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        conflict={edit.conflict}
-        beforeYaml={edit.beforeYaml}
-        afterYaml={edit.applyYaml}
-        applying={edit.isReloading}
-        applyError={edit.reloadError ?? undefined}
-        onConfirm={() => {
-          void edit.handleReload().then((ok) => {
-            if (ok) setConfirmOpen(false)
-          })
-        }}
-      />
+      <ConfigApplyConfirmationDialog {...edit.dialogProps} />
     </>
   )
 }

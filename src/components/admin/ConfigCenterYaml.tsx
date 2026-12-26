@@ -29,6 +29,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area'
 import type { ConfigSnapshot } from '@/hooks/useConfigHistory'
 import type { DiffLine } from '@/lib/yamlDiff'
+import { useConfigDraftStore } from '@/stores/configDraftStore'
 import { useThemeStore } from '@/stores/themeStore'
 
 /** Changes preview — line-by-line diff against savedConfig
@@ -132,13 +133,28 @@ export const YamlEditorCard: React.FC<{
           height="100%"
           defaultLanguage="yaml"
           value={yamlContent}
-          onChange={(val) => onYamlChange(val || '')}
+          saveViewState={false}
+          onMount={(editor) => {
+            const cursor = useConfigDraftStore.getState().cursor
+            if (cursor) {
+              editor.setPosition(cursor)
+              editor.revealPositionInCenterIfOutsideViewport(cursor)
+            }
+            const listener = editor.onDidChangeCursorPosition(({ position }) => {
+              useConfigDraftStore.setState({
+                cursor: { lineNumber: position.lineNumber, column: position.column },
+              })
+            })
+            editor.onDidDispose(() => listener.dispose())
+          }}
+          onChange={(val) => onYamlChange(val ?? '')}
           theme={resolvedTheme === 'dark' ? 'vs-dark' : 'light'}
           options={{
             minimap: { enabled: false },
             fontSize: 12,
             fontFamily: "'JetBrains Mono', Consolas, monospace",
             lineNumbers: 'on',
+            ariaLabel: t('config.yamlDraft'),
             scrollBeyondLastLine: false,
             tabSize: 2,
           }}
@@ -148,14 +164,16 @@ export const YamlEditorCard: React.FC<{
   )
 }
 
-/** Change history — persisted snapshots of every PUT /configs submission. */
+/** In-memory history for the active connection only. */
 export const ChangeHistoryCard: React.FC<{
   history: ConfigSnapshot[]
   onRestore: (snapshot: ConfigSnapshot) => void
-}> = ({ history, onRestore }) => {
+  onClear: () => void
+}> = ({ history, onRestore, onClear }) => {
   const { t } = useTranslation()
   const { resolvedTheme } = useThemeStore()
-  const [previewSnap, setPreviewSnap] = useState<ConfigSnapshot | null>(null)
+  const [selected, setSelected] = useState<ConfigSnapshot | null>(null)
+  const previewSnap = selected && history.includes(selected) ? selected : null
   return (
     <Card className="border-border bg-card">
       <CardHeader className="p-4 pb-2">
@@ -164,6 +182,11 @@ export const ChangeHistoryCard: React.FC<{
           <span>{t('config.history')}</span>
         </CardTitle>
         <CardDescription className="text-xs">{t('config.historyDesc')}</CardDescription>
+        {history.length > 0 && (
+          <Button size="sm" variant="outline" className="w-fit" onClick={onClear}>
+            {t('config.clearHistory')}
+          </Button>
+        )}
       </CardHeader>
       <CardContent className="p-4 pt-0">
         {history.length === 0 ? (
@@ -182,13 +205,15 @@ export const ChangeHistoryCard: React.FC<{
                     <div className="text-xs font-mono text-foreground">
                       {new Date(snap.timestamp).toLocaleString()}
                     </div>
-                    <div className="text-xs text-muted-foreground truncate">{snap.action}</div>
+                    <div className="text-xs text-muted-foreground truncate" title={snap.etag}>
+                      {snap.action} · {snap.etag ?? t('config.noVersion')}
+                    </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => setPreviewSnap(snap)}
+                      onClick={() => setSelected(snap)}
                       className="h-7 px-2 text-xs"
                       aria-label={t('config.previewSnapshot')}
                     >
@@ -213,7 +238,7 @@ export const ChangeHistoryCard: React.FC<{
       </CardContent>
 
       {/* Snapshot preview dialog */}
-      <Dialog open={previewSnap !== null} onOpenChange={(open) => !open && setPreviewSnap(null)}>
+      <Dialog open={previewSnap !== null} onOpenChange={(open) => !open && setSelected(null)}>
         <DialogContent className="max-w-3xl max-h-[80vh]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-sm">
@@ -231,6 +256,7 @@ export const ChangeHistoryCard: React.FC<{
               height="100%"
               defaultLanguage="yaml"
               value={previewSnap?.yaml ?? ''}
+              saveViewState={false}
               theme={resolvedTheme === 'dark' ? 'vs-dark' : 'light'}
               options={{
                 minimap: { enabled: false },
