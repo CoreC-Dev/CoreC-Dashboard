@@ -9,6 +9,8 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DeadLetterReplayList, filterDeadLetters } from '@/components/monitor/DeadLetterReplayList'
 import i18n from '@/i18n'
+import { WriteFailure } from '@/lib/writeValidation'
+import { connectWrites, mockWriteServer } from '@/test/writeServer'
 import type { DeadLetterEntry } from '@/types/models'
 
 // The dialogs live in a second module since the file split; on cold
@@ -91,12 +93,15 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  connectWrites()
+  mockWriteServer()
 })
 
 // vitest runs without globals:true — @testing-library/react's auto-cleanup
 // never registers; clean the DOM explicitly between tests.
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 describe('DeadLetterReplayList', () => {
@@ -174,14 +179,14 @@ describe('DeadLetterReplayList', () => {
       type: 'float32',
     })
     // Per-item results: both succeeded.
-    expect(await screen.findAllByText('Success')).toHaveLength(2)
-    expect(screen.getByText('2 succeeded, 0 failed')).toBeTruthy()
+    expect(await screen.findByText(/2 confirmed · 0 refused/)).toBeTruthy()
+    expect(screen.getAllByText(/Driver confirmed\./).length).toBeGreaterThanOrEqual(2)
   })
 
   it('reports per-item failures with the server message verbatim', async () => {
     vi.mocked(api.writeTag)
       .mockResolvedValueOnce({ success: true })
-      .mockRejectedValueOnce(new Error('driver not connected'))
+      .mockRejectedValueOnce(new WriteFailure('rejected', 'invalidCommand', 'driver not connected'))
     renderList()
 
     checkRow(0)
@@ -195,9 +200,8 @@ describe('DeadLetterReplayList', () => {
 
     // The batch runs to the end — a failed item does not abort the rest.
     await waitFor(() => expect(api.writeTag).toHaveBeenCalledTimes(2))
-    expect(await screen.findByText('Failed')).toBeTruthy()
-    expect(screen.getByText(/driver not connected/)).toBeTruthy()
-    expect(screen.getByText('1 succeeded, 1 failed')).toBeTruthy()
+    expect(await screen.findByText(/1 confirmed · 1 refused/)).toBeTruthy()
+    expect(screen.getAllByText(/driver not connected/).length).toBeGreaterThan(0)
   })
 
   it('select-all stages every visible entry for the batch', async () => {
@@ -232,8 +236,7 @@ describe('DeadLetterReplayList', () => {
     // The dialog lists the exact command, the recorded failure reason…
     expect(screen.getByText(/This command previously failed \(driver disconnected\)/)).toBeTruthy()
     expect(screen.getByText('[plc1/meter-01] pump = true (bool)')).toBeTruthy()
-    // "3 attempts exhausted" appears in both rows and once more in the dialog.
-    expect(screen.getAllByText('Attempts exhausted: 3').length).toBe(3)
+    expect(screen.getAllByText('Attempts: 3').length).toBe(3)
     // …and nothing has been sent yet.
     expect(api.writeTag).not.toHaveBeenCalled()
 
@@ -356,7 +359,7 @@ describe('DeadLetterReplayList — view-tag deep link', () => {
     const links = await screen.findAllByRole('link', { name: 'View tag' })
     expect(links).toHaveLength(2)
     expect(links[0].getAttribute('href')).toContain(
-      '/corec/inst1/monitor/tags?driver=plc1&tag=pump',
+      '/corec/inst1/monitor/tags?driver=plc1&tag=pump&device=meter-01',
     )
     expect(links[1].getAttribute('href')).toContain(
       '/corec/inst1/monitor/tags?driver=plc2&tag=temp',

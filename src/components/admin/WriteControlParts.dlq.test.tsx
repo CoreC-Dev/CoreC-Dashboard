@@ -4,12 +4,14 @@
 // no-match state instead of a blank card. (The pure rules live in
 // lib/deadLetterFilter.test; the driver Select cannot be driven open in
 // jsdom — the alerts-filter tests hit the same limitation.)
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { DeadLetterTable } from '@/components/admin/WriteControlParts'
+import { DeadLetterReplayList } from '@/components/monitor/DeadLetterReplayList'
 import i18n from '@/i18n'
+import { connectWrites } from '@/test/writeServer'
 import type { DeadLetterEntry } from '@/types/models'
 
 const dl = (driver: string, tag: string, error: string): DeadLetterEntry => ({
@@ -25,22 +27,20 @@ const ENTRIES = [
 ]
 
 function renderTable(source: 'engine' | 'ingress' = 'engine') {
+  connectWrites()
   return render(
     <MemoryRouter>
-      <DeadLetterTable
-        visibleDeadLetters={ENTRIES}
-        source={source}
-        loadingDlq={false}
-        errorDlq={false}
-        fetchingDlq={false}
-        dlqError={null}
-        dlqClearedMsg={null}
-        replayError={null}
-        onRefresh={vi.fn()}
-        onClearAll={vi.fn()}
-        onReplay={vi.fn()}
-        isWritePending={false}
-      />
+      <QueryClientProvider client={new QueryClient()}>
+        <DeadLetterReplayList
+          deadLetters={ENTRIES}
+          source={source}
+          isLoading={false}
+          isError={false}
+          isFetching={false}
+          error={null}
+          onRefresh={vi.fn()}
+        />
+      </QueryClientProvider>
     </MemoryRouter>,
   )
 }
@@ -84,15 +84,15 @@ describe('DeadLetterTable search', () => {
 })
 
 describe('DeadLetterTable source-aware header', () => {
-  it('shows the retry-exhaustion title for the engine queue', () => {
+  it('labels the engine queue without assuming retries were exhausted', () => {
     renderTable('engine')
-    expect(screen.getByText('Failed writes (retries exhausted)')).toBeTruthy()
+    expect(screen.getByText('Failed incoming commands')).toBeTruthy()
     expect(screen.queryByText('Ingress drops (channel full)')).toBeNull()
   })
 
   it('shows the ingress-drop title for the ingress queue', () => {
     renderTable('ingress')
     expect(screen.getByText('Ingress drops (channel full)')).toBeTruthy()
-    expect(screen.queryByText('Failed writes (retries exhausted)')).toBeNull()
+    expect(screen.queryByText('Failed incoming commands')).toBeNull()
   })
 })

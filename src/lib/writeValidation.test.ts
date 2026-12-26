@@ -1,7 +1,14 @@
 import type { TFunction } from 'i18next'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DataTypeString } from '@/lib/constants'
-import { parseWriteValue, validateValue } from '@/lib/writeValidation'
+import {
+  expectedRaw,
+  normalizeWriteCommand,
+  parseWriteValue,
+  validateValue,
+  WriteFailure,
+  writeErrorMessage,
+} from '@/lib/writeValidation'
 
 // A pure stand-in for i18next's TFunction. validateValue only depends on the
 // return being a non-null string for invalid input and null for valid input.
@@ -225,12 +232,12 @@ describe('validateValue — float64 (-MAX_VALUE..MAX_VALUE)', () => {
   })
 })
 
-describe('validateValue — string / bytes (accept-anything fallback)', () => {
+describe('validateValue — strings and canonical Base64 bytes', () => {
   it.each(['hello', '', '123', 'true', 'any arbitrary text!'])('string accepts %p', (raw) => {
     expect(validateValue(raw, 'string', t)).toBeNull()
   })
 
-  it.each(['deadbeef', '', '\x00\x01'])('bytes accepts %p', (raw) => {
+  it.each(['deadbeef', '', 'AAE='])('bytes accepts %p', (raw) => {
     expect(validateValue(raw, 'bytes', t)).toBeNull()
   })
 
@@ -240,11 +247,37 @@ describe('validateValue — string / bytes (accept-anything fallback)', () => {
   })
 })
 
-describe('validateValue — fallback for unknown non-numeric types', () => {
-  // Any dt that is not bool and does not start with int/uint/float falls
-  // through to the accept-anything branch and returns null.
-  it('accepts any value for an unrecognised type', () => {
-    expect(validateValue('whatever', 'custom' as never, t)).toBeNull()
+describe('wire safety', () => {
+  const cmd = { driver: 'd', tag: 't', type: 'int16', value: 120 } as const
+  it('rejects unknown type, non-base64 bytes and fractions hidden by rounding', () => {
+    expect(validateValue('whatever', 'custom' as never, t)).toBe('write.invalidCommand')
+    expect(validateValue('\x00\x01', 'bytes', t)).toBe('write.errBytes')
+    expect(() => parseWriteValue('9007199254740991.1', 'int64')).toThrow()
+    expect(() => parseWriteValue('1e-500', 'float64')).toThrow()
+    expect(() => normalizeWriteCommand({ ...cmd, type: 13 })).toThrow()
+    expect(() => normalizeWriteCommand({ ...cmd, value: null })).toThrow()
+    expect(() => normalizeWriteCommand({ ...cmd, value: true })).toThrow()
+  })
+  it('preserves raw and numeric types, strips provenance and freezes normalized scalar commands', () => {
+    const original = {
+      ...cmd,
+      source: 'api',
+      remote: 'caller',
+      request_id: 'old',
+      type: 2,
+      raw: true,
+    }
+    const clean = normalizeWriteCommand(original)
+    expect(Object.isFrozen(clean)).toBe(true)
+    expect(clean).toEqual({ ...cmd, type: 2, raw: true })
+    expect(expectedRaw(clean, 0.1, 10)).toBe(120)
+    expect(expectedRaw(cmd, 0.1, 10)).toBe(1100)
+    expect(expectedRaw(cmd, 0.1)).toBe(1200)
+    expect(() => expectedRaw(cmd, 0.001)).toThrow()
+    expect(writeErrorMessage(new WriteFailure('rejected', 'invalidCommand', 'busy'), t)).toContain(
+      'busy',
+    )
+    expect(writeErrorMessage(new Error('secret'), t)).toBe('write.unknown')
   })
 })
 
@@ -252,6 +285,10 @@ describe('validateValue — fallback for unknown non-numeric types', () => {
 // the batch-write table.
 describe('parseWriteValue', () => {
   it.each([
+    [' 1 ', 'bool', true],
+    [' TrUE ', 'bool', true],
+    [' FaLsE ', 'bool', false],
+    [' 0 ', 'bool', false],
     ['true', 'bool', true],
     ['TRUE', 'bool', true],
     ['1', 'bool', true],

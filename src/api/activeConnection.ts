@@ -15,10 +15,17 @@ export interface ActiveConnection {
 }
 
 let active: ActiveConnection | null = null
+let generation = 0
+
+/** An identical reconnect also invalidates outstanding approvals. */
+export function getConnectionGeneration(): number {
+  return generation
+}
 
 /** Set the active connection (called by ConnectionProvider on mount). */
 export function setActiveConnection(conn: ActiveConnection | null): void {
-  active = conn
+  generation++
+  active = conn && Object.freeze({ ...conn })
 }
 
 /** Get the current active connection (called by apiRequest / WebSocket). */

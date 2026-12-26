@@ -9,6 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { WriteControlPage } from '@/features/admin/WriteControlPage'
 import i18n from '@/i18n'
 import { useConnectionStore } from '@/stores/connectionStore'
+import { connectWrites, drivers, mockWriteServer } from '@/test/writeServer'
 
 // Suite timeout raised above the 5s default for heavy render load.
 vi.setConfig({ testTimeout: 15_000 })
@@ -48,18 +49,7 @@ const { ENGINE_DL, INGRESS_DL } = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/endpoints', () => ({
-  getDrivers: vi.fn().mockResolvedValue({ drivers: [{ name: 'plc1', type: 'modbus-tcp' }] }),
-  getConfigsRaw: vi
-    .fn()
-    .mockResolvedValue(
-      [
-        'drivers:',
-        '  - name: plc1',
-        '    type: modbus-tcp',
-        '    settings:',
-        '      host: 192.168.1.100',
-      ].join('\n'),
-    ),
+  getDrivers: vi.fn(),
   getDeadLetters: vi.fn().mockResolvedValue({ failed_writes: [ENGINE_DL], count: 1 }),
   writeTag: vi.fn(),
 }))
@@ -92,7 +82,26 @@ function renderPage(search = '') {
   return { ...utils, qc }
 }
 
-// Per-source endpoint behaviour: ingress drops vs engine retries.
+it('shows connection and permission guidance rather than a dead form without eligible drivers', async () => {
+  vi.mocked(api.getDrivers).mockResolvedValueOnce({ drivers: [] })
+  renderPage()
+  expect(await screen.findByText(/No verified writable points/)).toBeVisible()
+  expect(screen.queryByText('Next: confirm write')).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: /driver/i })).toBeVisible()
+})
+
+it('shows stale rows but disables replay on queue refresh failure', async () => {
+  const { qc } = renderPage()
+  expect(await screen.findByText('Attempts: 3')).toBeInTheDocument()
+  vi.mocked(api.getDeadLetters).mockRejectedValueOnce(new Error('unavailable'))
+  await act(async () => {
+    await qc.invalidateQueries({ queryKey: ['deadLetters'] })
+  })
+  expect(await screen.findByText(/Last verified/)).toBeVisible()
+  expect(screen.getByText('Attempts: 3')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Replay Command' })).toBeDisabled()
+})
+
 function mockPerSourceDeadLetters() {
   vi.mocked(api.getDeadLetters).mockImplementation(async (source) =>
     source === 'ingress'
@@ -108,7 +117,21 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  sessionStorage.clear()
+  connectWrites()
+  mockWriteServer()
+  vi.mocked(api.getDrivers).mockResolvedValue({
+    drivers: drivers.map((driver) => ({
+      ...driver,
+      type: 'test',
+      write_route: driver.name === 'plc1' ? 'device-tag' : 'driver-tag',
+      last_read: '',
+      last_error: '',
+      tag_count: 1,
+      read_count: 0,
+      error_count: 0,
+      reconnect_count: 0,
+    })),
+  })
   vi.mocked(api.getDeadLetters).mockResolvedValue({ failed_writes: [ENGINE_DL], count: 1 })
 })
 
@@ -116,6 +139,7 @@ beforeEach(() => {
 // never registers; clean the DOM explicitly between tests.
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 describe('WriteControlPage dead-letter replay gate', () => {
@@ -133,14 +157,12 @@ describe('WriteControlPage dead-letter replay gate', () => {
 
     expect(await screen.findByText('Confirm Write Command')).toBeTruthy()
     // The staged command is listed in full…
-    expect(screen.getAllByText('plc1').length).toBeGreaterThan(0)
-    expect(screen.getByText('meter-01')).toBeTruthy()
-    expect(screen.getByText('pump')).toBeTruthy()
+    expect(screen.getByText('[plc1/meter-01] pump = true (bool)')).toBeTruthy()
     // …along with the dead-letter context: when it failed, retries
     // exhausted, and the recorded error (the report's warning copy).
     expect(screen.getByText(/This command previously failed \(driver disconnected\)/)).toBeTruthy()
     expect(screen.getByText(/Last failed:/)).toBeTruthy()
-    expect(screen.getAllByText('Retries exhausted: 3').length).toBe(2)
+    expect(screen.getAllByText('Attempts: 3').length).toBe(2)
     // Nothing sent yet.
     expect(api.writeTag).not.toHaveBeenCalled()
 
@@ -178,7 +200,7 @@ describe('WriteControlPage dead-letter replay gate', () => {
   it('manual write path unchanged: empty form submit shows the validation error, no dialog', async () => {
     renderPage()
 
-    expect(await screen.findByText('Field Control & Dead Letter Queue')).toBeTruthy()
+    expect(await screen.findByText('Next: confirm write')).toBeTruthy()
 
     // jsdom does not run submit-button activation on fireEvent.click for
     // forms with unmet `required` constraints — dispatch submit directly.
@@ -198,7 +220,7 @@ describe('WriteControlPage dead-letter queue source', () => {
 
     expect(await screen.findByText('[plc1] Tag: pump = true (bool)')).toBeTruthy()
     expect(
-      screen.getByRole('button', { name: 'Engine retries' }).getAttribute('aria-pressed'),
+      screen.getByRole('button', { name: 'Engine failures' }).getAttribute('aria-pressed'),
     ).toBe('true')
     expect(screen.getByRole('button', { name: 'Ingress drops' }).getAttribute('aria-pressed')).toBe(
       'false',
@@ -208,7 +230,7 @@ describe('WriteControlPage dead-letter queue source', () => {
     expect(qc.getQueryState(['deadLetters', 'engine'])?.status).toBe('success')
     expect(screen.getByTestId('url-probe').textContent).toBe('')
     // Engine entry shows retries, not an ingress annotation.
-    expect(screen.getByText('Retries exhausted: 3')).toBeTruthy()
+    expect(screen.getByText('Attempts: 3')).toBeTruthy()
     expect(screen.queryByText(/Ingress drop ·/)).toBeNull()
   })
 
@@ -237,7 +259,7 @@ describe('WriteControlPage dead-letter queue source', () => {
     mockPerSourceDeadLetters()
     const { qc } = renderPage()
 
-    expect(await screen.findByText('Retries exhausted: 3')).toBeTruthy()
+    expect(await screen.findByText('Attempts: 3')).toBeTruthy()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Ingress drops' }))
@@ -249,10 +271,10 @@ describe('WriteControlPage dead-letter queue source', () => {
 
     // Back to engine: same collision-prone entry renders again from its own cache.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Engine retries' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Engine failures' }))
     })
     expect(screen.getByTestId('url-probe').textContent).toBe('engine')
-    expect(await screen.findByText('Retries exhausted: 3')).toBeTruthy()
+    expect(await screen.findByText('Attempts: 3')).toBeTruthy()
     expect(screen.queryByText(/Ingress drop ·/)).toBeNull()
   })
 
@@ -295,7 +317,7 @@ describe('WriteControlPage dead-letter queue source', () => {
 
     expect(await screen.findByText('Ingress drop · mqtt-out')).toBeTruthy()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Clear All' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Hide visible locally' }))
     })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
@@ -304,9 +326,12 @@ describe('WriteControlPage dead-letter queue source', () => {
 
     // Same driver/tag/failed_at in the engine queue stays visible.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Engine retries' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Engine failures' }))
     })
     expect(await screen.findByText('[plc1] Tag: pump = true (bool)')).toBeTruthy()
-    expect(screen.getByText('Retries exhausted: 3')).toBeTruthy()
+    expect(screen.getByText('Attempts: 3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ingress drops' }))
+    fireEvent.click(await screen.findByText('Show hidden (1)'))
+    expect(await screen.findByText('Ingress drop · mqtt-out')).toBeTruthy()
   })
 })

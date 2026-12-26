@@ -89,6 +89,7 @@ function sources(since: string): Source[] {
             driver: text(write.driver),
             tag: text(write.tag),
             success: write.success,
+            ...(write.outcome_unknown ? { outcome_unknown: true } : {}),
             source: write.source,
             ...(write.error ? { error: text(write.error) } : {}),
           },

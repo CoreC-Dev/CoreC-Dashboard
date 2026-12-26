@@ -1,41 +1,28 @@
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
+import { writeScope } from '@/api/writeTarget'
 
-/**
- * sessionStorage-backed set of dead-letter keys the operator has cleared.
- *
- * CoreC exposes no DELETE
- * endpoint for dead letters, so "Clear All" is a client-side hide. Without
- * persistence the cleared set would be lost on unmount/refresh and the
- * cleared entries would reappear.
- */
+const hidden = new Map<symbol, ReadonlySet<string>>()
+const empty = new Set<string>()
+const listeners = new Set<() => void>()
 
-const DLQ_CLEARED_KEY = 'corec_dlq_cleared'
-// Cap the persisted cleared-key set so sessionStorage cannot grow unbounded.
-// Set preserves insertion order, so the oldest entries are dropped first
-// when the cap is exceeded.
-const MAX_CLEARED_DLQ_KEYS = 200
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
 
+/** Hiding isn't deletion or acknowledgement; all entries return on reload. */
 export function useClearedDlqKeys() {
-  const [clearedDlqKeys, setClearedDlqKeys] = useState<Set<string>>(() => {
-    try {
-      const stored = sessionStorage.getItem(DLQ_CLEARED_KEY)
-      if (stored) return new Set(JSON.parse(stored) as string[])
-    } catch {
-      // Ignore parse errors — start with an empty set.
-    }
-    return new Set()
-  })
-
-  // Persist cleared keys to sessionStorage whenever they change.
-  useEffect(() => {
-    try {
-      const arr = [...clearedDlqKeys]
-      const toStore = arr.length > MAX_CLEARED_DLQ_KEYS ? arr.slice(-MAX_CLEARED_DLQ_KEYS) : arr
-      sessionStorage.setItem(DLQ_CLEARED_KEY, JSON.stringify(toStore))
-    } catch {
-      // sessionStorage may be unavailable (private mode) — silently ignore.
-    }
-  }, [clearedDlqKeys])
-
+  const scope = writeScope()
+  const clearedDlqKeys = useSyncExternalStore(
+    subscribe,
+    () => (scope && hidden.get(scope)) ?? empty,
+  )
+  function setClearedDlqKeys(keys: Set<string>) {
+    if (!scope || scope !== writeScope()) return
+    hidden.set(scope, new Set([...keys].slice(-1000)))
+    for (const notify of listeners) notify()
+  }
   return { clearedDlqKeys, setClearedDlqKeys }
 }

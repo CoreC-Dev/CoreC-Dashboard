@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { getWriteHistoryFiltered } from '@/api/endpoints'
 import { WriteHistoryTable } from '@/components/admin/WriteHistoryTable'
 import i18n from '@/i18n'
 import { useConnectionStore } from '@/stores/connectionStore'
-import type { WriteHistoryResponse } from '@/types/api'
+import { type WriteHistoryResponse, writeHistoryResponseSchema } from '@/types/api'
 
 vi.mock('@/api/endpoints', () => ({ getWriteHistoryFiltered: vi.fn() }))
 
@@ -61,6 +62,82 @@ it.each([
   expect(within(commandRow).getByRole('cell', { name: command })).toBeInTheDocument()
   expect(commandRow).toHaveTextContent('—')
 })
+
+it.each([
+  ['en', 'Result unknown', 'Check the device state'],
+  ['zh-CN', '结果待核实', '切勿重复下发'],
+])('shows uncertainty separately from failure in %s', async (language, label, guidance) => {
+  await i18n.changeLanguage(language)
+  const { writes } = writeHistoryResponseSchema.parse({
+    count: 1,
+    writes: [{ ...single, success: false, outcome_unknown: true, error: 'lost ACK' }],
+  })
+  const table = await renderTable(writes)
+  expect(within(table).getByText(label)).toBeVisible()
+  expect(table).toHaveTextContent(guidance)
+  expect(table).toHaveTextContent('lost ACK')
+  expect(table).not.toHaveTextContent(i18n.t('writeHistory.failed'))
+})
+
+it.each([null, 'true', 1, true])(
+  'rejects invalid success evidence with outcome_unknown=%j',
+  (flag) => {
+    expect(() =>
+      writeHistoryResponseSchema.parse({
+        count: 1,
+        writes: [{ ...single, outcome_unknown: flag }],
+      }),
+    ).toThrow()
+  },
+)
+
+it.each([true, false])(
+  'filters by command and device, explaining whether request ID matched: %s',
+  async (exact) => {
+    await i18n.changeLanguage('en')
+    useConnectionStore.getState().setConnected(true)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+    vi.mocked(getWriteHistoryFiltered).mockResolvedValue({
+      writes: [
+        { ...single, device: 'A', value: 23, request_id: exact ? 'req-1' : undefined },
+        { ...single, device: 'B', value: 24 },
+        { ...single, device: 'A', value: 25, request_id: 'req-2' },
+      ],
+      count: 3,
+      total: 4,
+      capacity: 1000,
+      limit: 100,
+      has_more: true,
+      persistence_configured: false,
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter
+          initialEntries={['/?section=writes&request_id=req-1&driver=plc&device=A&tag=temp']}
+        >
+          <WriteHistoryTable />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const table = await screen.findByRole('table')
+    expect(getWriteHistoryFiltered).toHaveBeenCalledWith({
+      limit: 100,
+      request_id: 'req-1',
+      driver: 'plc',
+      tag: 'temp',
+    })
+    expect(
+      screen.getByText(exact ? /Matching request ID\./ : /cannot prove this command executed/),
+    ).toBeInTheDocument()
+    expect(within(table).getAllByRole('row')).toHaveLength(2)
+    expect(table).toHaveTextContent('plc.A.temp')
+    expect(table).not.toHaveTextContent('req-2')
+    expect(screen.getByText(/Latest 100 at most/)).toHaveTextContent('More records retained')
+    expect(screen.getByText(/capacity: 1000/)).toHaveTextContent('In memory only')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear command filter' }))
+    await waitFor(() => expect(getWriteHistoryFiltered).toHaveBeenCalledWith({ limit: 100 }))
+  },
+)
 
 it('requests 100 attempts and caps the rendered history even if the server returns more', async () => {
   await renderTable(Array.from({ length: 101 }, (_, i) => ({ ...single, tag: `t${i}` })))

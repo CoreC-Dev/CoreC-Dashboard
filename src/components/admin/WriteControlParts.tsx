@@ -1,42 +1,8 @@
-import {
-  AlertCircle,
-  AlertOctagon,
-  CheckCircle2,
-  Clock,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Send,
-  Terminal,
-  Trash2,
-} from 'lucide-react'
-import type React from 'react'
-import { useMemo, useState } from 'react'
+import { type FocusEvent, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { WriteHistoryLink } from '@/components/admin/WriteHistoryLink'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import type { WriteDestination } from '@/api/writePreview'
 import { Input } from '@/components/ui/input'
-import { InlinePanelSkeleton } from '@/components/ui/page-skeleton'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import type { DataTypeString } from '@/lib/constants'
-import { filterWriteDeadLetters } from '@/lib/deadLetterFilter'
-import { DATA_TYPES } from '@/types/config'
-import type { DeadLetterEntry } from '@/types/models'
+import { validateValue } from '@/lib/writeValidation'
 
 interface TagComboboxProps {
   value: string
@@ -44,454 +10,226 @@ interface TagComboboxProps {
   availableTags: { name: string; type: string }[]
   onTypeChange?: (type: string) => void
   placeholder?: string
+  id?: string
+  errorId?: string
 }
 
-/**
- * Combobox for the Tag field: always editable free-text input with a
- * dropdown of configured tag suggestions that filters as you type.
- * Selecting a suggestion auto-fills the data type.
- */
-export const TagCombobox: React.FC<TagComboboxProps> = ({
+export function TagCombobox({
   value,
   onChange,
   availableTags,
   onTypeChange,
   placeholder,
-}) => {
+  id,
+  errorId,
+}: TagComboboxProps) {
   const [open, setOpen] = useState(false)
-
-  const filtered = useMemo(() => {
-    if (!value) return availableTags
-    const lower = value.toLowerCase()
-    return availableTags.filter((tg) => tg.name.toLowerCase().includes(lower))
-  }, [availableTags, value])
-
+  const filtered = availableTags.filter((item) =>
+    item.name.toLowerCase().includes(value.toLowerCase()),
+  )
+  const container = useRef<HTMLDivElement>(null)
+  function onBlur(event: FocusEvent) {
+    if (!container.current?.contains(event.relatedTarget)) setOpen(false)
+  }
   return (
-    <div className="relative">
+    <div className="relative" ref={container}>
       <Input
+        onBlur={onBlur}
+        id={id}
         placeholder={placeholder}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        autoComplete="off"
         required
-        className="h-9 font-mono text-xs"
+        aria-invalid={!!errorId}
+        aria-describedby={errorId}
+        onChange={(e) => {
+          onChange(e.target.value)
+          setOpen(true)
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false)
+        }}
       />
       {open && filtered.length > 0 && (
-        <div className="absolute z-50 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover shadow-md">
-          {filtered.map((tg) => (
-            <button
-              key={tg.name}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault()
-                onChange(tg.name)
-                onTypeChange?.(tg.type)
-                setOpen(false)
-              }}
-              className="flex w-full items-center justify-between px-3 py-1.5 text-xs font-mono hover:bg-accent transition-colors"
-            >
-              <span>{tg.name}</span>
-              <span className="text-muted-foreground ml-2">({tg.type})</span>
-            </button>
-          ))}
+        <div className="absolute z-10 inset-x-0 max-h-48 overflow-y-auto rounded-md border border-border bg-popover shadow-md">
+          {filtered.map((item) => {
+            function select() {
+              onChange(item.name)
+              onTypeChange?.(item.type)
+              setOpen(false)
+            }
+            return (
+              <button
+                type="button"
+                key={item.name}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  select()
+                }}
+                onBlur={onBlur}
+                onClick={select}
+                className="flex w-full justify-between gap-1 p-2 font-mono text-xs hover:bg-accent focus:bg-accent"
+              >
+                <span className="break-all">{item.name}</span>
+                <span>({item.type})</span>
+              </button>
+            )
+          })}
         </div>
       )}
     </div>
   )
 }
 
-interface WriteFormProps {
-  drivers: { name: string; type: string }[]
+export interface DraftRow {
+  id: number
   driver: string
-  setDriver: (v: string) => void
   device: string
-  setDevice: (v: string) => void
   tag: string
-  setTag: (v: string) => void
-  availableTags: { name: string; type: string }[]
-  type: DataTypeString
-  setType: (v: DataTypeString) => void
   value: string
-  setValue: (v: string) => void
-  successMsg: string | null
-  errorMsg: string | null
-  onSubmit: (e: React.FormEvent) => void
-  confirmOpen: boolean
 }
 
-export const WriteForm: React.FC<WriteFormProps> = ({
-  drivers,
-  driver,
-  setDriver,
-  device,
-  setDevice,
-  tag,
-  setTag,
-  availableTags,
-  type,
-  setType,
-  value,
-  setValue,
-  successMsg,
-  errorMsg,
-  onSubmit,
-  confirmOpen,
-}) => {
+export function destinationFor(row: DraftRow, options: WriteDestination[]) {
+  return options.find(
+    (dest) =>
+      row.driver === dest.driver && row.tag === dest.tag && row.device === (dest.device ?? ''),
+  )
+}
+
+export const selectClass =
+  'block h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'
+
+export function WriteFields({
+  row,
+  options,
+  change,
+  submitted,
+  index,
+}: {
+  row: DraftRow
+  options: WriteDestination[]
+  change: (row: DraftRow) => void
+  submitted: boolean
+  index?: number
+}) {
   const { t } = useTranslation()
-
+  const id = useId()
+  const drivers = [...new Set(options.map((d) => d.driver))]
+  const targets = options.filter((d) => d.driver === row.driver)
+  const hasDevice = targets.some((d) => d.route === 'device-tag')
+  const devices = [...new Set(targets.map((d) => d.device))]
+  const tags = targets.filter((d) => (d.device ?? '') === row.device)
+  const dest = destinationFor(row, options)
+  const missing = !row.driver || !row.tag
+  const missingError = t(index !== undefined ? 'write.batchRowMissing' : 'write.selectDriverAndTag')
+  const error = !submitted
+    ? null
+    : !dest
+      ? missing
+        ? missingError
+        : t('write.readOnly')
+      : validateValue(row.value, dest.type, t)
+  const invalid = !drivers.includes(row.driver)
+    ? 'driver'
+    : hasDevice && !devices.includes(row.device)
+      ? 'device'
+      : !dest
+        ? 'tag'
+        : 'value'
+  function relation(field: string) {
+    return {
+      id: `${id}-${field}`,
+      'aria-invalid': !!error && field === invalid,
+      'aria-describedby': error && field === invalid ? id : undefined,
+    }
+  }
+  const valueLabel = `${t('write.targetValue')}${dest ? ` (${dest.type})` : ''}`
   return (
-    <Card className="lg:col-span-2 border-border bg-card">
-      <CardHeader className="p-4 pb-2">
-        <CardTitle className="text-sm font-semibold flex items-center space-x-2">
-          <Terminal className="w-4 h-4 text-primary" />
-          <span>{t('write.dispatch')}</span>
-        </CardTitle>
-        <CardDescription className="text-xs">{t('write.dispatchDesc')}</CardDescription>
-      </CardHeader>
-
-      <form onSubmit={onSubmit}>
-        <CardContent className="p-4 space-y-4">
-          {successMsg && (
-            <div className="p-3 rounded-lg bg-status-running/10 border border-status-running/20 text-status-running text-xs flex items-center space-x-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{successMsg}</span>
-              <WriteHistoryLink />
-            </div>
-          )}
-
-          {errorMsg && (
-            <div className="p-3 rounded-lg bg-status-error/10 border border-status-error/20 text-status-error text-xs flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">
-                {t('write.targetDriver')} *
-              </label>
-              <Select value={driver} onValueChange={setDriver}>
-                <SelectTrigger>
-                  <SelectValue placeholder={t('write.selectDriver')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {drivers.map((d) => (
-                    <SelectItem key={d.name} value={d.name}>
-                      {d.name} ({d.type})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">
-                {t('write.deviceOptional')}
-              </label>
-              <Input
-                placeholder={t('write.devicePlaceholder')}
-                value={device}
-                onChange={(e) => setDevice(e.target.value)}
-                className="h-9 text-xs"
-              />
-              <p className="text-[10px] text-muted-foreground leading-tight">
-                {t('write.deviceHint')}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">
-                {t('write.tagName')} *
-              </label>
-              <TagCombobox
-                value={tag}
-                onChange={(v) => setTag(v)}
-                availableTags={availableTags}
-                onTypeChange={(ty) => setType(ty as DataTypeString)}
-                placeholder={t('write.tagPlaceholder')}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">
-                {t('write.dataType')} *
-              </label>
-              <Select value={type} onValueChange={(v) => setType(v as DataTypeString)}>
-                <SelectTrigger className="font-mono">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {DATA_TYPES.map((dt) => (
-                    <SelectItem key={dt} value={dt} className="font-mono">
-                      {dt}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-foreground">
-              {t('write.targetValue')} *
-            </label>
-            <Input
-              placeholder={
-                type === 'bool' ? t('write.boolPlaceholder') : t('write.valuePlaceholder')
-              }
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              required
-              className="h-9 font-mono text-xs"
-            />
-          </div>
-
-          <div className="p-3 rounded-lg bg-status-warning/10 border border-status-warning/20 text-xs text-status-warning">
-            {t('write.confirmWarning')}
-          </div>
-        </CardContent>
-
-        <CardFooter className="p-4 pt-0">
-          <Button
-            type="submit"
-            disabled={confirmOpen}
-            className="w-full sm:w-auto h-9 font-semibold flex items-center space-x-2 glow-primary"
+    <div className="grid min-w-0 gap-3 sm:grid-cols-2 text-sm">
+      <div className="space-y-1 min-w-0">
+        <label htmlFor={`${id}-driver`}>{t('write.targetDriver')}</label>
+        <select
+          className={selectClass}
+          {...relation('driver')}
+          value={row.driver}
+          required
+          onChange={(e) =>
+            change({ ...row, driver: e.target.value, tag: '', device: '', value: '' })
+          }
+        >
+          <option value="">{t('write.selectDriver')}</option>
+          {drivers.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {hasDevice ? (
+        <div className="space-y-1 min-w-0">
+          <label htmlFor={`${id}-device`}>{t('write.device')}</label>
+          <select
+            className={selectClass}
+            {...relation('device')}
+            value={row.device}
+            required
+            onChange={(e) => change({ ...row, device: e.target.value, tag: '', value: '' })}
           >
-            <span>{t('write.submit')}</span>
-            <Send className="w-3.5 h-3.5" />
-          </Button>
-        </CardFooter>
-      </form>
-    </Card>
-  )
-}
-
-interface DeadLetterTableProps {
-  visibleDeadLetters: DeadLetterEntry[]
-  /** Queue shown: 'engine' = retry-exhausted writes; 'ingress' = transport
-   *  command-channel drops. Selects the card title/description. */
-  source: 'engine' | 'ingress'
-  loadingDlq: boolean
-  errorDlq: boolean
-  fetchingDlq: boolean
-  dlqError: unknown
-  dlqClearedMsg: string | null
-  replayError: string | null
-  onRefresh: () => void
-  onClearAll: () => void
-  /** Replay request for ONE dead letter: stages the entry in the
-   * page's write-confirmation dialog — the full entry is passed so the
-   * gate can also list failed_at/attempts/last error. Fires no write. */
-  onReplay: (dl: DeadLetterEntry) => void
-  isWritePending: boolean
-}
-
-export const DeadLetterTable: React.FC<DeadLetterTableProps> = ({
-  visibleDeadLetters,
-  source,
-  loadingDlq,
-  errorDlq,
-  fetchingDlq,
-  dlqError,
-  dlqClearedMsg,
-  replayError,
-  onRefresh,
-  onClearAll,
-  onReplay,
-  isWritePending,
-}) => {
-  const { t } = useTranslation()
-
-  // Locate one driver's failures among hundreds of dead letters.
-  const [dlqSearch, setDlqSearch] = useState('')
-  const [dlqDriver, setDlqDriver] = useState('all')
-
-  const uniqueDlqDrivers = useMemo(
-    () => Array.from(new Set(visibleDeadLetters.map((dl) => dl.command.driver))).sort(),
-    [visibleDeadLetters],
-  )
-  const filteredDeadLetters = useMemo(
-    () => filterWriteDeadLetters(visibleDeadLetters, dlqSearch, dlqDriver),
-    [visibleDeadLetters, dlqSearch, dlqDriver],
-  )
-
-  // Cap rendered dead letters to prevent DOM overload — the
-  // cap applies to the FILTERED set, so entries beyond the first 100 stay
-  // findable through search/filter.
-  const MAX_VISIBLE_DLQ = 100
-  const cappedDeadLetters = filteredDeadLetters.slice(0, MAX_VISIBLE_DLQ)
-
-  return (
-    <Card className="border-border bg-card">
-      <CardHeader className="p-4 flex flex-row items-center justify-between">
-        <div>
-          <CardTitle className="text-sm font-semibold flex items-center space-x-2 text-status-error">
-            <AlertOctagon className="w-4 h-4" />
-            <span>
-              {source === 'ingress'
-                ? t('write.deadLetterTitleIngress')
-                : t('write.deadLetterTitle')}
-            </span>
-          </CardTitle>
-          <CardDescription className="text-xs">
-            {source === 'ingress' ? t('write.deadLetterDescIngress') : t('write.deadLetterDesc')}
-          </CardDescription>
-          <WriteHistoryLink />
-        </div>
-        <div className="flex items-center gap-2">
-          {visibleDeadLetters.length > 0 && (
-            <>
-              {/* Search by tag name / verbatim error text. */}
-              <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-                <Input
-                  type="text"
-                  value={dlqSearch}
-                  onChange={(e) => setDlqSearch(e.target.value)}
-                  placeholder={t('write.searchDeadLetters')}
-                  className="h-8 w-44 pl-8 pr-2 text-xs"
-                />
-              </div>
-              {/* Narrow to one driver's failures. */}
-              <Select value={dlqDriver} onValueChange={setDlqDriver}>
-                <SelectTrigger className="h-8 w-36 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" className="text-xs">
-                    {t('write.driverFilterAll')}
-                  </SelectItem>
-                  {uniqueDlqDrivers.map((d) => (
-                    <SelectItem key={d} value={d} className="font-mono text-xs">
-                      {d}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </>
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onClearAll}
-            disabled={visibleDeadLetters.length === 0 || fetchingDlq}
-            className="h-8 text-xs"
-          >
-            <Trash2 className="w-3.5 h-3.5 mr-1.5" />
-            <span>{t('write.clearAll')}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onRefresh}
-            disabled={fetchingDlq}
-            className="h-8 text-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${fetchingDlq ? 'animate-spin' : ''}`} />
-            <span>{t('common.refresh')}</span>
-          </Button>
-        </div>
-      </CardHeader>
-
-      <CardContent className="p-4 pt-0">
-        {dlqClearedMsg && (
-          <div className="mb-3 p-3 rounded-lg bg-status-running/10 border border-status-running/20 text-status-running text-xs flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{dlqClearedMsg}</span>
-          </div>
-        )}
-        {replayError && (
-          <div className="mb-3 p-3 rounded-lg bg-status-error/10 border border-status-error/20 text-status-error text-xs flex items-center space-x-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{t('write.replayFailed', { error: replayError })}</span>
-          </div>
-        )}
-
-        {loadingDlq ? (
-          <InlinePanelSkeleton rows={4} />
-        ) : errorDlq ? (
-          <div className="space-y-3 py-8 text-center">
-            <AlertCircle className="mx-auto h-8 w-8 text-status-error" />
-            <div className="text-sm font-semibold">{t('common.error')}</div>
-            {dlqError instanceof Error && dlqError.message && (
-              <div className="mx-auto max-w-md break-all font-mono text-xs text-status-error/80">
-                {dlqError.message}
-              </div>
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onRefresh}
-              disabled={fetchingDlq}
-              className="h-8 text-xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${fetchingDlq ? 'animate-spin' : ''}`} />
-              {t('common.retry')}
-            </Button>
-          </div>
-        ) : visibleDeadLetters.length === 0 ? (
-          <div className="py-8 text-center text-xs text-muted-foreground flex flex-col items-center space-y-1">
-            <CheckCircle2 className="w-6 h-6 text-status-running mb-1" />
-            <span>{t('write.noDeadLetters')}</span>
-          </div>
-        ) : filteredDeadLetters.length === 0 ? (
-          <div className="py-8 text-center text-xs text-muted-foreground">
-            {t('write.noMatchingDeadLetters')}
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {cappedDeadLetters.map((dl) => (
-              <div
-                key={`${dl.command.driver}-${dl.command.tag}-${dl.failed_at}-${dl.attempts}`}
-                className="p-3 rounded-lg border border-status-error/20 bg-status-error/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-1 font-mono">
-                  <div className="text-status-error font-semibold">
-                    [{dl.command.driver}] {t('common.tag')}: {dl.command.tag} ={' '}
-                    {String(dl.command.value)} ({dl.command.type})
-                  </div>
-                  <div className="text-xs text-muted-foreground">{dl.error}</div>
-                  <div className="text-xs text-muted-foreground flex items-center space-x-2">
-                    <Clock className="w-3 h-3" />
-                    <span>{new Date(dl.failed_at).toLocaleString()}</span>
-                    <span>•</span>
-                    {dl.transport ? (
-                      <Badge variant="warning" className="font-mono text-[10px]">
-                        {t('write.ingressDrop')} · {dl.transport}
-                      </Badge>
-                    ) : (
-                      <span>{t('write.attemptsExhausted', { count: dl.attempts })}</span>
-                    )}
-                  </div>
-                </div>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onReplay(dl)}
-                  disabled={isWritePending}
-                  className="shrink-0 text-xs border-status-error/30 text-status-error hover:bg-status-error/10"
-                >
-                  <RotateCcw className="w-3 h-3 mr-1" />
-                  <span>{t('write.retry')}</span>
-                </Button>
-              </div>
+            <option value="">—</option>
+            {devices.map((device) => (
+              <option key={device} value={device}>
+                {device}
+              </option>
             ))}
-            {filteredDeadLetters.length > MAX_VISIBLE_DLQ && (
-              <p className="text-xs text-muted-foreground text-center py-2">
-                {t('common.showing', {
-                  shown: MAX_VISIBLE_DLQ,
-                  total: filteredDeadLetters.length,
-                })}
-              </p>
-            )}
-          </div>
+          </select>
+        </div>
+      ) : (
+        <p className="self-end pb-2 text-xs text-muted-foreground">
+          {row.driver && t('write.driverRoute')}
+        </p>
+      )}
+      <div className="space-y-1 min-w-0">
+        <label htmlFor={`${id}-tag`}>{t('write.tagName')}</label>
+        <TagCombobox
+          id={`${id}-tag`}
+          errorId={relation('tag')['aria-describedby']}
+          value={row.tag}
+          placeholder={t('write.tagPlaceholder')}
+          onChange={(tag) => change({ ...row, tag, value: '' })}
+          availableTags={tags.map((d) => ({ name: d.tag, type: d.type }))}
+        />
+      </div>
+      <div className="space-y-1 min-w-0">
+        <label htmlFor={`${id}-value`}>{valueLabel}</label>
+        {dest?.type === 'bool' ? (
+          <select
+            className={selectClass}
+            {...relation('value')}
+            required
+            value={row.value}
+            onChange={(e) => change({ ...row, value: e.target.value })}
+          >
+            <option value="">—</option>
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        ) : (
+          <Input
+            {...relation('value')}
+            disabled={!dest}
+            autoComplete="off"
+            value={row.value}
+            placeholder={dest?.type === 'bytes' ? 'Base64' : t('write.valuePlaceholder')}
+            onChange={(e) => change({ ...row, value: e.target.value })}
+          />
         )}
-      </CardContent>
-    </Card>
+      </div>
+      {error && (
+        <p id={id} role="alert" className="text-sm text-status-error sm:col-span-2 break-all">
+          {index === undefined ? error : t('write.batchRowError', { index, error })}
+        </p>
+      )}
+    </div>
   )
 }

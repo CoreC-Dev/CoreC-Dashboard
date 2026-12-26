@@ -120,7 +120,7 @@ describe('bounded REST recap evidence', () => {
 
   it('keeps every write origin and outcome without sending values or client details', async () => {
     const writes = [
-      { ...write, source: 'api-batch', device: 'private-device', raw: true },
+      { ...write, source: 'api-batch', device: 'private-device', raw: true, outcome_unknown: true },
       { ...write, source: 'api', success: true, error: undefined },
       { ...write, source: 'command', remote: undefined },
     ]
@@ -136,7 +136,14 @@ describe('bounded REST recap evidence', () => {
     })
     const evidence = snapshot.evidence.filter((item) => item.source === 'write_history')
     expect(evidence.map((item) => item.values)).toEqual([
-      { driver: 'plc', tag: 'temp', source: 'api-batch', success: false, error: 'timeout' },
+      {
+        driver: 'plc',
+        tag: 'temp',
+        source: 'api-batch',
+        success: false,
+        outcome_unknown: true,
+        error: 'timeout',
+      },
       { driver: 'plc', tag: 'temp', source: 'api', success: true },
       { driver: 'plc', tag: 'temp', source: 'command', success: false, error: 'timeout' },
     ])

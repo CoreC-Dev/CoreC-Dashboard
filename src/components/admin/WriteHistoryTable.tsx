@@ -1,7 +1,7 @@
-import { AlertCircle, CheckCircle2, History, RefreshCw } from 'lucide-react'
-import type React from 'react'
+import { History, RefreshCw } from 'lucide-react'
 import { Fragment } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useInRouterContext, useSearchParams } from 'react-router-dom'
 import { useWriteHistory } from '@/api/hooks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,21 +24,60 @@ import { cn } from '@/lib/cn'
  */
 const MAX_VISIBLE_ROWS = 100
 
-export const WriteHistoryTable: React.FC = () => {
+export function WriteHistoryTable() {
+  return useInRouterContext() ? <FilteredHistory /> : <HistoryContent />
+}
+
+function FilteredHistory() {
+  const [params, setParams] = useSearchParams()
+  return (
+    <HistoryContent
+      params={params}
+      clear={() => {
+        const next = new URLSearchParams(params)
+        for (const key of ['driver', 'tag', 'device', 'request_id']) next.delete(key)
+        setParams(next)
+      }}
+    />
+  )
+}
+
+function HistoryContent({ params, clear }: { params?: URLSearchParams; clear?: () => void }) {
   const { t } = useTranslation()
   const sourceLabels = {
     api: t('writeHistory.sourceApi'),
     'api-batch': t('writeHistory.sourceApiBatch'),
     command: t('writeHistory.sourceCommand'),
   }
-  // Server-side truncation: pass limit=MAX_VISIBLE_ROWS so the compliance
-  // history arrives already capped.
-  const { data, isLoading, isError, error, isFetching, refetch } = useWriteHistory({
+  const driver = params?.get('driver') || undefined
+  const tag = params?.get('tag') || undefined
+  const device = params?.get('device')
+  const request_id = params?.get('request_id') || undefined
+  const filtered = !!(driver || tag || request_id)
+  const { data, dataUpdatedAt, isLoading, isError, isFetching, refetch } = useWriteHistory({
     limit: MAX_VISIBLE_ROWS,
+    driver,
+    tag,
+    request_id,
   })
-
-  const writes = data?.writes ?? []
-  const visibleWrites = writes.slice(0, MAX_VISIBLE_ROWS)
+  const writes = (data?.writes ?? []).filter(
+    (row) =>
+      (!driver || driver === row.driver) &&
+      (!tag || tag === row.tag) &&
+      (device == null || device === row.device) &&
+      (!request_id || !row.request_id || row.request_id === request_id),
+  )
+  const exact = request_id && writes.some((w) => w.request_id === request_id)
+  const visibleWrites = (exact ? writes.filter((w) => w.request_id === request_id) : writes).slice(
+    0,
+    MAX_VISIBLE_ROWS,
+  )
+  const more =
+    (data?.writes.length ?? 0) > MAX_VISIBLE_ROWS ||
+    data?.has_more ||
+    (data?.total ?? 0) > (data?.count ?? 0)
+  const oldest = visibleWrites.at(-1)?.timestamp
+  const newest = visibleWrites[0]?.timestamp
 
   return (
     <Card className="border-border bg-card overflow-hidden">
@@ -63,33 +102,62 @@ export const WriteHistoryTable: React.FC = () => {
       </CardHeader>
 
       <CardContent className="p-0">
+        {filtered && (
+          <div className="px-4 pb-3 text-xs [overflow-wrap:anywhere]">
+            <code>
+              {[driver, device, tag].filter(Boolean).join(' / ')} · {request_id}
+            </code>
+            <Button variant="ghost" size="sm" onClick={clear}>
+              {t('writeHistory.clear')}
+            </Button>
+            <p>{t(exact ? 'writeHistory.exact' : 'writeHistory.approximate')}</p>
+          </div>
+        )}
+        {isError && (
+          <p role="alert" className="p-4 text-sm text-status-error">
+            {t('write.stale', {
+              time: dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleString() : '—',
+            })}
+          </p>
+        )}
+        {data && (
+          <div className="px-4 pb-3 text-xs space-y-1">
+            <p>
+              {t('writeHistory.range', {
+                limit: MAX_VISIBLE_ROWS,
+                shown: visibleWrites.length,
+                total: data.total ?? '—',
+              })}{' '}
+              ·{' '}
+              {t(
+                more
+                  ? 'writeHistory.more'
+                  : data.has_more === false
+                    ? 'writeHistory.end'
+                    : 'writeHistory.unspecified',
+              )}
+            </p>
+            {oldest && newest && (
+              <p>
+                {new Date(oldest).toLocaleString()} — {new Date(newest).toLocaleString()}
+              </p>
+            )}
+            <p>
+              {t('writeHistory.capacity', { capacity: data.capacity ?? '—' })}{' '}
+              {t(
+                data.persistence_configured === undefined
+                  ? 'writeHistory.storageUnknown'
+                  : data.persistence_configured
+                    ? 'writeHistory.storage'
+                    : 'writeHistory.memory',
+              )}
+            </p>
+          </div>
+        )}
         {isLoading ? (
           <TableSkeleton rows={6} />
-        ) : isError ? (
-          <div className="space-y-3 py-8 text-center">
-            <AlertCircle className="mx-auto h-8 w-8 text-status-error" />
-            <div className="text-sm font-semibold">{t('common.error')}</div>
-            {error instanceof Error && error.message && (
-              <div className="mx-auto max-w-md break-all font-mono text-xs text-status-error/80">
-                {error.message}
-              </div>
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              className="h-8 text-xs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isFetching ? 'animate-spin' : ''}`} />
-              {t('common.retry')}
-            </Button>
-          </div>
-        ) : writes.length === 0 ? (
-          <div className="py-8 text-center text-xs text-muted-foreground flex flex-col items-center space-y-1">
-            <CheckCircle2 className="w-6 h-6 text-status-running mb-1" />
-            <span>{t('writeHistory.empty')}</span>
-          </div>
+        ) : !data ? null : visibleWrites.length === 0 ? (
+          <p className="p-4 text-sm">{t('writeHistory.empty')}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
@@ -109,6 +177,7 @@ export const WriteHistoryTable: React.FC = () => {
                     <tr className="hover:bg-muted/30 transition-colors">
                       <td className="px-4 py-2 whitespace-nowrap font-mono text-muted-foreground">
                         {new Date(w.timestamp).toLocaleString()}
+                        {w.request_id && <code className="block">{w.request_id}</code>}
                       </td>
                       <td className="px-4 py-2">
                         <Badge
@@ -129,11 +198,15 @@ export const WriteHistoryTable: React.FC = () => {
                         <span className="text-foreground">.{w.tag}</span>
                       </td>
                       <td className="px-4 py-2 font-mono break-all">
-                        {String(w.value)}
+                        {JSON.stringify(w.value)} · {t(w.raw ? 'write.raw' : 'write.engineering')}
                         <span className="text-muted-foreground ml-1">({w.type})</span>
                       </td>
                       <td className="px-4 py-2">
-                        {w.success ? (
+                        {w.outcome_unknown ? (
+                          <Badge variant="warning" className="whitespace-nowrap px-2 py-0">
+                            {t('writeHistory.unknown')}
+                          </Badge>
+                        ) : w.success ? (
                           <Badge variant="success" className="text-[10px] px-2 py-0">
                             {t('writeHistory.success')}
                           </Badge>
@@ -147,13 +220,13 @@ export const WriteHistoryTable: React.FC = () => {
                         {w.remote ?? '—'}
                       </td>
                     </tr>
-                    {!w.success && w.error && (
-                      <tr className="bg-status-error/5">
-                        <td
-                          colSpan={6}
-                          className="px-4 py-1.5 text-xs font-mono break-all text-status-error border-b border-status-error/10"
-                        >
-                          {w.error}
+                    {!w.success && (w.error || w.outcome_unknown) && (
+                      <tr
+                        className={w.outcome_unknown ? 'bg-status-warning/5' : 'bg-status-error/5'}
+                      >
+                        <td colSpan={6} className="px-4 py-1.5 text-xs [overflow-wrap:anywhere]">
+                          {w.outcome_unknown && <p>{t('writeHistory.verify')}</p>}
+                          {w.error && <code>{w.error}</code>}
                         </td>
                       </tr>
                     )}
@@ -161,11 +234,6 @@ export const WriteHistoryTable: React.FC = () => {
                 ))}
               </tbody>
             </table>
-            {writes.length > MAX_VISIBLE_ROWS && (
-              <p className="text-xs text-muted-foreground text-center py-2">
-                {t('common.showing', { shown: MAX_VISIBLE_ROWS, total: writes.length })}
-              </p>
-            )}
           </div>
         )}
       </CardContent>

@@ -16,6 +16,8 @@ export const filterWriteDeadLetters = (
   return entries.filter((dl) => {
     if (driver !== 'all' && dl.command.driver !== driver) return false
     if (!q) return true
-    return `${dl.command.tag} ${dl.error}`.toLowerCase().includes(q)
+    return `${dl.command.driver} ${dl.command.device ?? ''} ${dl.command.tag} ${dl.error}`
+      .toLowerCase()
+      .includes(q)
   })
 }
