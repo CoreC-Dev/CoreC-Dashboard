@@ -31,7 +31,8 @@ export function parsePrometheusMetrics(raw: string): MetricEntry[] {
       let closeIdx = -1
       for (let i = 1; i < rest.length; i++) {
         const ch = rest[i]
-        if (ch === '"' && rest[i - 1] !== '\\') inString = !inString
+        if (inString && ch === '\\') i++
+        else if (ch === '"') inString = !inString
         else if (ch === '}' && !inString) {
           closeIdx = i
           break
@@ -44,20 +45,20 @@ export function parsePrometheusMetrics(raw: string): MetricEntry[] {
 
     const valueMatch = rest.match(/^\s+([^\s]+)/)
     if (!valueMatch) continue
-    const rawVal = valueMatch[1]
-    const val = parseFloat(rawVal)
-    if (Number.isNaN(val)) continue
+    const val = Number(valueMatch[1])
+    if (!Number.isFinite(val)) continue
 
-    const labels: Record<string, string> = {}
+    const labels: Record<string, string> = Object.create(null)
     if (rawLabels) {
-      // Label values are quoted; extract key="value" pairs while respecting
-      // escaped quotes and '}' characters inside the value.
-      const labelRegex = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"/g
-      let m: RegExpExecArray | null
-      while ((m = labelRegex.exec(rawLabels)) !== null) {
-        // Unescape standard Prometheus escapes: \" \\ \n
-        labels[m[1]] = m[2].replace(/\\(.)/g, '$1')
+      const labelRegex = /\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\["\\n])*)"\s*(?:,\s*|$)/y
+      let offset = 0
+      while (offset < rawLabels.length) {
+        const m = labelRegex.exec(rawLabels)
+        if (!m || Object.hasOwn(labels, m[1])) break
+        labels[m[1]] = m[2].replace(/\\(.)/g, (_, ch) => (ch === 'n' ? '\n' : ch))
+        offset = labelRegex.lastIndex
       }
+      if (offset !== rawLabels.length) continue
     }
 
     results.push({ name, labels, value: val })
@@ -79,60 +80,109 @@ export interface HistogramBucket {
   count: number
 }
 
-/**
- * A decoded Prometheus histogram: the base metric name (e.g.
- * `corec_read_latency_seconds`), its cumulative buckets sorted by `le`
- * ascending, plus the total `_count` and `_sum` companion series.
- */
-export interface Histogram {
-  name: string
+interface Distribution {
   buckets: HistogramBucket[]
   count: number | null
   sum: number | null
 }
 
-/**
- * Group parsed Prometheus metrics into histograms by collecting every
- * `<base>_bucket{le="..."}` line (plus the `<base>_count` / `<base>_sum`
- * companions) under `<base>`. Buckets are sorted by `le` ascending so
- * they are ready for {@link estimateQuantile}. The `le="+Inf"` bucket is
- * represented as `le: Infinity`.
- *
- * A `_bucket` line without an `le` label is skipped. A histogram entry
- * is created whenever any of `_bucket`, `_count`, or `_sum` is present
- * for a base name, so callers can still read count/sum even when the
- * backend does not expose bucket boundaries.
- */
+export interface HistogramSeries extends Distribution {
+  labels: Record<string, string>
+}
+
+/** Family totals and the individual distributions that contributed to them. */
+export interface Histogram extends Distribution {
+  name: string
+  series: HistogramSeries[]
+}
+
+function total(series: HistogramSeries[], key: 'count' | 'sum') {
+  let result = 0
+  for (const row of series) {
+    const value = row[key]
+    if (value === null) return null
+    result += value
+  }
+  return Number.isFinite(result) ? result : null
+}
+
+/** Only boundaries present in every distribution have a meaningful cumulative total. */
+function mergeBuckets(series: HistogramSeries[]): HistogramBucket[] {
+  const totals = new Map<number, number>()
+  for (const [i, row] of series.entries()) {
+    const shared = new Set<number>()
+    for (const { le, count } of row.buckets) {
+      if (i > 0 && !totals.has(le)) continue
+      totals.set(le, (totals.get(le) ?? 0) + count)
+      shared.add(le)
+    }
+    for (const le of totals.keys()) if (!shared.has(le)) totals.delete(le)
+  }
+  return Array.from(totals, ([le, count]) => ({ le, count }))
+}
+
+/** Join companions on the full label set before aggregating by metric name. */
 export function extractHistograms(metrics: MetricEntry[]): Map<string, Histogram> {
-  const map = new Map<string, Histogram>()
-  const ensure = (base: string): Histogram => {
-    let h = map.get(base)
-    if (!h) {
-      h = { name: base, buckets: [], count: null, sum: null }
-      map.set(base, h)
+  const families = new Map<string, Map<string, HistogramSeries>>()
+  for (const { name, labels, value } of metrics) {
+    const match = /^(.+)_(bucket|count|sum)$/.exec(name)
+    if (!match) continue
+    const [, base, kind] = match
+    const { le, ...dimensions } = labels
+    const bound = le === '+Inf' || le === 'Inf' ? Infinity : Number(le)
+    if (kind === 'bucket' && (!le?.trim() || Number.isNaN(bound))) continue
+    const identity = kind === 'bucket' ? dimensions : labels
+    const keys = Object.keys(identity).sort()
+    const key = JSON.stringify(keys.map((k) => [k, identity[k]]))
+    let family = families.get(base)
+    if (!family) {
+      family = new Map()
+      families.set(base, family)
     }
-    return h
+    let row = family.get(key)
+    if (!row) {
+      row = { labels: identity, count: null, sum: null, buckets: [] }
+      family.set(key, row)
+    }
+    if (kind === 'bucket') row.buckets.push({ le: bound, count: value })
+    else if (kind === 'count' || kind === 'sum') {
+      // Duplicate companions have no unambiguous value.
+      row[kind] = row[kind] === null ? value : Number.NaN
+    }
   }
 
-  for (const m of metrics) {
-    if (m.name.endsWith('_bucket')) {
-      const base = m.name.slice(0, -'_bucket'.length)
-      const leRaw = m.labels.le
-      if (leRaw === undefined) continue
-      const le = leRaw === '+Inf' || leRaw === 'Inf' ? Infinity : parseFloat(leRaw)
-      if (Number.isNaN(le)) continue
-      ensure(base).buckets.push({ le, count: m.value })
-    } else if (m.name.endsWith('_count')) {
-      ensure(m.name.slice(0, -'_count'.length)).count = m.value
-    } else if (m.name.endsWith('_sum')) {
-      ensure(m.name.slice(0, -'_sum'.length)).sum = m.value
+  const histograms = new Map<string, Histogram>()
+  for (const [name, family] of families) {
+    // Stable order also makes floating-point sums independent of scrape order.
+    const series = [...family.keys()].sort().map((key) => family.get(key)!)
+    for (const row of series) {
+      row.buckets.sort((a, b) => a.le - b.le)
+      const last = row.buckets.at(-1)
+      if (last?.le === Infinity) row.count ??= last.count
+      if (row.count !== null && (!Number.isSafeInteger(row.count) || row.count < 0))
+        row.count = null
+      if (!Number.isFinite(row.sum)) row.sum = null
+      if (
+        (last?.le === Infinity && row.count !== last.count) ||
+        row.buckets.some(
+          ({ le, count }, i, buckets) =>
+            !Number.isSafeInteger(count) ||
+            count < 0 ||
+            (row.count !== null && count > row.count) ||
+            (i > 0 && (buckets[i - 1].le === le || buckets[i - 1].count > count)),
+        )
+      )
+        row.buckets = []
     }
+    histograms.set(name, {
+      name,
+      series,
+      count: total(series, 'count'),
+      sum: total(series, 'sum'),
+      buckets: mergeBuckets(series),
+    })
   }
-
-  for (const h of map.values()) {
-    h.buckets.sort((a, b) => a.le - b.le)
-  }
-  return map
+  return histograms
 }
 
 /**
@@ -152,7 +202,7 @@ export function estimateQuantile(
   count: number | null,
   quantile: number,
 ): number | null {
-  if (buckets.length === 0) return null
+  if (buckets.length === 0 || !Number.isFinite(buckets[0].le)) return null
 
   const total = count !== null ? count : buckets[buckets.length - 1].count
   if (total <= 0) return null

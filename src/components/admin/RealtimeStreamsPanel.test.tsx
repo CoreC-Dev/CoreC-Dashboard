@@ -58,6 +58,29 @@ describe('RealtimeStreamsPanel', () => {
     expect(sockets.map((s) => s.path)).toEqual(['/traffic', '/memory'])
   })
 
+  it('shows server rates as supplied and labels mixed internal drops separately from route loss', () => {
+    render(<RealtimeStreamsPanel />)
+    act(() => sockets[0].onMessage({ read_rate: 9.75, publish_rate: 5.25, dropped_rate: 0.25 }))
+    expect(screen.getByText('Internal drops / s').nextElementSibling?.textContent).toBe('0.25')
+    expect(screen.getByText(/slow subscribers and log events/)).toBeTruthy()
+    expect(screen.getByText('9.75')).toBeTruthy()
+    expect(screen.getByText('5.25')).toBeTruthy()
+  })
+
+  it('does not diff totals across a disconnect', () => {
+    render(<RealtimeStreamsPanel />)
+    const traffic = sockets[0]
+    act(() => {
+      traffic.onMessage({ read: 10, publish: 10, dropped: 0 })
+      traffic.onStatus('closed')
+      traffic.onStatus('open')
+      traffic.onMessage({ read: 100, publish: 200, dropped: 0 })
+    })
+    expect(screen.queryByText('90')).toBeNull()
+    act(() => traffic.onMessage({ read: 102, publish: 208, dropped: 0 }))
+    expect(screen.getByText('8')).toBeTruthy()
+  })
+
   it('diffs cumulative traffic counters into per-second rates', async () => {
     render(<RealtimeStreamsPanel />)
     const traffic = sockets[0]
@@ -117,8 +140,8 @@ describe('RealtimeStreamsPanel', () => {
       }),
     )
 
-    expect(screen.getByText('1.5 MB')).toBeTruthy() // heap alloc
-    expect(screen.getByText('2.0 MB')).toBeTruthy() // sys
+    expect(screen.getByText('1.5 MiB')).toBeTruthy() // heap alloc
+    expect(screen.getByText('2.0 MiB')).toBeTruthy() // sys
     expect(screen.getByText('42')).toBeTruthy() // goroutines
   })
 
@@ -149,9 +172,9 @@ describe('RealtimeStreamsPanel', () => {
     render(<RealtimeStreamsPanel />)
 
     act(() => sockets[0].onStatus('open'))
-    expect(screen.getByText('Connected to event logging bus...')).toBeTruthy()
+    expect(screen.getByText('Connected')).toBeTruthy()
 
     act(() => sockets[1].onStatus('error'))
-    expect(screen.getByText('Connection error (check network / CoreC status)')).toBeTruthy()
+    expect(screen.getByText('Live connection error')).toBeTruthy()
   })
 })

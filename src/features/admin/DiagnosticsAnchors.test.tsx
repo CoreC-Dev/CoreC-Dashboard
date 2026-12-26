@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { getMetricsText } from '@/api/endpoints'
 import { DiagnosticsPage } from '@/features/admin/DiagnosticsPage'
 import i18n from '@/i18n'
 import { useConnectionStore } from '@/stores/connectionStore'
@@ -71,6 +72,58 @@ afterEach(() => {
 })
 
 describe('diagnostics page IA', () => {
+  it.each([false, true])(
+    'shows the aggregate age at publish and separate internal losses (reversed: %s)',
+    async (reversed) => {
+      const metrics = [
+        'corec_data_age_seconds_bucket{transport="slow",le="0.1"} 0',
+        'corec_data_age_seconds_bucket{transport="slow",le="+Inf"} 1',
+        'corec_data_age_seconds_bucket{transport="fast",le="0.1"} 1',
+        'corec_data_age_seconds_bucket{transport="fast",le="+Inf"} 1',
+        'corec_data_age_seconds_sum{transport="slow"} 5',
+        'corec_data_age_seconds_count{transport="slow"} 1',
+        'corec_data_age_seconds_sum{transport="fast"} 0.1',
+        'corec_data_age_seconds_count{transport="fast"} 1',
+        'corec_data_age_seconds 900',
+        'corec_dropped_total 13',
+        'corec_databus_dropped_total{channel="main"} 2',
+        'corec_databus_dropped_total{channel="priority"} 4',
+        'corec_slow_subscriber_dropped_total 1',
+        'corec_log_dropped_total 6',
+        'corec_read_latency_seconds_count{driver="a"} 5',
+        'corec_read_latency_seconds_count{driver="b"} 1',
+        'corec_read_latency_seconds_sum{driver="b"} 3',
+      ]
+      vi.mocked(getMetricsText).mockResolvedValueOnce(
+        (reversed ? metrics.reverse() : metrics).join('\n'),
+      )
+      renderPage()
+      expect(await screen.findByText('2.550s')).toBeTruthy()
+      expect(screen.getByText('Average data age at publish')).toBeTruthy()
+      expect(screen.getByText('n=2 · Σ=5.100s')).toBeTruthy()
+      expect(screen.getByText('p50: 100.00ms · p95: > 100.00ms · p99: > 100.00ms')).toBeTruthy()
+      expect(screen.getByText('≤ 100.00ms').nextElementSibling?.textContent).toBe('1')
+      expect(screen.getByText('> 100.00ms').nextElementSibling?.textContent).toBe('1')
+      expect(screen.queryByText(/max age/i)).toBeNull()
+      expect(screen.getByText('n=6 · Σ=N/A')).toBeTruthy()
+      expect(screen.getByText('Internal drops').nextElementSibling?.textContent).toBe('13')
+      expect(screen.getByText('Main bus').nextElementSibling?.textContent).toBe('2')
+      expect(screen.getByText('Priority bus').nextElementSibling?.textContent).toBe('4')
+      expect(screen.getByText('Slow subscribers').nextElementSibling?.textContent).toBe('1')
+      expect(screen.getByText('Log events').nextElementSibling?.textContent).toBe('6')
+    },
+  )
+
+  it('shows an unavailable snapshot rather than empty metrics as zero', async () => {
+    vi.mocked(getMetricsText).mockRejectedValueOnce(new Error('offline'))
+    renderPage()
+    expect(await screen.findByText(/Could not load the metrics snapshot/)).toBeTruthy()
+    expect(screen.getByText('Internal drops').nextElementSibling?.textContent).toBe('N/A')
+    expect(screen.getByText('Average data age at publish').nextElementSibling?.textContent).toBe(
+      'N/A',
+    )
+  })
+
   it('renders one jump chip per section, in reading order', async () => {
     renderPage()
 

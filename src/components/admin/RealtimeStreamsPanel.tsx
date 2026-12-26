@@ -48,7 +48,7 @@ const StatusBadge: React.FC<{ status: WSStatus }> = ({ status }) => {
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass(status)}`} />
-      <span className="truncate">{t(statusLabelKey(status))}</span>
+      <span className="break-words">{t(statusLabelKey(status))}</span>
     </span>
   )
 }
@@ -60,10 +60,8 @@ const StatTile: React.FC<{ label: string; value: string; accent?: string }> = ({
   accent = 'text-foreground',
 }) => (
   <div className="min-w-0 p-2 rounded-lg bg-muted/40 border border-border text-center">
-    <div className="text-[10px] text-muted-foreground uppercase font-semibold truncate">
-      {label}
-    </div>
-    <div className={`text-base font-bold font-mono truncate mt-0.5 ${accent}`}>{value}</div>
+    <div className="text-xs text-muted-foreground font-semibold">{label}</div>
+    <div className={`text-base font-bold font-mono break-all mt-0.5 ${accent}`}>{value}</div>
   </div>
 )
 
@@ -114,12 +112,15 @@ const TrafficLiveColumn: React.FC = () => {
         dropped: delta(parsed.data.dropped, prev.dropped),
       })
     },
-    setStatus,
+    (next) => {
+      if (next !== 'open') prevTotalsRef.current = null
+      setStatus(next)
+    },
   )
 
   return (
     <div className="min-w-0 space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Activity className="w-3.5 h-3.5 text-primary shrink-0" />
           {t('diagnostics.liveTraffic')}
@@ -145,6 +146,7 @@ const TrafficLiveColumn: React.FC = () => {
           />
         </div>
       )}
+      <p className="text-xs text-muted-foreground">{t('dashboard.internalDropsHint')}</p>
     </div>
   )
 }
@@ -166,11 +168,11 @@ const MemoryLiveColumn: React.FC = () => {
     setStatus,
   )
 
-  const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 
   return (
     <div className="min-w-0 space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Cpu className="w-3.5 h-3.5 text-primary shrink-0" />
           {t('diagnostics.liveMemory')}

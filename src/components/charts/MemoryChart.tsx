@@ -13,7 +13,8 @@ import {
 import { ChartLegend } from '@/components/charts/ChartLegend'
 import { ChartStatusOverlay } from '@/components/charts/ChartStatusOverlay'
 import { useLiveChartStream } from '@/hooks/useLiveChartStream'
-import type { MemoryFrame } from '@/types/models'
+import { formatNumber } from '@/lib/utils'
+import { memoryFrameSchema } from '@/types/api'
 
 // memo'd so a parent re-render (e.g. DashboardPage polling useStats) doesn't
 // re-render this chart unless its (empty) props change. The chart drives its
@@ -26,20 +27,21 @@ export const MemoryChart = memo(function MemoryChart() {
   // disconnect-once (chart-freeze) semantics live in the hook; this chart
   // keeps only the memory-frame → point mapping.
   const { data, disconnected } = useLiveChartStream<
-    MemoryFrame,
-    { time: string; allocMb: number; sysMb: number; goroutines: number }
-  >('/memory', (frame, timeStr) => ({
-    time: timeStr,
-    allocMb: Number((frame.alloc / (1024 * 1024)).toFixed(2)),
-    sysMb: Number((frame.sys / (1024 * 1024)).toFixed(2)),
-    goroutines: frame.goroutines,
-  }))
-
-  const last = data.length > 0 ? data[data.length - 1] : null
+    unknown,
+    { time: string; allocMb: number; sysMb: number }
+  >('/memory', (frame, time) => {
+    const parsed = memoryFrameSchema.safeParse(frame)
+    if (!parsed.success) return null
+    return {
+      time,
+      allocMb: Number((parsed.data.alloc / (1024 * 1024)).toFixed(2)),
+      sysMb: Number((parsed.data.sys / (1024 * 1024)).toFixed(2)),
+    }
+  })
   const [paused, setPaused] = useState(false)
   const [frozen, setFrozen] = useState<typeof data | null>(null)
   const shown = paused ? (frozen ?? data) : data
-  const shownLast = shown.length > 0 ? shown[shown.length - 1] : last
+  const shownLast = shown.at(-1)
 
   return (
     <>
@@ -48,12 +50,13 @@ export const MemoryChart = memo(function MemoryChart() {
           {
             label: t('dashboard.heapAllocMb'),
             color: 'hsl(var(--chart-1))',
-            value: shownLast ? `${shownLast.allocMb.toFixed(0)} MB` : undefined,
+            value: shownLast ? formatNumber(shownLast.allocMb) : undefined,
           },
           {
             label: t('dashboard.sysMemMb'),
             color: 'hsl(var(--chart-2))',
-            value: shownLast ? `${shownLast.sysMb.toFixed(0)} MB` : undefined,
+            dash: '4 4',
+            value: shownLast ? formatNumber(shownLast.sysMb) : undefined,
           },
         ]}
         action={
@@ -69,6 +72,7 @@ export const MemoryChart = memo(function MemoryChart() {
               }
             }}
             aria-label={paused ? t('dashboard.resume') : t('dashboard.pause')}
+            disabled={!paused && data.length === 0}
             aria-pressed={paused}
             className="rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
@@ -76,7 +80,7 @@ export const MemoryChart = memo(function MemoryChart() {
           </button>
         }
       />
-      <div className="relative w-full h-56 pt-2 [&_*]:outline-none">
+      <div className="relative w-full h-56 pt-2">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={shown} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
             <CartesianGrid
@@ -96,8 +100,8 @@ export const MemoryChart = memo(function MemoryChart() {
             <YAxis
               axisLine={false}
               tickLine={false}
-              width={48}
-              unit="MB"
+              width={68}
+              unit="MiB"
               tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
             />
             <Tooltip
@@ -114,7 +118,7 @@ export const MemoryChart = memo(function MemoryChart() {
                 padding: '8px 10px',
               }}
               labelStyle={{ color: 'hsl(var(--muted-foreground))', marginBottom: 2 }}
-              itemStyle={{ padding: 0 }}
+              itemStyle={{ padding: 0, color: 'hsl(var(--popover-foreground))' }}
             />
             <Line
               type="monotone"

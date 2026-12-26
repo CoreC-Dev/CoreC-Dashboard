@@ -1,6 +1,6 @@
 import { Gauge, RefreshCw } from 'lucide-react'
 import type React from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { useMetrics } from '@/api/hooks'
@@ -18,6 +18,7 @@ import { Switch } from '@/components/ui/switch'
 import {
   estimateQuantile,
   extractHistograms,
+  type Histogram,
   type HistogramBucket,
   parsePrometheusMetrics,
 } from '@/lib/prometheus'
@@ -45,42 +46,40 @@ const fmtSec = (v: number | null, fallback: string = '—'): string => {
   return `${v.toFixed(3)}s`
 }
 
-/**
- * Compact horizontal bar chart of a histogram's bucket distribution.
- *
- * Each row is one bucket: the `le` upper bound on the left and a bar
- * whose width is proportional to the non-cumulative observation count
- * in that bucket (cumulative[i] − cumulative[i−1]). The `+Inf` overflow
- * bucket is labelled "∞". Built from plain divs — no chart dependency.
- */
+/** Interval counts are the differences between successive cumulative buckets. */
 const HistogramBars: React.FC<{
   buckets: HistogramBucket[]
   barClass: string
 }> = ({ buckets, barClass }) => {
   const { items, maxCount } = useMemo(() => {
     let prev = 0
-    const rows = buckets.map((b) => {
-      const local = Math.max(0, b.count - prev)
+    let maxCount = 1
+    const items = buckets.map((b) => {
+      const count = b.count - prev
       prev = b.count
-      return { le: b.le, count: local }
+      maxCount = Math.max(maxCount, count)
+      return { le: b.le, count }
     })
-    const max = Math.max(1, ...rows.map((r) => r.count))
-    return { items: rows, maxCount: max }
+    return { items, maxCount }
   }, [buckets])
 
   if (items.length === 0) return null
 
   return (
-    <div className="mt-2 space-y-px" aria-hidden="true">
+    <div className="mt-2 space-y-1">
       {items.map((item, i) => {
         const widthPct = (item.count / maxCount) * 100
-        const label = Number.isFinite(item.le) ? fmtSec(item.le, '') : '∞'
+        const finite = Number.isFinite(item.le)
         return (
-          <div key={`bar-${i}`} className="flex items-center gap-1">
-            <span className="w-10 text-right text-[8px] font-mono text-muted-foreground/60 shrink-0 truncate">
-              {label}
-            </span>
-            <div className="flex-1 h-1 rounded-sm bg-muted/70 overflow-hidden">
+          <div key={item.le} className="font-mono text-xs">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span className="text-muted-foreground">
+                {i > 0 && `> ${fmtSec(items[i - 1].le)}${finite ? ' · ' : ''}`}
+                {finite ? `≤ ${fmtSec(item.le)}` : i === 0 && '∞'}
+              </span>
+              <span>{fmtNum(item.count)}</span>
+            </div>
+            <div className="h-1.5 rounded-sm bg-muted/70 overflow-hidden" aria-hidden="true">
               <div className={`h-full rounded-sm ${barClass}`} style={{ width: `${widthPct}%` }} />
             </div>
           </div>
@@ -93,33 +92,35 @@ const HistogramBars: React.FC<{
 const HistTile: React.FC<{
   label: string
   metric: string
-  avg: number | null
-  count: number | null
-  sum: number | null
-  p50: number | null
-  p95: number | null
-  p99: number | null
-  buckets: HistogramBucket[]
+  histogram?: Histogram
   accent: string
   barClass: string
-}> = ({ label, metric, avg, count, sum, p50, p95, p99, buckets, accent, barClass }) => {
+}> = ({ label, metric, histogram, accent, barClass }) => {
   const { t } = useTranslation()
   const na = t('diagnostics.notAvailable')
+  const { count = null, sum = null, buckets = [] } = histogram ?? {}
+  const avg = count !== null && count > 0 && sum !== null ? sum / count : null
+  const lastFinite = buckets.at(-1)?.le === Infinity ? buckets.at(-2) : buckets.at(-1)
+  const quantile = (q: number) => {
+    if (count === null || !lastFinite) return na
+    if (q * count > lastFinite.count) return `> ${fmtSec(lastFinite.le)}`
+    return fmtSec(estimateQuantile(buckets, count, q), na)
+  }
   return (
-    <div className="p-3 rounded-lg bg-muted/40 border border-border">
-      <div className="text-xs text-muted-foreground uppercase font-semibold">{label}</div>
-      <div className={`text-xl font-bold font-mono truncate mt-1 ${accent}`}>
-        {fmtSec(p50 ?? avg, na)}
+    <div className="min-w-0 p-3 rounded-lg bg-muted/40 border border-border">
+      <div className="text-xs text-muted-foreground font-semibold">{label}</div>
+      <div className={`text-xl font-bold font-mono break-all mt-1 ${accent}`}>
+        {fmtSec(avg, na)}
       </div>
       <div className="text-xs text-muted-foreground mt-1 font-mono">
-        {t('diagnostics.p50')}={fmtSec(p50, na)} · {t('diagnostics.p95')}={fmtSec(p95, na)} ·{' '}
-        {t('diagnostics.p99')}={fmtSec(p99, na)}
+        n={fmtNum(count, na)} · Σ={fmtSec(sum, na)}
       </div>
       <div className="text-xs text-muted-foreground mt-1 font-mono">
-        avg={fmtSec(avg, na)} · n={fmtNum(count, na)} · Σ={fmtSec(sum, na)}
+        {t('diagnostics.p50')}: {quantile(0.5)} · {t('diagnostics.p95')}: {quantile(0.95)} ·{' '}
+        {t('diagnostics.p99')}: {quantile(0.99)}
       </div>
       <HistogramBars buckets={buckets} barClass={barClass} />
-      <div className="text-xs text-muted-foreground/70 mt-0.5 font-mono truncate">{metric}</div>
+      <div className="text-xs text-muted-foreground mt-2 font-mono break-all">{metric}</div>
     </div>
   )
 }
@@ -150,46 +151,35 @@ export const DiagnosticsPage: React.FC = () => {
     isFetching: loadingMetrics,
   } = useMetrics(autoRefresh ? METRICS_AUTO_REFRESH_MS : false)
   const metrics = useMemo(
-    () => (metricsRaw ? parsePrometheusMetrics(metricsRaw) : []),
-    [metricsRaw],
+    () =>
+      !metricsUnavailable && typeof metricsRaw === 'string'
+        ? parsePrometheusMetrics(metricsRaw)
+        : [],
+    [metricsRaw, metricsUnavailable],
   )
 
-  // Filter key metrics — memoize the lookup map to avoid O(n) finds per render.
-  const metricsMap = useMemo(() => new Map(metrics.map((m) => [m.name, m.value])), [metrics])
-  // Decode histogram buckets (_bucket{le=...}, _count, _sum) once per scrape.
+  const metricsMap = useMemo(
+    () =>
+      new Map(
+        metrics.filter((m) => Object.keys(m.labels).length === 0).map((m) => [m.name, m.value]),
+      ),
+    [metrics],
+  )
   const histogramsMap = useMemo(() => extractHistograms(metrics), [metrics])
-  const goroutines = metricsMap.get('corec_goroutines') ?? 0
-  const heapAllocBytes = metricsMap.get('corec_mem_heap_alloc_bytes') ?? 0
-  const gcCount = metricsMap.get('corec_gc_count') ?? 0
-  const totalDropped = metricsMap.get('corec_dropped_total') ?? t('diagnostics.notAvailable')
-
-  // Additional metrics (graceful "N/A" when absent from /metrics).
-  const findMetric = useCallback(
-    (name: string): number | null => {
-      const m = metricsMap.get(name)
-      return m !== undefined ? m : null
-    },
-    [metricsMap],
-  )
-  const histogram = useCallback(
-    (base: string) => {
-      const h = histogramsMap.get(base)
-      const count = h?.count ?? findMetric(`${base}_count`)
-      const sum = h?.sum ?? findMetric(`${base}_sum`)
-      const avg = count !== null && sum !== null && count > 0 ? sum / count : null
-      const buckets = h?.buckets ?? []
-      const p50 = estimateQuantile(buckets, count, 0.5)
-      const p95 = estimateQuantile(buckets, count, 0.95)
-      const p99 = estimateQuantile(buckets, count, 0.99)
-      return { count, sum, avg, buckets, p50, p95, p99 }
-    },
-    [histogramsMap, findMetric],
-  )
-
-  const readLatency = histogram('corec_read_latency_seconds')
-  const publishLatency = histogram('corec_publish_latency_seconds')
-  const httpReq = histogram('corec_http_request_duration_seconds')
-  const dataAge = findMetric('corec_data_age_seconds') ?? histogram('corec_data_age_seconds').avg
+  const na = t('diagnostics.notAvailable')
+  const goroutines = metricsMap.get('corec_goroutines') ?? na
+  const heapAllocBytes = metricsMap.get('corec_mem_heap_alloc_bytes')
+  const gcCount = metricsMap.get('corec_gc_count') ?? na
+  const totalDropped = metricsMap.get('corec_dropped_total') ?? na
+  const busDrops = (channel: string) =>
+    metrics.find((m) => m.name === 'corec_databus_dropped_total' && m.labels.channel === channel)
+      ?.value
+  const drops = [
+    [t('diagnostics.mainBus'), busDrops('main')],
+    [t('diagnostics.priorityBus'), busDrops('priority')],
+    [t('diagnostics.slowSubscribers'), metricsMap.get('corec_slow_subscriber_dropped_total')],
+    [t('diagnostics.logEvents'), metricsMap.get('corec_log_dropped_total')],
+  ] as const
   const driverReads = useMemo(
     () => metrics.filter((m) => m.name === 'corec_driver_read_total'),
     [metrics],
@@ -226,7 +216,7 @@ export const DiagnosticsPage: React.FC = () => {
           per-driver/per-transport counter tables, one jump target. */}
       <section id="diagnostics-metrics" className="scroll-mt-24 space-y-5">
         <Card className="border-border bg-card">
-          <CardHeader className="p-4 flex flex-row items-center justify-between">
+          <CardHeader className="p-4 flex flex-row flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="text-sm font-semibold flex items-center space-x-2">
                 <Gauge className="w-4 h-4 text-primary" />
@@ -259,12 +249,17 @@ export const DiagnosticsPage: React.FC = () => {
           </CardHeader>
 
           <CardContent className="p-4 pt-0">
+            {metricsUnavailable && (
+              <p role="status" className="mb-2 text-sm text-status-error">
+                {t('diagnostics.metricsUnavailable')}
+              </p>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div className="min-w-0 overflow-hidden p-3 rounded-lg bg-muted/40 border border-border text-center">
                 <div className="text-xs text-muted-foreground uppercase font-semibold">
                   {t('diagnostics.goroutines')}
                 </div>
-                <div className="text-xl font-bold font-mono truncate text-primary mt-1">
+                <div className="text-xl font-bold font-mono break-all text-primary mt-1">
                   {goroutines}
                 </div>
               </div>
@@ -272,28 +267,39 @@ export const DiagnosticsPage: React.FC = () => {
                 <div className="text-xs text-muted-foreground uppercase font-semibold">
                   {t('diagnostics.heapAllocated')}
                 </div>
-                <div className="text-xl font-bold font-mono truncate text-primary mt-1">
-                  {(heapAllocBytes / (1024 * 1024)).toFixed(1)} MB
+                <div className="text-xl font-bold font-mono break-words text-primary mt-1">
+                  {heapAllocBytes === undefined
+                    ? na
+                    : `${(heapAllocBytes / (1024 * 1024)).toFixed(1)} MiB`}
                 </div>
               </div>
               <div className="min-w-0 overflow-hidden p-3 rounded-lg bg-muted/40 border border-border text-center">
                 <div className="text-xs text-muted-foreground uppercase font-semibold">
                   {t('diagnostics.gcCycles')}
                 </div>
-                <div className="text-xl font-bold font-mono truncate text-primary mt-1">
+                <div className="text-xl font-bold font-mono break-all text-primary mt-1">
                   {gcCount}
                 </div>
               </div>
-              <OfflineBufferMetric metrics={metricsUnavailable ? [] : metrics} />
+              <OfflineBufferMetric metrics={metrics} />
               <div className="min-w-0 overflow-hidden p-3 rounded-lg bg-muted/40 border border-border text-center">
                 <div className="text-xs text-muted-foreground uppercase font-semibold">
-                  {t('diagnostics.busDropped')}
+                  {t('dashboard.dropped')}
                 </div>
-                <div className="text-xl font-bold font-mono truncate text-status-error mt-1">
+                <div className="text-xl font-bold font-mono break-all text-status-error mt-1">
                   {totalDropped}
                 </div>
               </div>
             </div>
+            <p className="mt-3 text-xs text-muted-foreground">{t('dashboard.internalDropsHint')}</p>
+            <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {drops.map(([label, value]) => (
+                <div key={label} className="flex gap-1.5">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-mono">{fmtNum(value ?? null, na)}</dd>
+                </div>
+              ))}
+            </dl>
           </CardContent>
         </Card>
 
@@ -305,60 +311,35 @@ export const DiagnosticsPage: React.FC = () => {
             <CardDescription className="text-xs">{t('diagnostics.histogramDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="p-4 pt-0">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               <HistTile
                 label={t('diagnostics.readLatency')}
                 metric="corec_read_latency_seconds"
-                avg={readLatency.avg}
-                count={readLatency.count}
-                sum={readLatency.sum}
-                p50={readLatency.p50}
-                p95={readLatency.p95}
-                p99={readLatency.p99}
-                buckets={readLatency.buckets}
+                histogram={histogramsMap.get('corec_read_latency_seconds')}
                 accent="text-primary"
                 barClass="bg-primary"
               />
               <HistTile
                 label={t('diagnostics.publishLatency')}
                 metric="corec_publish_latency_seconds"
-                avg={publishLatency.avg}
-                count={publishLatency.count}
-                sum={publishLatency.sum}
-                p50={publishLatency.p50}
-                p95={publishLatency.p95}
-                p99={publishLatency.p99}
-                buckets={publishLatency.buckets}
+                histogram={histogramsMap.get('corec_publish_latency_seconds')}
                 accent="text-status-running"
                 barClass="bg-status-running"
               />
               <HistTile
                 label={t('diagnostics.httpRequests')}
                 metric="corec_http_request_duration_seconds"
-                avg={httpReq.avg}
-                count={httpReq.count}
-                sum={httpReq.sum}
-                p50={httpReq.p50}
-                p95={httpReq.p95}
-                p99={httpReq.p99}
-                buckets={httpReq.buckets}
+                histogram={histogramsMap.get('corec_http_request_duration_seconds')}
                 accent="text-status-queued"
                 barClass="bg-status-queued"
               />
-              <div className="p-3 rounded-lg bg-muted/40 border border-border">
-                <div className="text-xs text-muted-foreground uppercase font-semibold">
-                  {t('diagnostics.dataAge')}
-                </div>
-                <div className="text-xl font-bold font-mono truncate text-status-warning mt-1">
-                  {fmtSec(dataAge, t('diagnostics.notAvailable'))}
-                </div>
-                <div className="text-xs text-muted-foreground mt-1 font-mono">
-                  {t('diagnostics.currentMaxAge')}
-                </div>
-                <div className="text-xs text-muted-foreground/70 mt-0.5 font-mono truncate">
-                  corec_data_age_seconds
-                </div>
-              </div>
+              <HistTile
+                label={t('diagnostics.dataAge')}
+                metric="corec_data_age_seconds"
+                histogram={histogramsMap.get('corec_data_age_seconds')}
+                accent="text-status-warning"
+                barClass="bg-status-warning"
+              />
             </div>
           </CardContent>
         </Card>

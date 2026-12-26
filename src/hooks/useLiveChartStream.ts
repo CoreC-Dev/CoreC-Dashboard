@@ -14,7 +14,7 @@ import { useCoreCWebSocket, type WSStatus } from '@/api/hooks'
  */
 export function useLiveChartStream<TFrame, TPoint>(
   path: string,
-  toPoint: (frame: TFrame, timeStr: string) => TPoint,
+  toPoint: (frame: TFrame, timeStr: string) => TPoint | null,
   maxPoints = 25,
 ) {
   const [data, setData] = useState<TPoint[]>([])
@@ -23,9 +23,10 @@ export function useLiveChartStream<TFrame, TPoint>(
 
   const onMessage = useCallback(
     (frame: TFrame) => {
-      const timeStr = new Date().toLocaleTimeString()
+      const point = toPoint(frame, new Date().toLocaleTimeString())
+      if (point === null) return
       setData((prev) => {
-        const next = [...prev, toPoint(frame, timeStr)]
+        const next = [...prev, point]
         if (next.length > maxPoints) next.shift()
         return next
       })

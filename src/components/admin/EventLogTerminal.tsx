@@ -5,42 +5,54 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import '@xterm/xterm/css/xterm.css'
 import { Pause, Play, Terminal as TerminalIcon, Trash2 } from 'lucide-react'
-import { CoreCWebSocket } from '@/api/hooks'
+import { CoreCWebSocket, type WSStatus } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
-import { logEventSchema } from '@/types/api'
-import type { LogEvent } from '@/types/models'
+import { type LogEventFrame, logEventSchema } from '@/types/api'
 
-/**
- * EventLogTerminal — reusable xterm.js terminal that subscribes to the CoreC
- * /logs WebSocket bus and renders live log events in real time.
- *
- * Embeddable beyond DiagnosticsPage — ConfigCenterPage 将其置于运行时
- * log-level 补丁卡下方。
- *
- * Props:
- *  - height: CSS height for the terminal area (default h-80).
- */
-export const EventLogTerminal: React.FC<{
-  height?: string
-}> = ({ height = 'h-80' }) => {
+const MAX_PENDING = 200
+const STREAM_STATUS = {
+  connecting: 'diagnostics.streamConnecting',
+  open: 'diagnostics.streamConnected',
+  error: 'diagnostics.streamError',
+  closed: 'diagnostics.streamClosed',
+  rejected: 'diagnostics.streamRejected',
+} as const
+
+// Only the terminal's own formatting may move the cursor or change its state.
+function plainText(text: string) {
+  const limit = 4096
+  const line = text.slice(0, limit).replace(/\p{Cc}/gu, ' ')
+  return text.length > limit ? `${line}…` : line
+}
+
+function logLine({ timestamp, level, type, payload }: LogEventFrame) {
+  const time = timestamp ? new Date(timestamp).toLocaleTimeString() : ''
+  const tag =
+    level >= 8
+      ? '\x1b[31m[ERROR]'
+      : level >= 4
+        ? '\x1b[33m[WARN]'
+        : level < 0
+          ? '\x1b[90m[DEBUG]'
+          : '\x1b[36m[INFO]'
+  return `\x1b[90m${time}\x1b[0m ${tag}\x1b[0m \x1b[1m${plainText(type)}\x1b[0m: ${plainText(payload)}`
+}
+
+/** Pausing freezes the viewport, not the /logs subscription. */
+export const EventLogTerminal: React.FC<{ height?: string }> = ({ height = 'h-80' }) => {
   const { t } = useTranslation()
-  // Keep a ref to the latest `t` so the terminal init effect (which must run
-  // once) can render localized strings without re-subscribing on language change.
-  const tRef = useRef(t)
-  tRef.current = t
-
   const terminalRef = useRef<HTMLDivElement>(null)
-  const xtermInstance = useRef<Terminal | null>(null)
-  const fitAddonRef = useRef<FitAddon | null>(null)
-  const [isPaused, setIsPaused] = useState(false)
-  const pausedRef = useRef(false)
+  const controls = useRef<{ toggle: () => void; clear: () => void } | null>(null)
+  const [status, setStatus] = useState<WSStatus>('connecting')
+  const [gap, setGap] = useState(false)
+  const [view, setView] = useState({ paused: false, unread: 0, lost: 0, limited: 0, invalid: 0 })
 
   useEffect(() => {
     if (!terminalRef.current) return
-
     const term = new Terminal({
-      cursorBlink: true,
+      disableStdin: true,
+      scrollback: 1000,
       fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
       fontSize: 12,
       theme: {
@@ -58,159 +70,127 @@ export const EventLogTerminal: React.FC<{
       },
       convertEol: true,
     })
-
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
     term.open(terminalRef.current)
     fitAddon.fit()
 
-    xtermInstance.current = term
-    fitAddonRef.current = fitAddon
-
-    // convertEol is true — writeln appends the line break.
-    // Initial banner says "connecting" — the onStatus callback below updates
-    // it to "connected" (or error/reconnecting) once the WebSocket settles.
-    term.writeln(`\x1b[33m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.streamConnecting')}`)
-
-    // Log-rate limiting: buffer incoming log lines and flush to xterm via a
-    // timer. This coalesces log floods (error storms can emit hundreds/sec)
-    // so the JS thread isn't saturated by per-message writeln calls.
-    const logBuffer: string[] = []
-    let flushTimer: ReturnType<typeof setTimeout> | null = null
-    let droppedSinceFlush = 0
-    const MAX_BATCH = 200
-
-    const flushBuffer = () => {
-      flushTimer = null
-      if (logBuffer.length === 0) return
-      const toWrite = logBuffer.splice(0, MAX_BATCH)
-      for (const line of toWrite) {
-        term.writeln(line)
+    const pending: string[] = []
+    let paused = false
+    let lost = 0
+    let limited = 0
+    let invalid = 0
+    let connected = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cancel = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+    }
+    const flush = () => {
+      cancel()
+      if (!paused) {
+        for (const line of pending) term.writeln(line)
+        pending.length = 0
       }
-      if (droppedSinceFlush > 0) {
-        term.writeln(
-          `\x1b[33m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.logLinesDropped', { count: droppedSinceFlush })}\x1b[0m`,
-        )
-        droppedSinceFlush = 0
-      }
+      const next = { paused, unread: pending.length, lost, limited, invalid }
+      setView((prev) =>
+        prev.paused === next.paused &&
+        prev.unread === next.unread &&
+        prev.lost === next.lost &&
+        prev.limited === next.limited &&
+        prev.invalid === next.invalid
+          ? prev
+          : next,
+      )
+    }
+    const schedule = () => {
+      timer ??= setTimeout(flush, paused ? 100 : 16)
+    }
+    controls.current = {
+      toggle() {
+        paused = !paused
+        flush()
+        if (!paused) term.scrollToBottom()
+      },
+      clear() {
+        pending.length = 0
+        lost = limited = invalid = 0
+        setGap(false)
+        flush()
+        term.clear()
+        // xterm parses writes asynchronously. Erase any earlier writes still in its input queue.
+        term.write('\x1b[2J\x1b[3J\x1b[H')
+      },
     }
 
-    const scheduleFlush = () => {
-      if (flushTimer === null) {
-        flushTimer = setTimeout(flushBuffer, 16)
-      }
-    }
-
-    // Subscribe to /logs WebSocket
     const ws = new CoreCWebSocket(
       '/logs',
       {},
       (frame: unknown) => {
-        // Boundary validation: the backend marshals the level as a
-        // string ("WARN" etc.); logEventSchema normalizes it to the
-        // numeric contract and drops malformed frames.
         const parsed = logEventSchema.safeParse(frame)
-        if (!parsed.success) return
-        const evt: LogEvent = parsed.data
-        if (pausedRef.current) return
-        const time = evt.timestamp ? new Date(evt.timestamp).toLocaleTimeString() : ''
-        let color = '\x1b[37m' // default white
-        let levelTag = '[INFO]'
-
-        if (evt.level <= -8) {
-          color = '\x1b[90m' // gray
-          levelTag = '[DEBUG]'
-        } else if (evt.level === 0) {
-          color = '\x1b[36m' // cyan
-          levelTag = '[INFO]'
-        } else if (evt.level === 4) {
-          color = '\x1b[33m' // yellow
-          levelTag = '[WARN]'
-        } else if (evt.level >= 8) {
-          color = '\x1b[31m' // red
-          levelTag = '[ERROR]'
-        }
-
-        const line = `\x1b[90m${time}\x1b[0m ${color}${levelTag}\x1b[0m \x1b[1m${evt.type || ''}\x1b[0m: ${
-          evt.payload || ''
-        }`
-
-        // If buffer is already full for this frame, drop and count.
-        if (logBuffer.length >= MAX_BATCH) {
-          droppedSinceFlush++
+        if (parsed.success) {
+          if (pending.length >= MAX_PENDING) {
+            pending.shift()
+            lost++
+          }
+          pending.push(logLine(parsed.data))
         } else {
-          logBuffer.push(line)
+          invalid++
         }
-        scheduleFlush()
+        schedule()
       },
-      (status) => {
-        // Real connection status — written to the terminal.
-        switch (status) {
-          case 'open':
-            term.writeln(
-              `\x1b[38;5;39m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.streamConnected')}`,
-            )
-            break
-          case 'error':
-            term.writeln(
-              `\x1b[31m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.streamError')}\x1b[0m`,
-            )
-            break
-          case 'closed':
-            term.writeln(
-              `\x1b[33m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.streamReconnecting')}\x1b[0m`,
-            )
-            break
-          case 'rejected':
-            term.writeln(
-              `\x1b[31m[CoreC Stream]\x1b[0m ${tRef.current('diagnostics.streamRejected')}\x1b[0m`,
-            )
-            break
-          default:
-            break
-        }
+      (next) => {
+        if (connected && next !== 'open') setGap(true)
+        connected = next === 'open'
+        setStatus(next)
       },
+      (count) => {
+        limited += count
+        schedule()
+      },
+      'immediate',
     )
-
     const handleResize = () => fitAddon.fit()
     window.addEventListener('resize', handleResize)
-
     return () => {
-      if (flushTimer !== null) clearTimeout(flushTimer)
+      controls.current = null
+      cancel()
       ws.destroy()
       window.removeEventListener('resize', handleResize)
       term.dispose()
     }
   }, [])
 
-  const togglePause = () => {
-    const next = !isPaused
-    setIsPaused(next)
-    pausedRef.current = next
-  }
-
-  const clearTerminal = () => {
-    xtermInstance.current?.clear()
-  }
-
   return (
     <Card className="border-border bg-card overflow-hidden">
-      <CardHeader className="p-3 bg-muted/40 border-b border-border flex flex-row items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <TerminalIcon className="w-4 h-4 text-primary" />
+      <CardHeader className="p-3 bg-muted/40 border-b border-border flex flex-row flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <TerminalIcon className="w-4 h-4 text-primary" aria-hidden />
           <CardTitle className="text-xs font-semibold">{t('diagnostics.terminalTitle')}</CardTitle>
+          <span className="text-xs text-muted-foreground" role="status">
+            {t(STREAM_STATUS[status])}
+          </span>
         </div>
-
-        <div className="flex items-center space-x-2">
-          <Button variant="outline" size="sm" onClick={togglePause} className="h-7 px-2 text-xs">
-            {isPaused ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {view.paused && (
+            <span className="text-xs font-mono">
+              {t('diagnostics.logUnread', { count: view.unread, limit: MAX_PENDING })}
+            </span>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => controls.current?.toggle()}
+            className="h-8 px-2 text-xs"
+          >
+            {view.paused ? (
               <>
-                <Play className="w-3 h-3 mr-1 text-status-running" />
+                <Play className="w-3 h-3 mr-1 text-status-running" aria-hidden />
                 <span>{t('diagnostics.resume')}</span>
               </>
             ) : (
               <>
-                <Pause className="w-3 h-3 mr-1 text-status-warning" />
+                <Pause className="w-3 h-3 mr-1 text-status-warning" aria-hidden />
                 <span>{t('diagnostics.pause')}</span>
               </>
             )}
@@ -218,14 +198,26 @@ export const EventLogTerminal: React.FC<{
           <Button
             variant="ghost"
             size="sm"
-            onClick={clearTerminal}
-            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => controls.current?.clear()}
+            className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
-            <Trash2 className="w-3 h-3 mr-1" />
-            <span>{t('diagnostics.clear')}</span>
+            <Trash2 className="w-3 h-3 mr-1" aria-hidden />
+            <span>
+              {t(view.paused && view.unread > 0 ? 'diagnostics.clearUnread' : 'diagnostics.clear')}
+            </span>
           </Button>
         </div>
       </CardHeader>
+      {(gap || view.lost > 0 || view.limited > 0 || view.invalid > 0) && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 p-2 text-xs text-status-warning">
+          {gap && <span>{t('diagnostics.logGap')}</span>}
+          {view.lost > 0 && <span>{t('diagnostics.logLinesDropped', { count: view.lost })}</span>}
+          {view.limited > 0 && (
+            <span>{t('diagnostics.logRateLimited', { count: view.limited })}</span>
+          )}
+          {view.invalid > 0 && <span>{t('diagnostics.logInvalid', { count: view.invalid })}</span>}
+        </div>
+      )}
       <div ref={terminalRef} className={`${height} w-full p-2 bg-[#0c0d12]`} />
     </Card>
   )

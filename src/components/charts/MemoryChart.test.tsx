@@ -59,6 +59,15 @@ describe('MemoryChart — status honesty overlay', () => {
     expect(screen.getByText('Waiting for live data…')).toBeTruthy()
   })
 
+  it('validates frames and keeps fractional MiB visible for both named memory series', () => {
+    render(<MemoryChart />)
+    act(() => handlers.message?.(frame({ alloc: Number.NaN })))
+    expect(screen.getByText('Waiting for live data…')).toBeTruthy()
+    act(() => handlers.message?.(frame({ alloc: 1.25 * 1024 * 1024 })))
+    expect(screen.getByText('Heap allocated (MiB)').nextElementSibling?.textContent).toBe('1.25')
+    expect(screen.getByText('System memory (MiB)').nextElementSibling?.textContent).toBe('64')
+  })
+
   it('clears the overlay after the first frame and pauses on a drop', () => {
     render(<MemoryChart />)
     driveStatus('open')

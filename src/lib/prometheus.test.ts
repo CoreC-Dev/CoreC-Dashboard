@@ -171,6 +171,81 @@ corec_x_sum 1.4
     expect(h.buckets).toEqual([])
   })
 
+  it('joins the complete label set, sums cumulative counts at matching bounds and is order invariant', () => {
+    const raw = `
+latency_bucket{path="a,b",transport="north",le="1"} 1
+latency_bucket{path="b",transport="north",le="1.0"} 0
+latency_bucket{le="2",path="a,b",transport="north"} 3
+latency_bucket{le="2",path="b",transport="north"} 1
+latency_bucket{path="a,b",le="+Inf",transport="north"} 3
+latency_bucket{path="b",le="+Inf",transport="north"} 1
+latency_sum{transport="north",path="b"} 2
+latency_count{path="b",transport="north"} 1
+latency_sum{transport="north",path="a,b"} 4
+latency_count{path="a,b",transport="north"} 3`
+    const input = parsePrometheusMetrics(raw)
+    const h = extractHistograms(input).get('latency')!
+    expect(h).toEqual(extractHistograms(input.reverse()).get('latency'))
+    expect(h.series).toMatchObject([
+      { labels: { path: 'a,b', transport: 'north' }, count: 3, sum: 4 },
+      { labels: { path: 'b', transport: 'north' }, count: 1, sum: 2 },
+    ])
+    expect(h.count).toBe(4)
+    expect(h.sum).toBe(6)
+    expect(h.buckets).toEqual([
+      { le: 1, count: 1 },
+      { le: 2, count: 4 },
+      { le: Infinity, count: 4 },
+    ])
+    expect(estimateQuantile(h.buckets, h.count, 0.5)).toBeCloseTo(1 + 1 / 3)
+    expect(estimateQuantile(h.buckets, h.count, 0.95)).toBeCloseTo(1 + 2.8 / 3)
+  })
+
+  it('uses only common bounds, infers totals from +Inf and never reports a partial sum', () => {
+    const h = extractHistograms(
+      parsePrometheusMetrics(`
+x_bucket{driver="a",le="0.1"} 2
+x_bucket{driver="a",le="+Inf"} 3
+x_bucket{driver="b",le="1"} 3
+x_bucket{driver="b",le="+Inf"} 4
+x_sum{driver="a"} 5
+x_count{driver="a"} 3`),
+    ).get('x')!
+    expect(h.count).toBe(7)
+    expect(h.sum).toBeNull()
+    expect(h.buckets).toEqual([{ le: Infinity, count: 7 }])
+    expect(estimateQuantile(h.buckets, h.count, 0.95)).toBeNull()
+  })
+
+  it('does not pair count and sum from different labels or interpolate malformed distributions', () => {
+    const h = extractHistograms(
+      parsePrometheusMetrics(`
+x_sum{driver="a"} 10
+x_count{driver="b"} 2
+y_bucket{le="1"} 5
+y_bucket{le="2"} 1
+y_count 8
+z_sum 5
+z_count 2
+z_count 3`),
+    )
+    expect(h.get('x')).toMatchObject({ count: null, sum: null })
+    expect(h.get('y')?.buckets).toEqual([])
+    expect(h.get('z')?.count).toBeNull()
+  })
+
+  it('keeps escaped labels distinct and skips incomplete and non-finite samples', () => {
+    const input = parsePrometheusMetrics(String.raw`x_count{driver="a\\"} 2
+x_count{driver="a\nb"} 4
+x_count{driver="anb"} 3
+x_count{driver="bad",foo} 12
+x_count{driver="bad",driver="bad"} 8
+x_sum 1oops
+x_sum Infinity`)
+    expect(input.map((m) => m.labels.driver)).toEqual(['a\\', 'a\nb', 'anb'])
+    expect(extractHistograms(input).get('x')?.count).toBe(9)
+  })
+
   it('returns an empty map for metrics without histograms', () => {
     const raw = `corec_goroutines 5\n`
     expect(extractHistograms(parsePrometheusMetrics(raw)).size).toBe(0)
