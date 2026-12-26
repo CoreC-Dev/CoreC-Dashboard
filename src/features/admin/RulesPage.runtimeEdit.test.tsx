@@ -142,6 +142,66 @@ describe('RulesPage runtime-row edit unification', () => {
     expect(api.updateConfigs).not.toHaveBeenCalled()
   })
 
+  it('replaces ALL with the first inserted condition and keeps the rest as predicates', async () => {
+    renderPage()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edit' }))[0])
+    const match = await screen.findByDisplayValue('ALL')
+    fireEvent.click(screen.getByRole('button', { name: 'plc1' }))
+    expect(match).toHaveValue('driver == "plc1"')
+    fireEvent.click(screen.getByRole('button', { name: 'temp' }))
+    expect(match).toHaveValue('driver == "plc1" && tag == "temp"')
+    fireEvent.change(match, { target: { value: 'ALL && tag == "temp"' } })
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    fireEvent.change(match, { target: { value: '  all  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'temp' }))
+    expect(match).toHaveValue('tag == "temp"')
+  })
+
+  it.each([
+    { action: 'alert', target: 'mqtt-out', continue: false },
+    {
+      action: 'transform',
+      targets: ['mqtt-out'],
+      continue: true,
+      transform: { expression: 'value / 2', 'tag-rename': 'scaled' },
+    },
+    { action: 'mirror', target: 'mqtt-out' },
+    { action: 'forward', targets: ['mqtt-out'] },
+  ])(
+    'round-trips $action without normalizing target fields or omitted priority',
+    async (fields) => {
+      const rule = { name: 'forward-all', match: 'ALL', ...fields }
+      useConfigStore.getState().upsertRule(rule)
+      renderPage()
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(2))
+      fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+      expect(await screen.findByRole('spinbutton')).toHaveValue(0)
+      for (let step = 0; step < 3; step++)
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+      await waitFor(() => expect(screen.queryByText('Edit Rule')).toBeNull())
+      expect(useConfigStore.getState().findRule('forward-all')).toStrictEqual(rule)
+      expect(api.updateConfigs).not.toHaveBeenCalled()
+    },
+  )
+
+  it('warns before saving a terminal transform without enabling Continue', async () => {
+    const rule = {
+      name: 'forward-all',
+      match: 'ALL',
+      action: 'transform',
+      transform: { expression: 'value * 2' },
+    }
+    useConfigStore.getState().upsertRule(rule)
+    renderPage()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    for (let step = 0; step < 3; step++)
+      fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Stops here without forwarding')
+    fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+    expect(useConfigStore.getState().findRule('forward-all')).toStrictEqual(rule)
+  })
+
   it('finishing the wizard stages the edit in the working config — apply stays explicit, zero PUT', async () => {
     renderPage()
 

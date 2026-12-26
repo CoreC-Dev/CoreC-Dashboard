@@ -16,6 +16,7 @@ import type { CoreCConfig } from '@/types/config'
 vi.setConfig({ testTimeout: 15_000 })
 
 vi.mock('@/api/endpoints', () => ({
+  getRules: vi.fn().mockResolvedValue({ rules: [] }),
   getTransports: vi.fn().mockResolvedValue({ transports: [] }),
   // Saved config: the transport exists, but NOT the pending rule — the
   // rule below lives only in the working config.
@@ -88,7 +89,7 @@ describe('TransportsPage delete confirmation — dependent rules', () => {
     })
 
     // The pending (unapplied) rule is listed with the audit copy.
-    expect(await screen.findByText('1 rule(s) reference this transport:')).toBeTruthy()
+    expect(await screen.findByText('1 path(s) reference this transport:')).toBeTruthy()
     expect(screen.getByText('pending-fwd → forward')).toBeTruthy()
     expect(screen.getByText(/dangling target after deletion/)).toBeTruthy()
 
@@ -100,6 +101,50 @@ describe('TransportsPage delete confirmation — dependent rules', () => {
     })
     expect(useConfigStore.getState().workingConfig?.transports).toHaveLength(0)
     expect(vi.mocked(updateConfigs)).not.toHaveBeenCalled()
+  })
+
+  it('rewrites fallback and direct references together, then undoes only that deletion', async () => {
+    const draft = {
+      ...WORKING,
+      transports: [
+        MQTT_OUT,
+        { ...MQTT_OUT, name: 'primary', fallback: 'mqtt-out' },
+        { ...MQTT_OUT, name: 'new' },
+      ],
+      rules: [
+        ...WORKING.rules!,
+        { name: 'indirect', match: 'ALL', action: 'forward', target: 'primary' },
+        { name: 'fan', match: 'ALL', action: 'mirror', targets: ['mqtt-out', 'new'] },
+      ],
+    }
+    useConfigStore.setState({ workingConfig: draft, workingETag: 'draft-42' })
+    render(wrap(<TransportsPage />))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0])
+    expect(await screen.findByText('primary → fallback')).toBeTruthy()
+    expect(screen.getByText('indirect → forward')).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'primary' })).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: /Replacement transport/ }), {
+      target: { value: 'new' },
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!)
+    const after = useConfigStore.getState()
+    expect(after.workingConfig?.transports?.[0].fallback).toBe('new')
+    expect(after.workingConfig?.rules?.[0].target).toBe('new')
+    expect(after.workingConfig?.rules?.[2].targets).toEqual(['new'])
+    expect(after.workingETag).toBe('draft-42')
+    expect(after.savedConfig).toBe(SAVED)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo deletion' }))
+    expect(useConfigStore.getState().workingConfig).toEqual(draft)
+    expect(useConfigStore.getState().dirty).toBe(true)
+  })
+
+  it('does not undo over a later edit', async () => {
+    render(wrap(<TransportsPage />))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!)
+    expect(await screen.findByRole('button', { name: 'Undo deletion' })).toBeTruthy()
+    act(() => useConfigStore.getState().removeRule('pending-fwd'))
+    expect(screen.queryByRole('button', { name: 'Undo deletion' })).toBeNull()
   })
 
   it('shows the plain confirmation when nothing references the transport', async () => {

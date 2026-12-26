@@ -9,6 +9,8 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RulePlayground } from '@/components/admin/RulePlayground'
 import i18n from '@/i18n'
+import { CONFIG_TEMPLATES } from '@/lib/configTemplates'
+import { parseConfigYaml } from '@/lib/configYaml'
 import type { RulesPreviewResult } from '@/types/api'
 
 vi.mock('@/api/endpoints', () => ({
@@ -98,6 +100,46 @@ describe('RulePlayground', { timeout: 15_000 }, () => {
     expect(screen.getByDisplayValue('96.5')).toBeTruthy()
     expect(screen.getByText('float64')).toBeTruthy()
     expect(screen.getByText('Good')).toBeTruthy()
+  })
+
+  it('shows ordered sample routing and hides stale output, without publishing', async () => {
+    const config = parseConfigYaml(CONFIG_TEMPLATES.find((t) => t.id === 's7-mqtt-transform')!.yaml)
+    const defaults = { ...DEFAULTS, driver: 'plc-s7', tag: 'temp_celsius', value: '20' }
+    vi.mocked(api.postRulesPreview)
+      .mockResolvedValueOnce(evaluated(true))
+      .mockResolvedValueOnce(evaluated(true))
+    renderWithClient(<RulePlayground defaults={defaults} flow={{ config, disabled: [] }} />)
+    fireEvent.click(screen.getByRole('button', { name: /Preview routing/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trace sample' }))
+    expect(await screen.findByText('Expected transports: cloud-mqtt')).toBeTruthy()
+    const steps = screen.getAllByRole('listitem')
+    expect(steps[0]).toHaveTextContent(
+      /#50 convert-temp-fahrenheit.*Matched.*Transformed.*temp_fahrenheit = 68.*Continue/,
+    )
+    expect(steps[1]).toHaveTextContent(
+      /#100 forward-all.*Matched.*temp_fahrenheit = 68.*Stop.*cloud-mqtt/,
+    )
+    fireEvent.change(screen.getByDisplayValue('20'), { target: { value: '22' } })
+    expect(screen.queryByText('Expected transports: cloud-mqtt')).toBeNull()
+    expect(api.postRulesPreview).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes no route from preview failure and honors a disabled forwarding rule', async () => {
+    const config = parseConfigYaml(CONFIG_TEMPLATES.find((t) => t.id === 's7-mqtt-transform')!.yaml)
+    vi.mocked(api.postRulesPreview)
+      .mockResolvedValueOnce(evaluated(true))
+      .mockResolvedValueOnce(compileError)
+    renderWithClient(
+      <RulePlayground defaults={DEFAULTS} flow={{ config, disabled: ['forward-all'] }} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Preview routing/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trace sample' }))
+    expect(await screen.findByText('No transport receives this sample.')).toBeTruthy()
+    expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('Disabled')
+    fireEvent.click(screen.getByRole('button', { name: 'Trace sample' }))
+    expect(await screen.findByText(/Trace incomplete/)).toBeTruthy()
+    expect(screen.queryByText('No transport receives this sample.')).toBeNull()
+    expect(api.postRulesPreview).toHaveBeenCalledTimes(2)
   })
 
   it('previews the current match against the built sample point and shows a hit', async () => {

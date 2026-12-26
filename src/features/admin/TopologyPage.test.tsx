@@ -181,6 +181,45 @@ describe('TopologyPage — data flow', () => {
     expect(hotRule.className).not.toContain('border-primary/70')
   })
 
+  it('allows focus and pinned click exploration and separates disabled, tag-only, ALL and fallback edges', async () => {
+    const { getConfigsRaw, getRules, getTransports } = await import('@/api/endpoints')
+    vi.mocked(getConfigsRaw).mockResolvedValueOnce(
+      'drivers: [{name: plc1, tags: [{name: temp}]}]\ntransports: [{name: mqtt-out, fallback: archive}, {name: archive}]',
+    )
+    const base = (await getRules()).rules[0]
+    vi.mocked(getRules).mockResolvedValueOnce({
+      rules: [
+        { ...base, index: 0, name: 'off', disabled: true, match: 'ALL', target: 'other' },
+        { ...base, index: 1, name: 'tag-only', match: "tag == 'temp'", continue: true },
+        { ...base, index: 2, name: 'broadcast', match: 'ALL' },
+      ],
+    })
+    const sink = (await getTransports()).transports[0]
+    vi.mocked(getTransports).mockResolvedValueOnce({
+      transports: [sink, { ...sink, name: 'archive' }, { ...sink, name: 'other' }],
+    })
+    renderPage()
+    const driver = await screen.findByTestId('topo-driver-plc1')
+    fireEvent.focus(driver)
+    expect(await screen.findByText('May match')).toBeTruthy()
+    expect(screen.getByText('Always matches')).toBeTruthy()
+    expect(screen.getByText('Disabled')).toBeTruthy()
+    expect(screen.getByTestId('topo-rule-off').className).not.toContain('border-primary/70')
+    expect(screen.getByTestId('topo-rule-tag-only').className).toContain('border-primary/70')
+    expect(screen.getByTestId('topo-rule-broadcast').className).toContain('border-primary/70')
+    expect(screen.getByTestId('topo-transport-archive').className).toContain('border-primary/60')
+    expect(screen.getByTestId('topo-transport-other').className).not.toContain('border-primary/60')
+    fireEvent.blur(driver)
+    expect(screen.queryByText('May match')).toBeNull()
+    const pin = screen.getByRole('button', { name: 'Trace routes for plc1' })
+    fireEvent.click(pin)
+    expect(pin).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.mouseLeave(driver)
+    expect(screen.getByText('May match')).toBeTruthy()
+    fireEvent.click(pin)
+    expect(pin).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('the flow arrows render between the three columns', async () => {
     renderPage()
     await screen.findByTestId('topo-driver-plc1')

@@ -3,6 +3,7 @@ import type React from 'react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRulesPreview } from '@/api/hooks'
+import { RuleFlowPreview } from '@/components/admin/RuleFlowPreview'
 import { parseSampleValue } from '@/components/admin/RulePlayground'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,18 +23,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ruleOutlets } from '@/lib/ruleDependencies'
 import { useConfigStore } from '@/stores/configStore'
 import { DATA_TYPES, type DataType } from '@/types/config'
 import type { RuleStat } from '@/types/models'
 
 /** Targets serialize as `null` (not `[]`) when empty; prefer the multi-target
  *  list when present, otherwise fall back to the single `target` field. */
-export const getTargetDisplay = (rule: RuleStat): string => {
-  if (rule.targets && rule.targets.length > 0) {
-    return rule.targets.join(', ')
-  }
-  return rule.target || '-'
-}
+export const getTargetDisplay = (rule: RuleStat): string => ruleOutlets(rule).join(', ') || '-'
 
 /**
  * Form-side shape of the sample data point for the runtime row's Test
@@ -154,10 +151,11 @@ export const ContinueBadge: React.FC = () => {
 interface RuleTestDialogProps {
   /** The runtime rule under test; null keeps the dialog closed. */
   rule: RuleStat | null
+  disabledRules?: string[]
   onClose: () => void
 }
 
-export const RuleTestDialog: React.FC<RuleTestDialogProps> = ({ rule, onClose }) => {
+export const RuleTestDialog: React.FC<RuleTestDialogProps> = ({ rule, disabledRules, onClose }) => {
   const { t } = useTranslation()
   // The verdict comes from the SERVER's scratch engine
   // (POST /rules/preview) — the same engine the wizard's Playground uses.
@@ -203,22 +201,20 @@ export const RuleTestDialog: React.FC<RuleTestDialogProps> = ({ rule, onClose })
     return Array.from(groups).sort()
   }, [selectedDriverTags])
 
+  const point = {
+    driver: dp.driver.trim(),
+    device: dp.device.trim(),
+    group: dp.group.trim(),
+    tag: dp.tag.trim(),
+    value: parseSampleValue(dp.value, dp.type),
+    type: dp.type,
+    quality: Number(dp.quality),
+  }
+  const standalone = rule?.type !== 'sub-rule' && rule?.type !== 'rule-set'
   const runTest = () => {
-    if (!rule || isPending) return
+    if (!rule || !standalone || isPending) return
     setTestedKey(currentKey)
-    mutate({
-      match: rule.match,
-      point: {
-        driver: dp.driver.trim(),
-        device: dp.device.trim(),
-        group: dp.group.trim(),
-        tag: dp.tag.trim(),
-        value: parseSampleValue(dp.value),
-        type: dp.type,
-        quality: Number(dp.quality),
-        timestamp: new Date().toISOString(),
-      },
-    })
+    mutate({ match: rule.match, point: { ...point, timestamp: new Date().toISOString() } })
   }
 
   return (
@@ -321,6 +317,16 @@ export const RuleTestDialog: React.FC<RuleTestDialogProps> = ({ rule, onClose })
             />
           </div>
 
+          {!standalone && <p className="text-xs">{t('ruleFlow.notStandalone')}</p>}
+          {rule?.disabled && <p className="text-xs">{t('ruleFlow.disabled')}</p>}
+          {!!workingConfig?.rules?.length && (
+            <details className="rounded border p-2 text-xs">
+              <summary className="cursor-pointer font-semibold">
+                {t('ruleFlow.title')} · {t('ruleFlow.draft')}
+              </summary>
+              <RuleFlowPreview config={workingConfig} disabled={disabledRules} point={point} />
+            </details>
+          )}
           {rule && showResult && (
             <div className="space-y-2" aria-live="polite" data-testid="rule-test-result">
               {data?.outcome === 'evaluated' && data.matched && (
@@ -381,7 +387,7 @@ export const RuleTestDialog: React.FC<RuleTestDialogProps> = ({ rule, onClose })
           <Button variant="outline" onClick={onClose}>
             {t('common.close')}
           </Button>
-          <Button onClick={runTest} disabled={!rule || isPending}>
+          <Button onClick={runTest} disabled={!rule || !standalone || isPending}>
             <Play className="w-3.5 h-3.5 mr-1.5" />
             {t('rules.runTest')}
           </Button>

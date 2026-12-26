@@ -1,9 +1,34 @@
 import { describe, expect, it } from 'vitest'
 import { validateFullConfig } from '@/lib/configSchema'
-import { CONFIG_TEMPLATES } from '@/lib/configTemplates'
+import { CONFIG_TEMPLATES, DEFAULT_SAMPLE_YAML } from '@/lib/configTemplates'
 import { parseConfigYaml } from '@/lib/configYaml'
 
 describe('configTemplates', () => {
+  it('never starts the editor with a known API secret or a public broker', () => {
+    const sample = parseConfigYaml(DEFAULT_SAMPLE_YAML)
+    expect(sample.global?.api?.listen).toBe('127.0.0.1:9090')
+    expect(sample.global?.api?.secret).toMatch(/^[0-9a-f]{32}$/)
+    expect(sample.transports?.[0]?.settings.broker).toBe('tcp://broker.example.com:1883')
+    expect(validateFullConfig(sample).valid).toBe(true)
+  })
+
+  it('uses the CoreC MQTT settings and routable targets for every preset', () => {
+    for (const template of CONFIG_TEMPLATES) {
+      const config = parseConfigYaml(template.yaml)
+      const sinks = new Set(config.transports?.map((t) => t.name))
+      for (const transport of config.transports ?? []) {
+        if (transport.type !== 'mqtt') continue
+        expect(transport.settings).not.toHaveProperty('topic')
+        if (!transport.settings['data-topic'])
+          expect(transport.settings['topic-template']).toBeTruthy()
+      }
+      for (const rule of config.rules ?? []) {
+        for (const target of rule.targets ?? (rule.target ? [rule.target] : []))
+          expect(sinks.has(target)).toBe(true)
+      }
+    }
+  })
+
   it('has at least 5 templates', () => {
     expect(CONFIG_TEMPLATES.length).toBeGreaterThanOrEqual(5)
   })

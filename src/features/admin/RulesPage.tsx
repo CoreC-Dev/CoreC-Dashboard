@@ -2,7 +2,7 @@ import { AlertCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useConfigRaw, useRules } from '@/api/hooks'
+import { useRules } from '@/api/hooks'
 import { DeleteEntityConfirm } from '@/components/admin/DeleteEntityConfirm'
 import {
   ActionBadge,
@@ -10,6 +10,7 @@ import {
   getTargetDisplay,
   RuleTestDialog,
 } from '@/components/admin/RuleParts'
+import { RulePlayground } from '@/components/admin/RulePlayground'
 import { RuntimeRulesTable } from '@/components/admin/RuntimeRulesTable'
 import { SeedBlockedBanner } from '@/components/admin/SeedBlockedBanner'
 import { Badge } from '@/components/ui/badge'
@@ -21,6 +22,7 @@ import { EntitySearchBar, filterEntities } from '@/components/wizard/EntitySearc
 import { UnsavedChangesBanner } from '@/components/wizard/UnsavedChangesBanner'
 import { ValidationBanner } from '@/components/wizard/ValidationBanner'
 import { RuleWizard } from '@/features/admin/RuleWizard'
+import { flowDefaults } from '@/features/admin/ruleWizardMeta'
 import { useApplyConfig } from '@/hooks/useApplyConfig'
 import { useAutoLoadConfig } from '@/hooks/useAutoLoadConfig'
 import {
@@ -30,7 +32,7 @@ import {
 } from '@/hooks/useConfigValidation'
 import { useEntityListPage } from '@/hooks/useEntityListPage'
 import { useRuleToggle } from '@/hooks/useRuleToggle'
-import { parseConfigYaml } from '@/lib/configYaml'
+import { orderedRules, ruleOutlets, stopsWithoutOutlet } from '@/lib/ruleDependencies'
 import { useConfigStore } from '@/stores/configStore'
 import type { RuleConfig } from '@/types/config'
 import type { RuleStat } from '@/types/models'
@@ -38,11 +40,8 @@ import type { RuleStat } from '@/types/models'
 export const RulesPage: React.FC = () => {
   const { t } = useTranslation()
   const { data, refetch, isFetching, isLoading, isError, error } = useRules()
-  // Raw config YAML — used to pre-fill transform config for transform rules,
-  // since the runtime RuleStat does not include transform fields.
-  const { data: rawConfigYaml } = useConfigRaw()
-
   const rules = data?.rules || []
+  const disabledRules = data?.rules?.filter((rule) => rule.disabled).map((rule) => rule.name)
 
   const workingConfig = useConfigStore((s) => s.workingConfig)
   const dirty = useConfigStore((s) => s.dirty)
@@ -87,7 +86,7 @@ export const RulesPage: React.FC = () => {
     hasWorkingConfig: !!workingConfig,
   })
 
-  const configRules = workingConfig?.rules ?? []
+  const configRules = orderedRules(workingConfig?.rules ?? [])
   const filteredConfigRules = filterEntities(configRules, searchQuery)
 
   // The runtime table gets the same search affordance as the config
@@ -114,38 +113,11 @@ export const RulesPage: React.FC = () => {
   const openTest = (rule: RuleStat) => setTestRule(rule)
   const closeTest = () => setTestRule(null)
 
-  // The runtime row's Edit opens the same RuleWizard the config section
-  // uses: the wizard writes into the working config and the change only
-  // reaches the engine through the shared apply-confirmation dialog.
+  // Runtime stats omit transform expressions and group references.
   const openRuntimeRuleInWizard = (rule: RuleStat) => {
-    const inWorking = findRule(rule.name)
-    if (inWorking) {
-      setEditing(inWorking)
-      setWizardOpen(true)
-      return
-    }
-    // Not in the working config (store still loading, or removed pending
-    // apply): fall back to the SAVED config's version of the rule, then
-    // to a minimal draft built from the runtime stat.
-    let fromSaved: RuleConfig | undefined
-    if (rawConfigYaml) {
-      try {
-        fromSaved = parseConfigYaml(rawConfigYaml).rules?.find((r) => r.name === rule.name)
-      } catch {
-        // Ignore parse errors — fall through to the runtime-stat draft.
-      }
-    }
-    if (!workingConfig) resetToEmpty()
-    setEditing(
-      fromSaved ?? {
-        name: rule.name,
-        match: rule.match,
-        action: rule.action,
-        priority: rule.priority,
-        ...(rule.target ? { target: rule.target } : {}),
-        ...(rule.targets && rule.targets.length > 0 ? { targets: rule.targets } : {}),
-      },
-    )
+    const draft = findRule(rule.name)
+    if (!draft) return
+    setEditing(draft)
     setWizardOpen(true)
   }
 
@@ -231,6 +203,12 @@ export const RulesPage: React.FC = () => {
               <EntitySearchBar value={searchQuery} onChange={setSearchQuery} />
             )}
           </div>
+          {workingConfig && (
+            <RulePlayground
+              defaults={flowDefaults(workingConfig)}
+              flow={{ config: workingConfig, disabled: disabledRules }}
+            />
+          )}
           {searchQuery && filteredConfigRules.length === 0 && (
             <p className="text-xs text-muted-foreground italic">
               {t('common.noResults', { query: searchQuery }) || `No results for "${searchQuery}"`}
@@ -251,7 +229,7 @@ export const RulesPage: React.FC = () => {
               <tbody className="divide-y divide-border/60">
                 {filteredConfigRules.map((rl) => (
                   <tr key={rl.name} className="hover:bg-muted/20">
-                    <td className="px-3 py-2 font-mono">{rl.priority ?? 100}</td>
+                    <td className="px-3 py-2 font-mono">{rl.priority ?? 0}</td>
                     <td className="px-3 py-2 font-semibold">{rl.name}</td>
                     <td className="px-3 py-2 font-mono text-xs text-muted-foreground max-w-[200px] truncate">
                       {rl.match}
@@ -263,7 +241,12 @@ export const RulesPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
-                      {rl.targets?.join(', ') || rl.target || '-'}
+                      {ruleOutlets(rl).join(', ') || '-'}
+                      {stopsWithoutOutlet(rl) && (
+                        <p className="font-sans font-medium text-destructive">
+                          {t('ruleFlow.terminal')}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="flex items-center justify-end gap-1">
@@ -351,15 +334,26 @@ export const RulesPage: React.FC = () => {
               togglingNames={togglingNames}
               onToggle={handleToggle}
               onTest={openTest}
+              canEdit={(rule) => !!findRule(rule.name)}
               onEdit={openRuntimeRuleInWizard}
             />
           )}
         </Card>
       </div>
 
-      <RuleTestDialog rule={testRule} onClose={closeTest} key={testRule?.name ?? 'none'} />
+      <RuleTestDialog
+        rule={testRule}
+        disabledRules={disabledRules}
+        onClose={closeTest}
+        key={testRule?.name ?? 'none'}
+      />
 
-      <RuleWizard open={wizardOpen} onOpenChange={setWizardOpen} existingRule={editingRule} />
+      <RuleWizard
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        existingRule={editingRule}
+        disabledRules={disabledRules}
+      />
 
       <DeleteEntityConfirm
         open={deleteTarget !== null}

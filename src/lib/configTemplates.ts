@@ -6,9 +6,10 @@
  * Templates are designed to be minimal but functional: they include the essential
  * entities (driver + transport + rule) with sensible defaults.
  *
- * Templates are pure data — no side effects. The ConfigCenterPage loads a
- * template into the working config via configStore.loadFromYaml().
+ * The fallback editor sample has a session-generated API secret. Loading a
+ * preset keeps the saved API block, including an absent listener.
  */
+import { generateRandomSecret } from '@/lib/utils'
 
 export interface ConfigTemplate {
   /** Unique template ID (kebab-case). */
@@ -27,8 +28,7 @@ export interface ConfigTemplate {
 
 /**
  * Fallback editor content shown before the live server config is (auto-)loaded.
- * Pure data, moved here from useConfigCenter so the hook stays under the
- * custom-lint 500-line God-file limit. The Config Center auto-replaces it
+ * The Config Center auto-replaces it
  * with the real config from GET /configs/raw on the first successful fetch.
  */
 export const DEFAULT_SAMPLE_YAML = `# CoreC Gateway Configuration
@@ -36,7 +36,8 @@ global:
   log-level: info
   log-format: text
   api:
-    listen: 0.0.0.0:9090
+    listen: 127.0.0.1:9090
+    secret: "${generateRandomSecret()}"
     rate-limit-per-sec: 100
   engine:
     data-bus-size: 8192
@@ -66,7 +67,7 @@ transports:
     batch-size: 50
     flush-interval: 1s
     settings:
-      broker: tcp://broker.emqx.io:1883
+      broker: tcp://broker.example.com:1883
       topic-template: "factory/{{.Driver}}/{{.Tag}}"
 
 rules:
@@ -125,7 +126,7 @@ transports:
     settings:
       broker: "tcp://broker.example.com:1883"
       client-id: "corec-node-01"
-      topic: "corec/data"
+      topic-template: "corec/data"
       qos: 1
     batch-size: 100
     flush-interval: 5s
@@ -238,17 +239,12 @@ transports:
     settings:
       broker: "tcp://broker.example.com:1883"
       client-id: "corec-node-03"
-      topic: "corec/data"
+      topic-template: "corec/data"
       qos: 1
     batch-size: 100
     flush-interval: 5s
 
 rules:
-  - name: forward-all
-    match: ALL
-    action: forward
-    target: cloud-mqtt
-    priority: 100
   - name: convert-temp-fahrenheit
     match: "tag == 'temp_celsius'"
     action: transform
@@ -256,6 +252,12 @@ rules:
       expression: "value * 1.8 + 32"
       tag-rename: "temp_fahrenheit"
     priority: 50
+    continue: true
+  - name: forward-all
+    match: ALL
+    action: forward
+    target: cloud-mqtt
+    priority: 100
 `,
   },
   {
@@ -267,8 +269,6 @@ rules:
     yaml: `node:
   id: relay-01
   role: relay
-  subscribe:
-    - "corec/data/+/+"
 
 global:
   log-level: info
@@ -294,7 +294,7 @@ transports:
     settings:
       broker: "tcp://cloud.example.com:1883"
       client-id: "corec-relay-01-out"
-      topic: "corec/relay/data"
+      topic-template: "corec/relay/data"
       qos: 1
     batch-size: 100
     flush-interval: 5s

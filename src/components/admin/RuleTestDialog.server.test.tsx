@@ -90,6 +90,16 @@ describe('RuleTestDialog — server scratch engine', () => {
     expect(screen.getByText(/Evaluated by the server's scratch engine/)).toBeTruthy()
   })
 
+  it.each(['sub-rule', 'rule-set'] as const)(
+    'never submits a %s runtime name as an expression',
+    async (type) => {
+      renderDialog({ ...RULE, type, match: 'not-an-expression' })
+      expect(await screen.findByText(/cannot be tested as a single expression/)).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Run Test/ })).toBeDisabled()
+      expect(api.postRulesPreview).not.toHaveBeenCalled()
+    },
+  )
+
   it('renders a miss as a plain verdict, not an error', async () => {
     vi.mocked(api.postRulesPreview).mockResolvedValue(evaluated(false))
     renderDialog()

@@ -1,188 +1,198 @@
-/**
- * Rule → driver dependency scan.
- *
- * Rules reference drivers only through their match DSL — there is no
- * structural `source` field — so "which rules lose their data source
- * when this driver is deleted?" is answered by parsing the clause
- * shapes the DSL actually supports (==, !=, >, <, >=, <=, contains, =~):
- *
- *   - `driver == "plc1"` / `driver contains "plc"` / a `driver =~ <regex>`
- *     clause depend on the driver directly (== and contains use the
- *     engine's own semantics: exact and substring; =~ is evaluated, and
- *     an uncompilable regex conservatively counts as a dependency);
- *   - `driver != "x"` and a bare truthy `driver` do NOT single this
- *     driver out — the rule keeps matching other drivers' points;
- *   - a rule with NO driver clause at all still consumes this driver's
- *     data through its tags (`tag == "temperature"`); such a rule is
- *     listed only when no OTHER configured driver also owns that tag;
- *   - `SUB-RULE:group` matches are resolved one level deep through the
- *     configured rule-groups (RULE-SET references external files and is
- *     skipped — it cannot be scanned from here).
- *
- * All functions are pure; the delete-confirm dialog feeds them the
- * union of the working and saved configs so pending (unapplied) rules
- * warn too.
- */
 import type { CoreCConfig, RuleConfig } from '@/types/config'
 
-export interface DriverDependencyInput {
-  /** The driver being deleted. */
-  driver: { name: string; tags?: readonly { name: string }[] }
-  /** Every configured driver (working ∪ saved) — used to test whether a
-   *  tag clause survives via another driver. */
-  allDrivers: readonly { name: string; tags?: { name: string }[] }[]
-  /** Rules to scan (working ∪ saved, deduped by name upstream). */
-  rules: readonly RuleConfig[]
-  /** Configured rule-groups for SUB-RULE resolution. */
-  groups?: Record<string, RuleConfig[]>
+export type RuleSource = Pick<
+  RuleConfig,
+  'name' | 'match' | 'action' | 'priority' | 'continue' | 'target'
+> & {
+  targets?: string[] | null
+  disabled?: boolean
+  type?: string
+}
+export type DriverSource = {
+  name: string
+  tags?: readonly { name: string }[]
+  'tags-file'?: string
+}
+type Groups = CoreCConfig['rule-groups']
+export type Relation = 'required' | 'possible' | 'unknown' | 'disabled' | 'shadowed'
+type Match = Exclude<Relation, 'disabled' | 'shadowed'> | 'none'
+
+export function orderedRules<T extends RuleSource>(rules: readonly T[]): T[] {
+  return [...rules].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
 }
 
-interface MatchClause {
-  field: string
-  op: string
-  literal: string
+/** targets wins over target. Drop never publishes, even with a configured reference. */
+export function ruleOutlets(rule: RuleSource): string[] {
+  if (rule.action === 'drop') return []
+  if (rule.targets?.length) return rule.targets
+  return rule.target ? [rule.target] : []
 }
 
-// field OP "literal" | field OP /regex/ — the DSL's quoted-literal and
-// regex-literal clause shapes.
-const CLAUSE_RE = /(\w+)\s*(==|!=|>=|<=|>|<|contains|=~)\s*(?:"([^"]*)"|\/((?:[^/\\]|\\.)+)\/)/g
+export function stopsWithoutOutlet(rule: RuleSource): boolean {
+  return !rule.disabled && !rule.continue && rule.action !== 'drop' && !ruleOutlets(rule).length
+}
 
-function extractClauses(match: string): MatchClause[] {
-  const clauses: MatchClause[] = []
-  CLAUSE_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = CLAUSE_RE.exec(match)) !== null) {
-    clauses.push({ field: m[1]!, op: m[2]!, literal: m[3] ?? m[4] ?? '' })
+export function groupName(match: string): string | undefined {
+  return /^SUB-RULE:(.*)$/i.exec(match.trim())?.[1]
+}
+
+function combine(parts: Match[], and: boolean): Match {
+  const decisive = and ? 'none' : 'required'
+  if (parts.includes(decisive)) return decisive
+  if (parts.includes('unknown')) return 'unknown'
+  if (parts.includes('possible')) return 'possible'
+  return and ? 'required' : 'none'
+}
+
+/** Only reason about literal predicates. CoreC evaluates regexes and dynamic expressions. */
+function predicate(text: string, driver: DriverSource): Match {
+  const clause =
+    /^(driver|tag)\s*(==|!=|contains|prefix|suffix)\s*(?:'([^'\\]*)'|"([^"\\]*)")$/.exec(text)
+  if (!clause) {
+    return /^(value|quality|device|group|timestamp|type)\s*(?:==|!=|>=?|<=?|in\b|contains\b|prefix\b|suffix\b)/.test(
+      text,
+    )
+      ? 'possible'
+      : 'unknown'
   }
-  return clauses
-}
-
-/** Does a driver-field clause single out `name`? */
-function driverClauseReferences(clause: MatchClause, name: string): boolean {
-  switch (clause.op) {
-    case '==':
-      return clause.literal === name
-    case 'contains':
-      return name.includes(clause.literal)
-    case '=~':
-      try {
-        return new RegExp(clause.literal).test(name)
-      } catch {
-        return true // broken regex — warn rather than stay silent
-      }
-    default:
-      return false // != and friends point AWAY from this driver
-  }
-}
-
-/** Tag-clause semantics against a set of tag names. */
-function tagClauseReferences(clause: MatchClause, tagNames: readonly string[]): boolean {
-  switch (clause.op) {
-    case '==':
-      return tagNames.includes(clause.literal)
-    case 'contains':
-      return tagNames.some((t) => t.includes(clause.literal))
-    case '=~':
-      try {
-        const re = new RegExp(clause.literal)
-        return tagNames.some((t) => re.test(t))
-      } catch {
-        return true
-      }
-    default:
-      return false
-  }
-}
-
-function matchReferencesDriver(
-  match: string,
-  driver: DriverDependencyInput['driver'],
-  allDrivers: DriverDependencyInput['allDrivers'],
-): boolean {
-  if (!match || match === 'ALL') return false
-  const clauses = extractClauses(match)
-  const driverClauses = clauses.filter((c) => c.field === 'driver')
-  if (driverClauses.length > 0) {
-    return driverClauses.some((c) => driverClauseReferences(c, driver.name))
-  }
-  // A bare truthy `driver` matches any driver's points — deleting one
-  // driver does not orphan the rule. Literals are stripped first so a
-  // quoted value like "driver-temp" cannot masquerade as the field.
-  const stripped = match.replace(/"[^"]*"/g, '').replace(/\/(?:[^/\\]|\\.)+\//g, '')
-  if (/\bdriver\b/.test(stripped)) return false
-  // No driver restriction: the rule may still consume this driver's
-  // data through its tags — but only if no other driver owns them.
-  const myTags = (driver.tags ?? []).map((t) => t.name)
-  if (myTags.length === 0) return false
-  const others = allDrivers.filter((d) => d.name !== driver.name)
-  const othersTags = new Set(others.flatMap((d) => (d.tags ?? []).map((t) => t.name)))
-  const uniqueTags = myTags.filter((t) => !othersTags.has(t))
-  if (uniqueTags.length === 0) return false
-  return clauses.filter((c) => c.field === 'tag').some((c) => tagClauseReferences(c, uniqueTags))
-}
-
-/** Rules (with SUB-RULE:group resolution) that depend on the driver. */
-export function rulesDependingOnDriver(input: DriverDependencyInput): RuleConfig[] {
-  const { driver, allDrivers, rules, groups } = input
-
-  const matchDepends = (match: string, visited: ReadonlySet<string>): boolean => {
-    const sub = /^(?:SUB-RULE|RULE-SET):(.+)$/.exec(match.trim())
-    if (sub?.[1] && match.trim().startsWith('SUB-RULE:')) {
-      const groupName = sub[1]
-      if (visited.has(groupName)) return false
-      const subRules = groups?.[groupName] ?? []
-      return subRules.some((r) => matchDepends(r.match, new Set([...visited, groupName])))
+  const [, field, operator, single, double] = clause
+  const literal = single ?? double
+  const matches = (value: string) => {
+    switch (operator) {
+      case '==':
+        return value === literal
+      case '!=':
+        return value !== literal
+      case 'prefix':
+        return value.startsWith(literal)
+      case 'suffix':
+        return value.endsWith(literal)
+      default:
+        return value.includes(literal)
     }
-    return matchReferencesDriver(match, driver, allDrivers)
   }
-
-  return rules.filter((r) => matchDepends(r.match, new Set()))
+  if (field === 'driver') return matches(driver.name) ? 'required' : 'none'
+  if (driver.tags?.some((tag) => matches(tag.name))) return 'possible'
+  return driver['tags-file'] || !driver.tags?.length ? 'unknown' : 'none'
 }
 
-/**
- * Does a match expression's driver clause single out `driverName` (==,
- * contains, =~ — the same clause semantics as the full dependency scan)?
- * Exported for the topology page's hover flow: hovering a driver
- * highlights the runtime rules (and their target transports) whose DSL
- * consumes that driver.
- */
-export function matchMentionsDriver(match: string, driverName: string): boolean {
-  if (!match || match === 'ALL') return false
-  return extractClauses(match).some(
-    (c) => c.field === 'driver' && driverClauseReferences(c, driverName),
-  )
+/** Split only outer boolean operators, ignoring quoted strings and nested groups. */
+function expression(text: string, driver: DriverSource, depth = 0): Match {
+  if (depth > 32 || text.length > 8192 || text.includes('`')) return 'unknown'
+  const parts: Match[] = []
+  const terms: string[] = []
+  let level = 0
+  let start = 0
+  let quote = ''
+  let wrapped = text.startsWith('(')
+  const walk = (part: string) => expression(part.trim(), driver, depth + 1)
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quote) {
+      if (c === '\\') i++
+      else if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (c === '(') level++
+    else if (c === ')') {
+      if (--level < 0) return 'unknown'
+      if (level === 0 && i < text.length - 1) wrapped = false
+    } else if (level === 0 && (text.startsWith('||', i) || text.startsWith('&&', i))) {
+      terms.push(text.slice(start, i))
+      if (c === '|') parts.push(combine(terms.splice(0).map(walk), true))
+      start = ++i + 1
+    }
+  }
+  if (level || quote) return 'unknown'
+  if (start) {
+    terms.push(text.slice(start))
+    parts.push(combine(terms.map(walk), true))
+    return combine(parts, false)
+  }
+  if (wrapped) return walk(text.slice(1, -1))
+  if (text.startsWith('!')) {
+    const inner = walk(text.slice(1))
+    return inner === 'required' ? 'none' : inner === 'none' ? 'required' : inner
+  }
+  return predicate(text, driver)
 }
 
-/** Working ∪ saved rule sets, groups and drivers for the delete scan. */
-export interface DependencyScanSources {
-  rules: RuleConfig[]
-  groups: Record<string, RuleConfig[]>
-  allDrivers: { name: string; tags?: { name: string }[] }[]
+function sourceMatcher(driver: DriverSource, groups: Groups) {
+  const cache = new Map<string, Match>()
+  function match(text: string, depth = 0): Match {
+    if (typeof text !== 'string' || !text || depth > 32) return 'unknown'
+    const group = groupName(text)
+    if (group === undefined) {
+      if (/^ALL$/i.test(text)) return 'required'
+      if (/^RULE-SET:/i.test(text.trim())) return 'unknown'
+      return expression(text.trim(), driver)
+    }
+    const members = groups?.[group]
+    if (!Array.isArray(members)) return 'unknown'
+    const known = cache.get(group)
+    if (known) return known
+    cache.set(group, 'unknown')
+    const result = combine(
+      members.map((member) => match(member.match, depth + 1)),
+      false,
+    )
+    cache.set(group, result)
+    return result
+  }
+  return match
 }
 
-/**
- * Merge the working and saved rule sets (and rule-groups) by name for
- * the delete scan: a rule created in the working config but not yet
- * applied is exactly the one the operator would be surprised to break.
- * Working-config entries win the name collision — they are what the
- * next apply would put on the server. Driver duplicates also resolve to
- * the working-config entry (the store's own upsert semantics).
- */
-export function unionRulesForDependencyScan(
-  working: CoreCConfig | null,
-  saved: CoreCConfig | null,
-): DependencyScanSources {
-  const byName = new Map<string, RuleConfig>()
-  for (const src of [saved?.rules ?? [], working?.rules ?? []]) {
-    for (const r of src) byName.set(r.name, r)
+export interface DriverDependencyInput<T extends RuleSource = RuleConfig> {
+  driver: DriverSource
+  rules: readonly T[]
+  groups?: Groups
+  transports?: readonly { name: string; fallback?: string }[]
+}
+
+export function driverRelations<T extends RuleSource>({
+  driver,
+  rules,
+  groups,
+  transports,
+}: DriverDependencyInput<T>) {
+  const match = sourceMatcher(driver, groups)
+  const sinks = new Map(transports?.map((t) => [t.name, t.fallback]))
+  const edges: Array<{ rule: T; relation: Relation; targets: string[]; fallbacks: string[] }> = []
+  let reached: Match = 'required'
+  for (const rule of orderedRules(rules)) {
+    const source = match(rule.match)
+    if (source === 'none') continue
+    const relation: Relation = rule.disabled
+      ? 'disabled'
+      : reached === 'none'
+        ? 'shadowed'
+        : source === 'unknown' || reached === 'unknown'
+          ? 'unknown'
+          : source === 'possible' || reached === 'possible'
+            ? 'possible'
+            : 'required'
+    const targets = ruleOutlets(rule)
+    const fallbacks = targets.flatMap((name) => sinks.get(name) || [])
+    edges.push({ rule, relation, targets, fallbacks })
+    if (!rule.disabled && reached !== 'none' && (!rule.continue || rule.action === 'drop')) {
+      if (source === 'required') reached = 'none'
+      else if (source === 'unknown' || reached === 'unknown') reached = 'unknown'
+      else reached = 'possible'
+    }
   }
-  const driverByName = new Map<string, { name: string; tags?: { name: string }[] }>()
-  for (const src of [saved?.drivers ?? [], working?.drivers ?? []]) {
-    for (const d of src) driverByName.set(d.name, { name: d.name, tags: d.tags })
-  }
-  return {
-    rules: [...byName.values()],
-    groups: { ...(saved?.['rule-groups'] ?? {}), ...(working?.['rule-groups'] ?? {}) },
-    allDrivers: [...driverByName.values()],
-  }
+  return edges
+}
+
+/** Runtime group/provider payloads contain a rule name, not the identifying expression. */
+export function runtimeSources<T extends RuleSource>(
+  rules: readonly T[],
+  config: CoreCConfig | null,
+): T[] {
+  const configured = new Map(config?.rules?.map((r) => [r.name, r.match]))
+  return rules.map((r) => {
+    if (r.type === 'rule-set')
+      return { ...r, match: configured.get(r.name)?.match(/^RULE-SET:.*/i)?.[0] ?? 'RULE-SET:?' }
+    if (r.type === 'sub-rule')
+      return { ...r, match: configured.get(r.name)?.match(/^SUB-RULE:.*/i)?.[0] ?? '' }
+    return r
+  })
 }

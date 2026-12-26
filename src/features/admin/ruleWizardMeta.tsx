@@ -5,14 +5,14 @@
  */
 import { ArrowRight, GitBranch, Plus, Trash2, Zap } from 'lucide-react'
 import type React from 'react'
-import type { RuleAction } from '@/types/config'
+import { type CoreCConfig, DATA_TYPES, type RuleAction } from '@/types/config'
 
 export interface ActionMeta {
   action: RuleAction
   labelKey: string
   icon: React.ReactNode
   descKey: string
-  needsTarget: 'single' | 'multi' | 'none' | 'transform'
+  needsTarget: 'multi' | 'none' | 'transform' | 'optional'
 }
 
 export const ACTION_META: ActionMeta[] = [
@@ -21,7 +21,7 @@ export const ACTION_META: ActionMeta[] = [
     labelKey: 'ruleWizard.actionForward',
     icon: <ArrowRight className="h-4 w-4" />,
     descKey: 'ruleWizard.actionForwardDesc',
-    needsTarget: 'single',
+    needsTarget: 'multi',
   },
   {
     action: 'drop',
@@ -35,7 +35,7 @@ export const ACTION_META: ActionMeta[] = [
     labelKey: 'ruleWizard.actionAlert',
     icon: <Zap className="h-4 w-4" />,
     descKey: 'ruleWizard.actionAlertDesc',
-    needsTarget: 'none',
+    needsTarget: 'optional',
   },
   {
     action: 'transform',
@@ -80,3 +80,16 @@ export const PLAYGROUND_DEFAULTS = {
   /** 0 = Good (core Quality). */
   quality: 0,
 } as const
+
+export function flowDefaults(config: CoreCConfig | null) {
+  const driver = config?.drivers?.[0]
+  const tag = driver?.tags?.[0]
+  return {
+    ...PLAYGROUND_DEFAULTS,
+    driver: driver?.name ?? PLAYGROUND_DEFAULTS.driver,
+    tag: tag?.name ?? PLAYGROUND_DEFAULTS.tag,
+    group: tag?.group ?? '',
+    type: DATA_TYPES.find((type) => type === tag?.type) ?? PLAYGROUND_DEFAULTS.type,
+    value: tag?.type === 'bool' ? 'true' : '20',
+  }
+}

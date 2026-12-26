@@ -1,126 +1,148 @@
 import { describe, expect, it } from 'vitest'
-import { rulesDependingOnDriver, unionRulesForDependencyScan } from '@/lib/ruleDependencies'
+import { dependencies, replacementOptions, replaceTransport } from '@/lib/entityDependencies'
+import {
+  driverRelations,
+  type RuleSource,
+  ruleOutlets,
+  runtimeSources,
+  stopsWithoutOutlet,
+} from '@/lib/ruleDependencies'
 import type { CoreCConfig, RuleConfig } from '@/types/config'
 
-const PLC1 = { name: 'plc1', tags: [{ name: 'temperature' }, { name: 'pump_status' }] }
-const PLC2 = { name: 'plc2', tags: [{ name: 'temperature' }] }
-const ALL = [PLC1, PLC2]
-
-const rule = (name: string, match: string): RuleConfig => ({
+const driver = { name: 'plc1', tags: [{ name: 'temp' }, { name: 'driver-side' }] }
+const rule = (match: string, name = 'r'): RuleConfig => ({
   name,
   match,
   action: 'forward',
-  priority: 100,
-  target: 'mqtt-out',
+  target: 'primary',
 })
+const relation = (match: string, groups?: CoreCConfig['rule-groups']) =>
+  driverRelations({ driver, rules: [rule(match)], groups })[0]?.relation
 
-const scan = (match: string, driver = PLC1, all = ALL, groups?: Record<string, RuleConfig[]>) =>
-  rulesDependingOnDriver({
-    driver,
-    allDrivers: all,
-    rules: [rule('r', match)],
-    groups,
-  })
+describe('driver relations', () => {
+  it.each([
+    ['ALL', 'required'],
+    ['all', 'required'],
+    ["driver == 'plc1'", 'required'],
+    ['driver == "plc2"', undefined],
+    ['driver != "plc1"', undefined],
+    ['driver != "plc2"', 'required'],
+    ['driver contains "plc"', 'required'],
+    ["driver prefix 'pl' && driver suffix '1'", 'required'],
+    ['!(driver == "plc1")', undefined],
+    ['driver == "plc2" && value > 5', undefined],
+    ["value > 80 && driver == 'plc1'", 'possible'],
+    ['driver == "plc2" || (driver == "plc1" && tag == "temp")', 'possible'],
+    ['driver == "plc1" || (tag == "other" && value > 1)', 'required'],
+    ['tag == "driver-side"', 'possible'],
+    ['tag contains "emp"', 'possible'],
+    ['tag == "not-here"', undefined],
+    ['tag == "a || b"', undefined],
+    ['driver =~ /plc(*/', 'unknown'],
+    ["driver =~ '^plc'", 'unknown'],
+    ['driver', 'unknown'],
+    ['driver == "plc1" && (', 'unknown'],
+    ['RULE-SET:external', 'unknown'],
+    ['SUB-RULE:missing', 'unknown'],
+    ['', 'unknown'],
+  ])('classifies %s', (match, expected) => expect(relation(match!)).toBe(expected))
 
-describe('rulesDependingOnDriver', () => {
-  it('flags exact driver equality clauses', () => {
-    expect(scan('driver == "plc1"')).toHaveLength(1)
-    expect(scan('value > 80 && driver == "plc1"')).toHaveLength(1)
-  })
-
-  it('flags contains clauses with substring semantics', () => {
-    expect(scan('driver contains "plc"')).toHaveLength(1)
-    expect(scan('driver contains "line3"')).toHaveLength(0)
-  })
-
-  it('flags regex clauses, evaluating the pattern', () => {
-    expect(scan('driver =~ /plc.*/')).toHaveLength(1)
-    expect(scan('driver =~ /^s7.*/')).toHaveLength(0)
-    // An uncompilable regex must warn, not stay silent.
-    expect(scan('driver =~ /plc(*/')).toHaveLength(1)
-  })
-
-  it('does not flag inequality or bare-driver clauses', () => {
-    expect(scan('driver != "plc1"')).toHaveLength(0)
-    expect(scan('driver')).toHaveLength(0)
-    expect(scan('driver && value > 5')).toHaveLength(0)
-  })
-
-  it('ignores ALL and empty matches', () => {
-    expect(scan('ALL')).toHaveLength(0)
-    expect(scan('')).toHaveLength(0)
-  })
-
-  it('flags tag clauses for tags owned only by the deleted driver', () => {
-    // pump_status is unique to plc1 — the rule consumes its data.
-    expect(scan('tag == "pump_status"')).toHaveLength(1)
-    // temperature is shared with plc2 — the rule keeps its source.
-    expect(scan('tag == "temperature"')).toHaveLength(0)
-    expect(scan('tag contains "pump"')).toHaveLength(1)
-  })
-
-  it('does not flag tag clauses when another driver owns the tag', () => {
-    expect(scan('tag == "temperature"', PLC1, [PLC1, PLC2])).toHaveLength(0)
-    expect(scan('tag == "temperature"', PLC1, [PLC1])).toHaveLength(1)
-  })
-
-  it('quoted values cannot masquerade as the driver field', () => {
-    // The tag named "driver-side" is owned by plc1 — a tag dependency,
-    // not a bare driver clause.
-    const drv = { name: 'plc1', tags: [{ name: 'driver-side' }] }
-    expect(scan('tag == "driver-side"', drv, [drv])).toHaveLength(1)
-  })
-
-  it('resolves SUB-RULE groups one level deep', () => {
-    const groups = {
-      'plc-rules': [rule('sub1', 'driver == "plc1"'), rule('sub2', 'value > 5')],
+  it('includes shared tags for each driver and does not infer missing server file tags', () => {
+    const rules = [rule("tag == 'temp'")]
+    for (const name of ['a', 'b']) {
+      expect(driverRelations({ driver: { ...driver, name }, rules })[0].relation).toBe('possible')
     }
-    expect(scan('SUB-RULE:plc-rules', PLC1, ALL, groups)).toHaveLength(1)
-    expect(scan('SUB-RULE:other', PLC1, ALL, groups)).toHaveLength(0)
+    expect(
+      driverRelations({ driver: { name: 'a', 'tags-file': 'tags.yml' }, rules })[0].relation,
+    ).toBe('unknown')
   })
 
-  it('handles SUB-RULE cycles without hanging', () => {
-    const groups = { loop: [rule('sub1', 'SUB-RULE:loop')] }
-    expect(scan('SUB-RULE:loop', PLC1, ALL, groups)).toHaveLength(0)
+  it('resolves nested groups and marks cycles and unresolved references uncertain', () => {
+    expect(relation('SUB-RULE:g', { g: [rule('SUB-RULE:h')], h: [rule('driver == "plc1"')] })).toBe(
+      'required',
+    )
+    expect(relation('SUB-RULE:g', { g: [rule('SUB-RULE:g')] })).toBe('unknown')
+    expect(relation('SUB-RULE:g', { g: [rule('tag == "missing"')] })).toBeUndefined()
+    const payload = [{ ...rule('r'), type: 'sub-rule' }]
+    expect(runtimeSources(payload, { rules: [rule('SUB-RULE:g')] })[0].match).toBe('SUB-RULE:g')
+    expect(runtimeSources(payload, null)[0].match).toBe('')
+    expect(runtimeSources([{ ...rule('r'), type: 'rule-set' }], null)[0].match).toBe('RULE-SET:?')
   })
 
-  it('skips RULE-SET references (external files cannot be scanned)', () => {
-    expect(scan('RULE-SET:external')).toHaveLength(0)
+  it('keeps disabled and unreachable references out of active traversal, including fallback', () => {
+    const rules: RuleSource[] = [
+      { ...rule('ALL', 'last'), priority: 100 },
+      { ...rule('ALL', 'off'), disabled: true },
+      { ...rule('ALL', 'convert'), continue: true },
+      rule('value > 0', 'sometimes'),
+      rule('ALL', 'stop'),
+    ]
+    const edges = driverRelations({
+      driver,
+      rules,
+      transports: [{ name: 'primary', fallback: 'backup' }],
+    })
+    expect(edges.map((e) => [e.rule.name, e.relation])).toEqual([
+      ['off', 'disabled'],
+      ['convert', 'required'],
+      ['sometimes', 'possible'],
+      ['stop', 'possible'],
+      ['last', 'shadowed'],
+    ])
+    expect(edges[1].fallbacks).toEqual(['backup'])
+    expect(
+      driverRelations({ driver, rules: [rule('RULE-SET:file'), rule('ALL')] })[1].relation,
+    ).toBe('unknown')
   })
 })
 
-describe('unionRulesForDependencyScan', () => {
-  const saved: CoreCConfig = {
-    drivers: [{ name: 'plc1', type: 'modbus-tcp', settings: {}, tags: [] }],
-    rules: [rule('shared', 'driver == "plc1"')],
-    'rule-groups': { g: [rule('old-sub', 'driver == "plc1"')] },
-  }
-  const working: CoreCConfig = {
-    drivers: [{ name: 'plc1', type: 'modbus-tcp', settings: {}, tags: [] }],
+describe('transport references', () => {
+  const transports = [
+    { name: 'primary', fallback: 'backup' },
+    { name: 'backup' },
+    { name: 'alt' },
+    { name: 'chain', fallback: 'primary' },
+  ].map((t) => ({ ...t, type: 'mqtt', settings: {} }))
+  const config: CoreCConfig = {
+    transports,
     rules: [
-      rule('shared', 'value > 5'), // edited in working — working wins
-      rule('pending-new', 'driver contains "plc"'), // not yet applied
+      rule('ALL'),
+      { ...rule('ALL', 'both'), target: 'backup', targets: ['alt'] },
+      { ...rule('ALL', 'fan'), targets: ['backup', 'alt'] },
     ],
+    'rule-groups': { g: [{ ...rule('ALL', 'legacy'), target: 'backup' }] },
   }
-
-  it('merges rules by name with the working entry winning, and merges groups', () => {
-    const src = unionRulesForDependencyScan(working, saved)
-    expect(src.rules.map((r) => r.name).sort()).toEqual(['pending-new', 'shared'])
-    expect(src.rules.find((r) => r.name === 'shared')?.match).toBe('value > 5')
-    expect(Object.keys(src.groups)).toContain('g')
-    expect(src.allDrivers.map((d) => d.name)).toEqual(['plc1'])
+  it('separates structural references from active routes and follows only one fallback hop', () => {
+    expect(dependencies('transports', 'backup', config).map((e) => [e.name, e.relation])).toEqual([
+      ['primary', 'fallback'],
+      ['r', 'fallback'],
+      ['both', 'reference'],
+      ['fan', 'direct'],
+      ['g/legacy', 'reference'],
+    ])
+    expect(
+      dependencies('transports', 'backup', config, [{ ...rule('ALL'), disabled: true }])[1]
+        .relation,
+    ).toBe('disabled')
+    expect(dependencies('drivers', 'plc1', config)[0].fallbacks).toEqual(['backup'])
+    expect(ruleOutlets(config.rules![1])).toEqual(['alt'])
+    expect(ruleOutlets({ ...rule('ALL'), action: 'drop' })).toEqual([])
+    expect(stopsWithoutOutlet({ name: 'r', match: 'ALL', action: 'alert' })).toBe(true)
+    expect(
+      stopsWithoutOutlet({ name: 'r', match: 'ALL', action: 'transform', continue: true }),
+    ).toBe(false)
   })
-
-  it('a pending-only rule warns in the delete scan (working ∪ saved)', () => {
-    const src = unionRulesForDependencyScan(working, saved)
-    const driver = { name: 'plc1', tags: [{ name: 'x' }] }
-    expect(rulesDependingOnDriver({ driver, ...src }).map((r) => r.name)).toEqual(['pending-new'])
-  })
-
-  it('tolerates null halves', () => {
-    const src = unionRulesForDependencyScan(null, saved)
-    expect(src.rules).toHaveLength(1)
-    const empty = unionRulesForDependencyScan(null, null)
-    expect(empty.rules).toHaveLength(0)
+  it('rewrites exact references without introducing cycles, duplicates or mutating input', () => {
+    expect(replacementOptions(config, 'backup')).toEqual(['alt'])
+    expect(replaceTransport(config, 'backup', 'primary')).toBeNull()
+    expect(replaceTransport(config, 'backup', 'chain')).toBeNull()
+    expect(replaceTransport(config, 'backup', 'missing')).toBeNull()
+    expect(replacementOptions({ transports: [...transports, transports[0]] }, 'backup')).toEqual([])
+    const result = replaceTransport(config, 'backup', 'alt')!
+    expect(result.transports?.[0].fallback).toBe('alt')
+    expect(result.rules?.[1].target).toBe('alt')
+    expect(result.rules?.[2].targets).toEqual(['alt'])
+    expect(result['rule-groups']?.g[0].target).toBe('alt')
+    expect(config.transports?.[0].fallback).toBe('backup')
   })
 })

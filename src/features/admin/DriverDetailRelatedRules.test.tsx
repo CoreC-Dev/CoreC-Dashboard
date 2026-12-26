@@ -21,7 +21,9 @@ vi.mock('@/api/endpoints', () => {
     Array.from({ length: 201 }, (_, i) => [
       `tag-${i}`,
       {
-        tag: `tag-${i}`,
+        driver: 'plc1',
+        device: i < 2 ? `station/${i}` : '',
+        tag: i < 2 ? 'same&name' : `tag-${i}`,
         value: i,
         type: 'float32',
         quality: 0,
@@ -31,6 +33,7 @@ vi.mock('@/api/endpoints', () => {
     ]),
   )
   return {
+    getRules: vi.fn().mockRejectedValue(new Error('runtime unavailable')),
     getDriver: vi.fn().mockResolvedValue({
       name: 'plc1',
       type: 'modbus-tcp',
@@ -42,7 +45,12 @@ vi.mock('@/api/endpoints', () => {
       error_count: 0,
       reconnect_count: 0,
     }),
-    getDriverTags: vi.fn().mockResolvedValue({ tags: manyTags }),
+    getTagSnapshot: vi.fn().mockResolvedValue({
+      scope: { driver: 'plc1' },
+      complete: true,
+      startedAt: 0,
+      points: Object.values(manyTags),
+    }),
     getConfigsRaw: vi
       .fn()
       .mockResolvedValue(
@@ -106,16 +114,15 @@ describe('driver detail page — related rules & tag-explorer deep link', () => 
   it('lists rules consuming the driver, each linking to the rules page', async () => {
     renderAt(<DriverDetailPage />, '/corec/i1/admin/drivers/plc1', '/corec/:id/admin/drivers/:name')
 
-    // The related-rules card counts only the rule whose match DSL points
-    // at plc1; the catch-all forwarder is not listed.
-    expect(await screen.findByText('Related rules (1)')).toBeTruthy()
-    expect(screen.getByText('Rules consuming this driver')).toBeTruthy()
+    expect(await screen.findByText('Related rules (2)')).toBeTruthy()
+    expect(screen.getByText('Rules and possible paths for this driver')).toBeTruthy()
+    expect(screen.getByText(/Partial view:/)).toBeTruthy()
 
     // The rule chip is a link into the rules page and shows the action.
     const chip = screen.getByRole('link', { name: /alert-hot/ })
     expect(chip).toBeTruthy()
     expect(chip.getAttribute('href')).toBe('/corec/i1/admin/rules')
-    expect(screen.queryByText(/fwd-all/)).toBeNull()
+    expect(screen.getByRole('link', { name: /fwd-all/ })).toHaveTextContent('May match')
   }, 20000)
 
   it('says so when no rule consumes the driver', async () => {
@@ -150,5 +157,13 @@ describe('driver detail page — related rules & tag-explorer deep link', () => 
       name: /Open Tag Explorer for all 201/,
     })
     expect(link.getAttribute('href')).toBe('/corec/i1/monitor/tags?driver=plc1')
+    const { getTagSnapshot } = await import('@/api/endpoints')
+    expect(getTagSnapshot).toHaveBeenCalledWith('plc1')
+    for (const n of [0, 1]) {
+      const device = screen.getByText(new RegExp(`same&name.*station/${n}`))
+      expect(device.getAttribute('href')).toBe(
+        `/corec/i1/monitor/tags?driver=plc1&tag=same%26name&device=station%2F${n}`,
+      )
+    }
   })
 })

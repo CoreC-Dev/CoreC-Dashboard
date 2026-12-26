@@ -118,9 +118,9 @@ describe('validateRuleExpression', () => {
     expect(r.warnings.some((w) => w.includes('unknown field'))).toBe(true)
   })
 
-  it('warns about double-quoted strings', () => {
-    const r = validateRuleExpression('tag == "temp"')
-    expect(r.warnings.some((w) => w.includes('single quotes'))).toBe(true)
+  it('accepts both quote styles and ignores literal ALL and delimiters', () => {
+    const r = validateRuleExpression('tag == "ALL (" && driver == \'plc\'')
+    expect(r).toEqual({ valid: true, errors: [], warnings: [] })
   })
 
   it('does not warn about valid fields', () => {
@@ -209,9 +209,9 @@ describe('validateRuleExpression', () => {
     expect(r.warnings.some((w) => w.includes('double-quoted'))).toBe(false)
   })
 
-  it('still warns about real double-quoted string literals', () => {
-    const r = validateRuleExpression('tag == "hello"')
-    expect(r.warnings.some((w) => w.includes('double-quoted'))).toBe(true)
+  it('rejects ALL as a subexpression and unclosed double quotes', () => {
+    expect(validateRuleExpression('ALL && driver == "plc1"').valid).toBe(false)
+    expect(validateRuleExpression('tag == "hello').valid).toBe(false)
   })
 })
 

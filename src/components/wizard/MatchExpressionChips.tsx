@@ -5,20 +5,29 @@
  * driver and tag names as clickable buttons that insert the appropriate
  * expression fragment (e.g. `driver == "plc-modbus"`) into the match input.
  *
- * Reads from the configStore's workingConfig — no props needed.
+ * Group and provider references are standalone matches, not predicates.
  */
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useConfigStore } from '@/stores/configStore'
 
 export const MatchExpressionChips: React.FC<{
-  onInsert: (fragment: string) => void
-}> = ({ onInsert }) => {
+  match: string
+  onInsert: (match: string) => void
+}> = ({ match, onInsert }) => {
   const { t } = useTranslation()
   const workingConfig = useConfigStore((s) => s.workingConfig)
 
   const drivers = (workingConfig?.drivers ?? []).filter((d) => d.name)
   const tags = drivers.flatMap((d) => (d.tags ?? []).map((tg) => tg.name)).filter(Boolean)
+
+  // Keep the insert as a single condition even when the original has OR.
+  const append = (condition: string) => {
+    const current = match.trim()
+    if (!current || /^ALL$/i.test(current)) return onInsert(condition)
+    onInsert(`${/\|\||\bor\b/.test(current) ? `(${current})` : current} && ${condition}`)
+  }
+  if (/^(SUB-RULE|RULE-SET):/i.test(match.trim())) return null
 
   // Deduplicate tag names.
   const uniqueTags = [...new Set(tags)]
@@ -34,7 +43,7 @@ export const MatchExpressionChips: React.FC<{
             <button
               key={d.name}
               type="button"
-              onClick={() => onInsert(`driver == "${d.name}"`)}
+              onClick={() => append(`driver == ${JSON.stringify(d.name)}`)}
               className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-primary/20 transition-colors"
             >
               {d.name}
@@ -49,7 +58,7 @@ export const MatchExpressionChips: React.FC<{
             <button
               key={name}
               type="button"
-              onClick={() => onInsert(`tag == "${name}"`)}
+              onClick={() => append(`tag == ${JSON.stringify(name)}`)}
               className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-primary/20 transition-colors"
             >
               {name}

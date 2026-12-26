@@ -79,19 +79,15 @@ export function validateRuleExpression(expr: string): ValidationResult {
 
   // Strip string literals before structural checks so their contents (parens,
   // operator-like words, field-like tokens, range-like text) don't produce
-  // false errors. e.g. `tag == '(test)'` must not be flagged for unbalanced
-  // parens, `tag == 'value in limit'` must not have `in` parsed as an
-  // operator, and `tag =~ 'value in 50..'` must not false-positive on the
-  // range check. Replace each single-quoted literal with a placeholder token.
-  const stripped = trimmed.replace(/'[^']*'/g, "''")
+  // false errors. Replace both quote styles, including escaped delimiters.
+  const stripped = trimmed.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, "''")
+  if (/\bALL\b/i.test(stripped)) errors.push('ALL must be used on its own')
 
   // Check for balanced parentheses (on the stripped expression)
   errors.push(...checkBalancedParens(stripped))
 
-  // Check for balanced single quotes (on the original expression)
-  const singleQuotes = (trimmed.match(/'/g) ?? []).length
-  if (singleQuotes % 2 !== 0) {
-    errors.push('unbalanced single quotes — string literals must be closed')
+  if (/["']/.test(stripped.replaceAll("''", ''))) {
+    errors.push('unbalanced quotes — string literals must be closed')
   }
 
   // Check for valid field names (word before an operator) — run on the
@@ -112,13 +108,6 @@ export function validateRuleExpression(expr: string): ValidationResult {
       // Could be a false positive from complex expressions; add as warning
       warnings.push(`unknown field "${field}" — valid fields: ${VALID_FIELDS.join(', ')}`)
     }
-  }
-
-  // Check for double-quoted strings (CoreC DSL uses single quotes)
-  // — run on `stripped` so double-quotes inside single-quoted literals (e.g.
-  // `tag == 'say "hi"'`) don't false-positive.
-  if (/"[^"]*"/.test(stripped)) {
-    warnings.push('double-quoted strings detected — CoreC DSL uses single quotes')
   }
 
   // Check for common typos in operators — run on `stripped` so the words

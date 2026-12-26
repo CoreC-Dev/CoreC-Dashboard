@@ -17,13 +17,14 @@ import { Link, Navigate, useParams } from 'react-router-dom'
 import {
   useConfigRaw,
   useDriver,
-  useDriverTags,
   usePauseDriver,
   usePausedDrivers,
   useResumeDriver,
+  useRules,
 } from '@/api/hooks'
 import { BackLink, formatTimestamp, Param, StatCard } from '@/components/admin/DetailPageParts'
 import { DriverAiActions } from '@/components/ai/DriverAiActions'
+import { DriverTagValues } from '@/components/monitor/DriverTagValues'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,16 +32,15 @@ import { DetailSkeleton } from '@/components/ui/page-skeleton'
 import { DriverEditConfigSection } from '@/features/admin/driverDetail/EditConfigSection'
 import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { extractDriverYaml, getDriverConnectionFields } from '@/lib/connectionInfo'
-import { ConnStateLabel, QualityLabel } from '@/lib/constants'
+import { ConnStateLabel } from '@/lib/constants'
 import { instancePaths } from '@/lib/instancePaths'
-import { rulesDependingOnDriver } from '@/lib/ruleDependencies'
+import { driverRelations, type RuleSource, runtimeSources } from '@/lib/ruleDependencies'
 import { formatNumber } from '@/lib/utils'
 
 export const DriverDetailPage: React.FC = () => {
   const { t } = useTranslation()
   const { name, id } = useParams<{ name: string; id: string }>()
   const { data: driver, isLoading, error, refetch, isFetching } = useDriver(name ?? '')
-  const { data: tagsData, isLoading: tagsLoading } = useDriverTags(name ?? '')
   // Pause/resume collection: scheduler-level switch, no
   // config round trip. Membership drives the button's verb + badge.
   const { data: pausedData } = usePausedDrivers()
@@ -57,19 +57,16 @@ export const DriverDetailPage: React.FC = () => {
     () => (rawYaml && driver ? extractDriverYaml(rawYaml, driver.name) : ''),
     [rawYaml, driver],
   )
-  // Rules whose match DSL consumes this driver's points — scanned
-  // from the saved config this page renders. The config entry (with its
-  // tag list) drives the scan; the runtime stat carries no tags.
+  const { data: runtime, isError: rulesError } = useRules()
   const relatedRules = useMemo(() => {
     if (!driver) return []
     const cfgDriver = config?.drivers?.find((d) => d.name === driver.name) ?? { name: driver.name }
-    return rulesDependingOnDriver({
+    return driverRelations<RuleSource>({
       driver: cfgDriver,
-      allDrivers: config?.drivers ?? [],
-      rules: config?.rules ?? [],
+      rules: runtime?.rules ? runtimeSources(runtime.rules, config) : (config?.rules ?? []),
       groups: config?.['rule-groups'],
     })
-  }, [config, driver])
+  }, [config, driver, runtime])
   const [yamlOpen, setYamlOpen] = useState(false)
 
   const paths = instancePaths(id)
@@ -111,8 +108,6 @@ export const DriverDetailPage: React.FC = () => {
   }
 
   const st = ConnStateLabel[driver.state] ?? ConnStateLabel[0]
-  // Unknown drivers return {"tags": null} (not 404); treat null/empty as "no tags".
-  const tags = tagsData?.tags ? Object.values(tagsData.tags) : []
 
   return (
     <div className="space-y-5">
@@ -133,8 +128,8 @@ export const DriverDetailPage: React.FC = () => {
       </div>
 
       <Card className="bg-card">
-        <CardHeader className="flex-row items-start justify-between space-y-0">
-          <div className="flex items-center gap-3">
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-2 space-y-0 [overflow-wrap:anywhere]">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
               <Cpu className="h-5 w-5" />
             </div>
@@ -143,7 +138,7 @@ export const DriverDetailPage: React.FC = () => {
               <CardDescription className="font-mono text-xs">{driver.type}</CardDescription>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
               <span className={`mr-1.5 h-1.5 w-1.5 rounded-full ${st.dotColor}`} />
               {t(st.key)}
@@ -288,9 +283,7 @@ export const DriverDetailPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Rules consuming this driver's data — the scan reuses the dependency
-           scanner (match DSL) over the saved config; this page renders server
-           state, not the working draft. */}
+      {/* Runtime matches, with saved configuration for group and tag resolution. */}
       <Card className="bg-card">
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-sm font-semibold">
@@ -300,18 +293,25 @@ export const DriverDetailPage: React.FC = () => {
           <CardDescription>{t('drivers.relatedRulesDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
+          {(!runtime || !config || rulesError) && (
+            <p className="text-xs text-muted-foreground">{t('ruleFlow.unavailable')}</p>
+          )}
           {relatedRules.length === 0 ? (
-            <div className="text-xs text-muted-foreground">{t('drivers.noRelatedRules')}</div>
+            (runtime || config) && (
+              <div className="text-xs text-muted-foreground">{t('drivers.noRelatedRules')}</div>
+            )
           ) : (
             <div className="flex flex-wrap gap-2">
-              {relatedRules.slice(0, 10).map((r) => (
+              {relatedRules.slice(0, 10).map(({ rule: r, relation }) => (
                 <Link
                   key={r.name}
                   to={paths.rules}
                   className="rounded-lg border border-status-warning/30 bg-status-warning/5 px-2.5 py-1.5 font-mono text-xs text-foreground transition-colors hover:border-status-warning/60 hover:underline"
                 >
                   {r.name}
-                  <span className="ml-1.5 text-muted-foreground">→ {r.action}</span>
+                  <span className="ml-1.5 text-muted-foreground">
+                    → {r.action} · {t(`ruleFlow.${relation}`)}
+                  </span>
                 </Link>
               ))}
               {relatedRules.length > 10 && (
@@ -370,82 +370,7 @@ export const DriverDetailPage: React.FC = () => {
           <CardDescription>{t('drivers.tagValuesDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
-          {tagsLoading ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
-              {t('drivers.loadingTagValues')}
-            </div>
-          ) : tags.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
-              {t('drivers.noTagValues', { driver: driver.name })}
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-muted/60 text-xs uppercase font-semibold text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2">{t('common.tag')}</th>
-                    <th className="px-3 py-2">{t('common.value')}</th>
-                    <th className="px-3 py-2">{t('common.type')}</th>
-                    <th className="px-3 py-2">{t('common.quality')}</th>
-                    <th className="px-3 py-2">{t('common.timestamp')}</th>
-                    <th className="px-3 py-2">{t('common.stale')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {/* Cap rendered rows at 200 to avoid DOM bloat for drivers
-                      with thousands of tags. Use TagExplorer for full virtualized
-                      browsing of large tag sets. */}
-                  {tags.slice(0, 200).map((tag) => {
-                    const q = QualityLabel[tag.quality] ?? QualityLabel[0]
-                    return (
-                      <tr key={tag.tag} className="hover:bg-muted/30">
-                        <td className="px-3 py-2 font-mono font-semibold">{tag.tag}</td>
-                        <td className="px-3 py-2 font-mono font-bold text-foreground">
-                          {String(tag.value)}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
-                          {tag.type}
-                        </td>
-                        <td className="px-3 py-2">
-                          <Badge variant="outline" className={`h-4 py-0 text-xs ${q.color}`}>
-                            {t(q.key)}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
-                          {tag.timestamp ? formatTimestamp(tag.timestamp) : '-'}
-                        </td>
-                        <td className="px-3 py-2">
-                          {tag.is_stale ? (
-                            <Badge
-                              variant="outline"
-                              className="h-4 py-0 text-xs border-status-warning/30 bg-status-warning/10 text-status-warning"
-                            >
-                              {t('common.stale')}
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant="outline"
-                              className="h-4 py-0 text-xs border-status-running/30 bg-status-running/10 text-status-running"
-                            >
-                              {t('common.fresh')}
-                            </Badge>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-              {tags.length > 200 && (
-                <Link
-                  to={paths.tagExplorer(driver.name)}
-                  className="block border-t border-border bg-muted/40 px-3 py-2 text-center text-xs text-muted-foreground hover:text-primary hover:underline transition-colors"
-                >
-                  {t('drivers.showingFirstTags', { count: tags.length })}
-                </Link>
-              )}
-            </div>
-          )}
+          <DriverTagValues driver={driver.name} />
         </CardContent>
       </Card>
     </div>

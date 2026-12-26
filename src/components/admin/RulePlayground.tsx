@@ -25,6 +25,7 @@ import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useRulesPreview } from '@/api/hooks'
+import { type FlowInput, RuleFlowPreview } from '@/components/admin/RuleFlowPreview'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -53,7 +54,8 @@ export interface RulePlaygroundDefaults {
 
 export interface RulePlaygroundProps {
   /** The match expression under test (live from the wizard editor). */
-  match: string
+  match?: string
+  flow?: FlowInput
   /** Default sample point for the mini form. */
   defaults: RulePlaygroundDefaults
 }
@@ -61,8 +63,10 @@ export interface RulePlaygroundProps {
 /** Numeric input text becomes a number; anything else stays a string.
  * Shared with the runtime rows' Test dialog so both surfaces
  * build identical sample points. */
-export const parseSampleValue = (raw: string): number | string => {
+export const parseSampleValue = (raw: string, type?: DataType): number | string | boolean => {
+  if (type === 'string' || type === 'bytes') return raw
   const trimmed = raw.trim()
+  if (type === 'bool' && /^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true'
   if (trimmed !== '') {
     const num = Number(trimmed)
     if (Number.isFinite(num)) return num
@@ -72,7 +76,7 @@ export const parseSampleValue = (raw: string): number | string => {
 
 const QUALITY_OPTIONS = [0, 1, 2] as const
 
-export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults }) => {
+export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match = '', defaults, flow }) => {
   const { t } = useTranslation()
   const { mutate, isPending, data, error } = useRulesPreview()
 
@@ -106,7 +110,7 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults 
         device: device.trim(),
         group: group.trim(),
         tag: tag.trim(),
-        value: parseSampleValue(valueText),
+        value: parseSampleValue(valueText, type),
         type,
         quality,
         timestamp: new Date().toISOString(),
@@ -123,8 +127,12 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults 
         className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent/40 transition-colors"
       >
         <FlaskConical className="h-3.5 w-3.5 text-primary shrink-0" />
-        <span className="font-semibold shrink-0">{t('ruleWizard.playground')}</span>
-        <span className="text-muted-foreground truncate">{t('ruleWizard.playgroundDesc')}</span>
+        <span className="font-semibold shrink-0">
+          {t(flow ? 'ruleFlow.title' : 'ruleWizard.playground')}
+        </span>
+        <span className="text-muted-foreground truncate">
+          {t(flow ? 'ruleFlow.desc' : 'ruleWizard.playgroundDesc')}
+        </span>
         <ChevronDown
           className={cn(
             'h-3.5 w-3.5 ml-auto shrink-0 text-muted-foreground transition-transform',
@@ -180,7 +188,7 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults 
             <div className="space-y-1">
               <span className="text-xs text-muted-foreground">{t('common.type')}</span>
               <Select value={type} onValueChange={(v) => setType(v as DataType)}>
-                <SelectTrigger className="h-7 text-xs">
+                <SelectTrigger aria-label={t('common.type')} className="h-7 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -195,7 +203,7 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults 
             <div className="space-y-1">
               <span className="text-xs text-muted-foreground">{t('common.quality')}</span>
               <Select value={String(quality)} onValueChange={(v) => setQuality(Number(v))}>
-                <SelectTrigger className="h-7 text-xs">
+                <SelectTrigger aria-label={t('common.quality')} className="h-7 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -209,28 +217,43 @@ export const RulePlayground: React.FC<RulePlaygroundProps> = ({ match, defaults 
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={runPreview}
-              disabled={!canRun}
-              className="h-7 px-2.5 text-xs"
-            >
-              {isPending ? (
-                <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-              ) : (
-                <FlaskConical className="h-3 w-3 mr-1" />
+          {flow ? (
+            <RuleFlowPreview
+              {...flow}
+              point={{
+                driver: driver.trim(),
+                device: device.trim(),
+                group: group.trim(),
+                tag: tag.trim(),
+                type,
+                quality,
+                value: parseSampleValue(valueText, type),
+              }}
+            />
+          ) : (
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={runPreview}
+                disabled={!canRun}
+                className="h-7 px-2.5 text-xs"
+              >
+                {isPending ? (
+                  <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                ) : (
+                  <FlaskConical className="h-3 w-3 mr-1" />
+                )}
+                {t('ruleWizard.playgroundRun')}
+              </Button>
+              {!hasMatch && (
+                <span className="text-xs text-muted-foreground">
+                  {t('ruleWizard.playgroundNeedMatch')}
+                </span>
               )}
-              {t('ruleWizard.playgroundRun')}
-            </Button>
-            {!hasMatch && (
-              <span className="text-xs text-muted-foreground">
-                {t('ruleWizard.playgroundNeedMatch')}
-              </span>
-            )}
-          </div>
+            </div>
+          )}
 
           {showResult && (
             <div aria-live="polite" className="space-y-1" data-testid="rule-playground-result">

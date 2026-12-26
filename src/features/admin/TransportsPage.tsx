@@ -2,9 +2,9 @@ import { AlertCircle, ExternalLink, Pencil, Plus, RefreshCw, Send, Trash2 } from
 import type React from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useTransports } from '@/api/hooks'
-import { DeleteEntityConfirm } from '@/components/admin/DeleteEntityConfirm'
+import { DependencyDelete } from '@/components/admin/DependencyDelete'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
 import { SeedBlockedBanner } from '@/components/admin/SeedBlockedBanner'
 import { Badge } from '@/components/ui/badge'
@@ -28,14 +28,12 @@ import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { getTransportConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
 import { instancePaths } from '@/lib/instancePaths'
-import { unionRulesForDependencyScan } from '@/lib/ruleDependencies'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import { useConfigStore } from '@/stores/configStore'
 import type { TransportConfig } from '@/types/config'
 
 export const TransportsPage: React.FC = () => {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
   const { data, refetch, isFetching, isLoading, isError, error } = useTransports()
   const transports = data?.transports || []
@@ -95,17 +93,6 @@ export const TransportsPage: React.FC = () => {
     getTransportConnectionSummary(parsedConfig, tr.name),
   )
 
-  // When deleting a transport, find rules that reference it as a target so
-  // the operator is warned before removing a dependency. A rule depends on
-  // a transport if its `target` matches (forward/alert) or its `targets`
-  // array includes the transport name (mirror).
-  // The scan covers the working ∪ saved rule sets.
-  const dependentRules = deleteTarget
-    ? unionRulesForDependencyScan(workingConfig, parsedConfig).rules.filter(
-        (r) => r.target === deleteTarget || (r.targets ?? []).includes(deleteTarget),
-      )
-    : []
-
   const paths = instancePaths(id)
   if (!paths) return <Navigate to="/" replace />
 
@@ -116,7 +103,7 @@ export const TransportsPage: React.FC = () => {
           <h1 className="text-2xl font-bold tracking-tight">{t('transports.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('transports.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {showSearch && <EntitySearchBar value={searchQuery} onChange={setSearchQuery} />}
           {dirty && (
             <Button
@@ -161,6 +148,14 @@ export const TransportsPage: React.FC = () => {
         hasValidationErrors={!!validationErrors}
         onApply={() => openApplyDialog()}
         onDiscard={() => useConfigStore.getState().revert()}
+      />
+
+      <DependencyDelete
+        kind="transports"
+        name={deleteTarget}
+        live={parsedConfig}
+        onClose={() => setDeleteTarget(null)}
+        onDelete={confirmDelete}
       />
 
       <ValidationBanner />
@@ -290,21 +285,10 @@ export const TransportsPage: React.FC = () => {
           ) : (
             filteredRuntimeTransports.map((tr) => {
               const st = ConnStateLabel[tr.state] || ConnStateLabel[0]
-              const goDetail = () => navigate(paths.transport(tr.name))
               return (
                 <Card
                   key={tr.name}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`${tr.name} — ${st}`}
-                  className="border-border bg-card card-enter hover:border-primary/40 transition-all cursor-pointer group focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                  onClick={goDetail}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      goDetail()
-                    }
-                  }}
+                  className="relative min-w-0 border-border bg-card card-enter hover:border-primary/40 transition-all group"
                 >
                   <CardHeader className="p-4 pb-2">
                     <div className="flex items-start justify-between">
@@ -374,10 +358,14 @@ export const TransportsPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="pt-1 flex items-center justify-end text-xs text-primary group-hover:underline">
+                    <Link
+                      to={paths.transport(tr.name)}
+                      aria-label={`${t('transports.viewDetails')} — ${tr.name}`}
+                      className="min-h-8 flex items-center justify-end text-xs text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
+                    >
                       <span>{t('transports.viewDetails')}</span>
                       <ExternalLink className="w-3 h-3 ml-1" />
-                    </div>
+                    </Link>
                   </CardContent>
                 </Card>
               )
@@ -391,36 +379,6 @@ export const TransportsPage: React.FC = () => {
         onOpenChange={setWizardOpen}
         existingTransport={editingTransport}
       />
-
-      <DeleteEntityConfirm
-        open={!!deleteTarget}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={t('transports.deleteTitle')}
-        description={t('transports.deleteConfirm', { name: deleteTarget ?? '' })}
-        onConfirm={confirmDelete}
-      >
-        {dependentRules.length > 0 && (
-          <div className="rounded-md border border-status-warning/30 bg-status-warning/10 p-3 text-xs space-y-1.5">
-            <div className="flex items-center gap-1.5 font-semibold text-status-warning">
-              <AlertCircle className="h-3.5 w-3.5" />
-              {t('transports.deleteDependentRules', { count: dependentRules.length })}
-            </div>
-            <ul className="list-disc list-inside text-status-warning/80 space-y-0.5">
-              {dependentRules.slice(0, 10).map((r) => (
-                <li key={r.name} className="font-mono">
-                  {r.name} → {r.action}
-                </li>
-              ))}
-              {dependentRules.length > 10 && (
-                <li className="italic">
-                  {t('transports.deleteAndMore', { count: dependentRules.length - 10 })}
-                </li>
-              )}
-            </ul>
-            <p className="text-status-warning/70">{t('transports.deleteDependentHint')}</p>
-          </div>
-        )}
-      </DeleteEntityConfirm>
 
       <ConfigApplyConfirmationDialog {...applyDialogProps} />
     </div>

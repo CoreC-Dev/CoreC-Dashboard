@@ -1,30 +1,7 @@
-/**
- * RuleWizard
- *
- * Multi-step wizard for creating or editing a rule configuration.
- * Steps:
- *   Step 1 — Basics: rule name + match DSL expression + priority
- *   Step 2 — Action: choose action (forward/drop/alert/transform/mirror)
- *   Step 3 — Target: conditional on action:
- *              forward  → single target transport select
- *              mirror   → multiple target transports (checkbox list)
- *              drop     → (skipped, no target needed)
- *              alert    → (skipped, no target needed)
- *              transform→ transform config (expression + tag-rename)
- *   Step 4 — Preview & Save: YAML preview → configStore.upsertRule
- *
- * The action type determines which fields are required and which steps are
- * shown, mirroring CoreC's rule validation.
- *
- * Match DSL reference (from CoreC rule/expr.go):
- *   Fields: driver, device, group, tag, quality, type, value
- *   Operators: ==, !=, >, <, >=, <=, =~ (regex), !~ (regex neg),
- *              contains, suffix, prefix, in (range), &&, ||, !
- *   Special: "ALL" matches everything
- */
+// Rule drafts preserve the source representation of fields the operator did not change.
 
 import type React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
 import { RulePlayground } from '@/components/admin/RulePlayground'
@@ -33,26 +10,25 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { ExprValidationMessages } from '@/components/wizard/ExprValidationMessages'
 import { MatchExpressionChips } from '@/components/wizard/MatchExpressionChips'
 import { NoTransportsNotice } from '@/components/wizard/NoTransportsNotice'
 import { WizardDialog, type WizardStep } from '@/components/wizard/Wizard'
 import { WizardContextValidationBanner } from '@/components/wizard/WizardContextValidationBanner'
-import { ACTION_META, MATCH_TEMPLATES, PLAYGROUND_DEFAULTS } from '@/features/admin/ruleWizardMeta'
+import {
+  ACTION_META,
+  flowDefaults,
+  MATCH_TEMPLATES,
+  PLAYGROUND_DEFAULTS,
+} from '@/features/admin/ruleWizardMeta'
 import { useTransportNames } from '@/hooks/useConfigValidation'
 import { useResetOnOpen } from '@/hooks/useResetOnOpen'
 import { cn } from '@/lib/cn'
-import { dumpConfigYaml } from '@/lib/configYaml'
+import { dumpConfigYaml, upsertRule as withRule } from '@/lib/configYaml'
 import { validateRuleInContext } from '@/lib/entityValidation'
 import { instancePaths } from '@/lib/instancePaths'
+import { ruleOutlets, stopsWithoutOutlet } from '@/lib/ruleDependencies'
 import { validateRuleExpression } from '@/lib/ruleExprValidator'
 import { validateTransformExpression } from '@/lib/transformExprValidator'
 import { isRuleDraftDirty } from '@/lib/wizardDirty'
@@ -63,6 +39,7 @@ export interface RuleWizardProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   existingRule?: RuleConfig
+  disabledRules?: string[]
   onSaved?: () => void
 }
 
@@ -70,6 +47,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   open,
   onOpenChange,
   existingRule,
+  disabledRules,
   onSaved,
 }) => {
   const { t } = useTranslation()
@@ -83,14 +61,12 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
 
   const [ruleName, setRuleName] = useState(existingRule?.name ?? '')
   const [match, setMatch] = useState(existingRule?.match ?? 'ALL')
-  const [priority, setPriority] = useState(existingRule?.priority ?? 100)
+  const initialPriority = existingRule ? (existingRule.priority ?? 0) : 100
+  const [priority, setPriority] = useState(initialPriority)
   const [action, setAction] = useState<RuleAction>(
     (existingRule?.action as RuleAction) ?? 'forward',
   )
-  // Single target (forward)
-  const [target, setTarget] = useState(existingRule?.target ?? '')
-  // Multiple targets (mirror)
-  const [targets, setTargets] = useState<string[]>(existingRule?.targets ?? [])
+  const [targets, setTargets] = useState<string[]>(existingRule ? ruleOutlets(existingRule) : [])
   // Transform config
   const [transformExpr, setTransformExpr] = useState(existingRule?.transform?.expression ?? '')
   const [tagRename, setTagRename] = useState(existingRule?.transform?.['tag-rename'] ?? '')
@@ -104,73 +80,93 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
   useResetOnOpen(open, () => {
     setRuleName(existingRule?.name ?? '')
     setMatch(existingRule?.match ?? 'ALL')
-    setPriority(existingRule?.priority ?? 100)
+    setPriority(initialPriority)
     setAction((existingRule?.action as RuleAction) ?? 'forward')
-    setTarget(existingRule?.target ?? '')
-    setTargets(existingRule?.targets ?? [])
+    setTargets(existingRule ? ruleOutlets(existingRule) : [])
     setTransformExpr(existingRule?.transform?.expression ?? '')
     setTagRename(existingRule?.transform?.['tag-rename'] ?? '')
     setContinueFlag(existingRule?.continue ?? false)
     setCurrentStep(0)
   })
 
-  const actionMeta = ACTION_META.find((m) => m.action === action)!
-  const needsTargetStep = actionMeta.needsTarget !== 'none'
+  const actionMeta = ACTION_META.find((m) => m.action === action)
+  const needsTargetStep = actionMeta?.needsTarget !== 'none'
+  const required = actionMeta?.needsTarget === 'multi'
+  const syntax = validateRuleExpression(match)
 
-  const buildRule = useCallback(
-    (name: string, trim = false): RuleConfig => {
-      const v = (s: string) => (trim ? s.trim() : s)
-      return {
-        name,
-        match: v(match),
-        action,
-        priority,
-        ...(action === 'forward' && v(target) ? { target: v(target) } : {}),
-        ...(action === 'mirror' && targets.length > 0 ? { targets } : {}),
-        ...(action === 'transform' && v(transformExpr)
-          ? {
-              transform: {
-                expression: v(transformExpr),
-                ...(v(tagRename) ? { 'tag-rename': v(tagRename) } : {}),
-              },
-            }
-          : {}),
-        ...(continueFlag && action !== 'drop' ? { continue: true } : {}),
+  const draft = useMemo((): RuleConfig => {
+    const rule = {
+      ...existingRule,
+      name: existingRule?.name ?? ruleName.trim(),
+      match: existingRule?.match === match ? match : match.trim(),
+      action,
+    }
+    if (!existingRule || priority !== initialPriority) rule.priority = priority
+    const original = existingRule ? ruleOutlets(existingRule) : []
+    if (
+      action !== existingRule?.action ||
+      original.length !== targets.length ||
+      targets.some((v, i) => original[i] !== v)
+    ) {
+      delete rule.target
+      delete rule.targets
+      if (action !== 'drop' && targets.length) {
+        if (action !== 'mirror' && targets.length === 1) rule.target = targets[0]
+        else rule.targets = targets
       }
-    },
-    [match, action, priority, target, targets, transformExpr, tagRename, continueFlag],
-  )
+    }
+    if (action === 'transform') {
+      const transform = { ...existingRule?.transform, expression: transformExpr }
+      if (tagRename !== (existingRule?.transform?.['tag-rename'] ?? '')) {
+        if (tagRename) transform['tag-rename'] = tagRename
+        else delete transform['tag-rename']
+      }
+      rule.transform = transform
+    } else if (action !== existingRule?.action) delete rule.transform
+    if (action === 'drop' || !continueFlag) {
+      if (rule.continue) delete rule.continue
+    } else rule.continue = true
+    return rule
+  }, [
+    existingRule,
+    ruleName,
+    match,
+    action,
+    priority,
+    initialPriority,
+    targets,
+    transformExpr,
+    tagRename,
+    continueFlag,
+  ])
 
-  const previewYaml = useMemo(() => {
-    return dumpConfigYaml({ rules: [buildRule(ruleName || '<rule-name>')] })
-  }, [buildRule, ruleName])
+  const previewYaml = useMemo(
+    () => dumpConfigYaml({ rules: [{ ...draft, name: draft.name || '<rule-name>' }] }),
+    [draft],
+  )
 
   // Merges the rule into working config to catch cross-entity issues
   // (e.g., forward target references nonexistent transport).
   const contextValidation = useMemo(() => {
     if (!ruleName.trim() || !match.trim()) return null
-    return validateRuleInContext(workingConfig, buildRule(ruleName.trim()))
-  }, [buildRule, ruleName, match, workingConfig])
+    return validateRuleInContext(workingConfig, draft)
+  }, [draft, ruleName, match, workingConfig])
 
   const hasContextErrors = contextValidation !== null && !contextValidation.valid
 
   const step0Valid = useMemo(() => {
     if (!ruleName.trim()) return false
     if (!isEdit && !isRuleNameUnique(ruleName.trim())) return false
-    if (!match.trim()) return false
-    return true
-  }, [ruleName, match, isEdit, isRuleNameUnique])
+    return syntax.valid
+  }, [ruleName, syntax.valid, isEdit, isRuleNameUnique])
 
-  const step2Valid = useMemo(() => {
-    if (actionMeta.needsTarget === 'single') return !!target.trim()
-    if (actionMeta.needsTarget === 'multi') return targets.length > 0
-    if (actionMeta.needsTarget === 'transform') return !!transformExpr.trim()
-    return true // drop, alert
-  }, [actionMeta, target, targets, transformExpr])
+  const step2Valid = required
+    ? targets.length > 0
+    : action !== 'transform' || !!transformExpr.trim()
 
   const handleFinish = () => {
-    if (!ruleName.trim() || !match.trim()) return
-    const ok = upsertRule(buildRule(ruleName.trim(), true))
+    if (!step0Valid || !step2Valid || hasContextErrors) return
+    const ok = upsertRule(draft)
     if (ok) {
       onOpenChange(false)
       onSaved?.()
@@ -190,11 +186,12 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
       render: () => (
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label>
+            <Label htmlFor="rule-name">
               {t('ruleWizard.ruleName')}
               <span className="text-destructive"> *</span>
             </Label>
             <Input
+              id="rule-name"
               value={ruleName}
               onChange={(e) => setRuleName(e.target.value)}
               placeholder="forward-to-cloud"
@@ -206,11 +203,14 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <Label>
+            <Label htmlFor="rule-match">
               {t('ruleWizard.matchExpression')}
               <span className="text-destructive"> *</span>
             </Label>
             <Textarea
+              id="rule-match"
+              aria-invalid={!syntax.valid}
+              aria-describedby="rule-match-validation"
               value={match}
               onChange={(e) => setMatch(e.target.value)}
               placeholder='driver == "plc-modbus" && value > 50'
@@ -231,11 +231,10 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
             </div>
             <p className="text-xs text-muted-foreground">{t('ruleWizard.matchHelp')}</p>
             {/* Quick-insert chips for configured driver/tag names */}
-            <MatchExpressionChips
-              onInsert={(fragment) => setMatch(match ? `${match} && ${fragment}` : fragment)}
-            />
-            {/* Live expression syntax validation */}
-            <ExprValidationMessages result={validateRuleExpression(match)} variant="icon" />
+            <MatchExpressionChips match={match} onInsert={setMatch} />
+            <div id="rule-match-validation" aria-live="polite">
+              <ExprValidationMessages result={syntax} variant="icon" />
+            </div>
             {/* Offline playground: trial-run the expression against a sample
                 point in a scratch engine — never touches the rule set. */}
             <RulePlayground match={match} defaults={PLAYGROUND_DEFAULTS} />
@@ -253,8 +252,9 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <Label>{t('ruleWizard.priority')}</Label>
+            <Label htmlFor="rule-priority">{t('ruleWizard.priority')}</Label>
             <Input
+              id="rule-priority"
               type="number"
               value={priority}
               onChange={(e) => setPriority(Number(e.target.value))}
@@ -303,7 +303,7 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
           <div className="flex items-center gap-2 pt-2">
             <Checkbox
               id="wizard-continue"
-              checked={continueFlag}
+              checked={action !== 'drop' && continueFlag}
               onCheckedChange={(v) => setContinueFlag(v === true)}
               disabled={action === 'drop'}
             />
@@ -323,110 +323,88 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
       id: 'target',
       title: t('ruleWizard.stepTarget'),
       subtitle:
-        actionMeta.needsTarget === 'transform'
+        actionMeta?.needsTarget === 'transform'
           ? t('ruleWizard.stepTransformDesc')
           : t('ruleWizard.stepTargetDesc'),
       canProceed: () => step2Valid,
       render: () => {
-        if (actionMeta.needsTarget === 'single') {
-          return (
-            <div className="space-y-3">
-              <Label>
-                {t('ruleWizard.targetTransport')}
-                <span className="text-destructive"> *</span>
-              </Label>
-              {transportNames.length === 0 ? (
+        return (
+          <div className="space-y-4">
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">
+                {t('ruleWizard.targetTransports')} {required ? '*' : t('ruleFlow.optional')}
+              </legend>
+              {transportNames.length === 0 && required && (
                 <NoTransportsNotice to={transportsPath} />
-              ) : (
-                <Select value={target} onValueChange={setTarget}>
-                  <SelectTrigger className="h-9 text-xs">
-                    <SelectValue placeholder={t('common.select')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {transportNames.map((name) => (
-                      <SelectItem key={name} value={name} className="text-xs">
-                        {name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               )}
-            </div>
-          )
-        }
-
-        if (actionMeta.needsTarget === 'multi') {
-          return (
-            <div className="space-y-3">
-              <Label>
-                {t('ruleWizard.targetTransports')}
-                <span className="text-destructive"> *</span>
-              </Label>
-              {transportNames.length === 0 ? (
-                <NoTransportsNotice to={transportsPath} />
-              ) : (
-                <div className="space-y-1.5 rounded-md border p-3">
-                  {transportNames.map((name) => (
-                    <label
-                      key={name}
-                      htmlFor={`tgt-${name}`}
-                      className="flex items-center gap-2.5 cursor-pointer rounded px-2 py-1.5 hover:bg-accent/40"
-                    >
-                      <Checkbox
-                        id={`tgt-${name}`}
-                        checked={targets.includes(name)}
-                        onCheckedChange={() => toggleTarget(name)}
-                      />
-                      <span className="text-xs font-mono">{name}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
+              {[...new Set([...transportNames, ...targets])].map((name) => (
+                <label
+                  key={name}
+                  htmlFor={`tgt-${name}`}
+                  className="flex items-center gap-2.5 cursor-pointer rounded px-2 py-1.5 hover:bg-accent/40"
+                >
+                  <Checkbox
+                    id={`tgt-${name}`}
+                    checked={targets.includes(name)}
+                    onCheckedChange={() => toggleTarget(name)}
+                  />
+                  <span className="text-xs font-mono break-all">
+                    {name} {!transportNames.includes(name) && t('ruleFlow.missing')}
+                  </span>
+                </label>
+              ))}
               {targets.length > 0 && (
                 <p className="text-xs text-muted-foreground">
                   {t('ruleWizard.selectedCount', { count: targets.length })}
                 </p>
               )}
-            </div>
-          )
-        }
-
-        if (actionMeta.needsTarget === 'transform') {
-          return (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <Label>
-                  {t('ruleWizard.transformExpression')}
-                  <span className="text-destructive"> *</span>
-                </Label>
-                <Input
-                  value={transformExpr}
-                  onChange={(e) => setTransformExpr(e.target.value)}
-                  placeholder="value * 1.8 + 32"
-                  className="font-mono text-xs"
-                />
-                <p className="text-xs text-muted-foreground">{t('ruleWizard.transformExprHelp')}</p>
-                {/* Live transform expression validation */}
-                <ExprValidationMessages
-                  result={validateTransformExpression(transformExpr)}
-                  variant="icon"
-                />
+              {stopsWithoutOutlet(draft) && (
+                <p
+                  role="status"
+                  className="rounded border border-destructive p-2 text-xs font-medium text-destructive"
+                >
+                  {t('ruleFlow.terminal')}
+                </p>
+              )}
+            </fieldset>
+            {action === 'transform' && (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="rule-transform">
+                    {t('ruleWizard.transformExpression')}
+                    <span className="text-destructive"> *</span>
+                  </Label>
+                  <Input
+                    id="rule-transform"
+                    value={transformExpr}
+                    onChange={(e) => setTransformExpr(e.target.value)}
+                    placeholder="value * 1.8 + 32"
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {t('ruleWizard.transformExprHelp')}
+                  </p>
+                  {/* Live transform expression validation */}
+                  <ExprValidationMessages
+                    result={validateTransformExpression(transformExpr)}
+                    variant="icon"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="rule-rename">{t('ruleWizard.tagRename')}</Label>
+                  <Input
+                    id="rule-rename"
+                    value={tagRename}
+                    onChange={(e) => setTagRename(e.target.value)}
+                    placeholder="temperature_f"
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-xs text-muted-foreground">{t('ruleWizard.tagRenameHelp')}</p>
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label>{t('ruleWizard.tagRename')}</Label>
-                <Input
-                  value={tagRename}
-                  onChange={(e) => setTagRename(e.target.value)}
-                  placeholder="temperature_f"
-                  className="font-mono text-xs"
-                />
-                <p className="text-xs text-muted-foreground">{t('ruleWizard.tagRenameHelp')}</p>
-              </div>
-            </div>
-          )
-        }
-
-        return null
+            )}
+          </div>
+        )
       },
     })
   }
@@ -438,6 +416,18 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
     subtitle: t('ruleWizard.stepPreviewDesc'),
     render: () => (
       <div className="space-y-2">
+        {stopsWithoutOutlet(draft) && (
+          <p
+            role="status"
+            className="rounded border border-destructive p-2 text-sm font-medium text-destructive"
+          >
+            {t('ruleFlow.terminal')}
+          </p>
+        )}
+        <RulePlayground
+          defaults={flowDefaults(workingConfig)}
+          flow={{ config: withRule(workingConfig ?? {}, draft), disabled: disabledRules }}
+        />
         <div className="rounded-md border bg-muted/20 overflow-auto max-h-[200px]">
           <pre className="text-xs font-mono p-3 leading-relaxed">{previewYaml}</pre>
         </div>
@@ -476,8 +466,8 @@ export const RuleWizard: React.FC<RuleWizardProps> = ({
             match,
             priority,
             action,
-            target,
-            targets,
+            target: draft.target ?? '',
+            targets: draft.targets ?? [],
             transformExpr,
             tagRename,
             continueFlag,

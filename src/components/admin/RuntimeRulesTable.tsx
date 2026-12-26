@@ -6,11 +6,13 @@
  */
 import { ArrowDown, ArrowUp, Pencil, Play } from 'lucide-react'
 import type React from 'react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionBadge, ContinueBadge, getTargetDisplay } from '@/components/admin/RuleParts'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { formatRelativeTime } from '@/lib/formatters'
+import { stopsWithoutOutlet } from '@/lib/ruleDependencies'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import type { RuleStat } from '@/types/models'
 
@@ -24,6 +26,7 @@ export interface RuntimeRulesTableProps {
   togglingNames: ReadonlySet<string>
   onToggle: (name: string, disabled: boolean) => void
   onTest: (rule: RuleStat) => void
+  canEdit?: (rule: RuleStat) => boolean
   onEdit: (rule: RuleStat) => void
 }
 
@@ -34,12 +37,14 @@ export const RuntimeRulesTable: React.FC<RuntimeRulesTableProps> = ({
   togglingNames,
   onToggle,
   onTest,
+  canEdit,
   onEdit,
 }) => {
   const { t } = useTranslation()
+  const id = useId()
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs text-left">
+      <table aria-label={t('rules.runtimeSection')} className="w-full text-xs text-left">
         <thead className="bg-muted/50 border-b border-border uppercase font-semibold text-xs text-muted-foreground tracking-wider">
           <tr>
             <th className="px-4 py-3 w-16">
@@ -65,16 +70,17 @@ export const RuntimeRulesTable: React.FC<RuntimeRulesTableProps> = ({
         </thead>
         <tbody className="divide-y divide-border/60">
           {rules.map((rule) => {
+            const nameId = `${id}-name-${rule.index}`
+            const editable = canEdit?.(rule) ?? true
             return (
-              <tr
-                key={rule.index}
-                className={`hover:bg-muted/30 transition-colors ${rule.disabled ? 'opacity-50' : ''}`}
-              >
+              <tr key={rule.index} className="hover:bg-muted/30 transition-colors">
                 <td className="px-4 py-3 font-mono font-bold text-muted-foreground">
                   #{rule.priority}
                 </td>
                 <td className="px-4 py-3">
-                  <div className="font-semibold text-foreground">{rule.name}</div>
+                  <div id={nameId} className="font-semibold text-foreground">
+                    {rule.name}
+                  </div>
                   <div className="text-xs text-muted-foreground font-mono">{rule.type}</div>
                 </td>
                 <td className="px-4 py-3">
@@ -90,6 +96,9 @@ export const RuntimeRulesTable: React.FC<RuntimeRulesTableProps> = ({
                 </td>
                 <td className="px-4 py-3 font-mono text-muted-foreground">
                   {getTargetDisplay(rule)}
+                  {stopsWithoutOutlet(rule) && (
+                    <p className="font-sans text-destructive">{t('ruleFlow.terminal')}</p>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center space-x-2 text-xs">
@@ -123,17 +132,22 @@ export const RuntimeRulesTable: React.FC<RuntimeRulesTableProps> = ({
                   </div>
                 </td>
                 <td className="px-4 py-3 text-right">
-                  <Switch
-                    checked={!rule.disabled}
-                    onCheckedChange={() => onToggle(rule.name, rule.disabled)}
-                    disabled={togglingNames.has(rule.name)}
-                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <span>{rule.disabled ? t('common.disabled') : t('common.enabled')}</span>
+                    <Switch
+                      aria-label={`${rule.name} · ${t('rules.colEnabled')}`}
+                      checked={!rule.disabled}
+                      onCheckedChange={() => onToggle(rule.name, rule.disabled)}
+                      disabled={togglingNames.has(rule.name)}
+                    />
+                  </div>
                 </td>
                 <td className="px-4 py-3 text-right">
                   <div className="flex items-center justify-end gap-1.5">
                     <Button
                       variant="outline"
                       size="sm"
+                      aria-describedby={nameId}
                       onClick={() => onTest(rule)}
                       className="h-9 text-xs"
                     >
@@ -143,12 +157,19 @@ export const RuntimeRulesTable: React.FC<RuntimeRulesTableProps> = ({
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={!editable}
+                      aria-describedby={editable ? nameId : `${nameId} ${nameId}-missing`}
                       onClick={() => onEdit(rule)}
                       className="h-9 text-xs"
                     >
                       <Pencil className="w-3 h-3 mr-1" />
                       {t('common.edit')}
                     </Button>
+                    {!editable && (
+                      <span id={`${nameId}-missing`} className="text-muted-foreground">
+                        {t('ruleFlow.missingDraft')}
+                      </span>
+                    )}
                   </div>
                 </td>
               </tr>

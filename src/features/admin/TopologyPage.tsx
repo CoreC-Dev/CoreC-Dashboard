@@ -19,7 +19,7 @@ import { useParsedConfig } from '@/hooks/useParsedConfig'
 import { getDriverConnectionSummary, getTransportConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
 import { instancePaths } from '@/lib/instancePaths'
-import { matchMentionsDriver } from '@/lib/ruleDependencies'
+import { driverRelations, orderedRules, runtimeSources } from '@/lib/ruleDependencies'
 import { formatNumber, formatUptime } from '@/lib/utils'
 
 /** Pure-CSS flow arrow between the three columns — decorative, so
@@ -56,7 +56,7 @@ export const TopologyPage: React.FC = () => {
   const transports = transportsData?.transports || []
   const rules = rulesData?.rules || []
   const activeRules = useMemo(() => rules.filter((r) => !r.disabled), [rules])
-  const sortedRules = useMemo(() => [...rules].sort((a, b) => a.priority - b.priority), [rules])
+  const sortedRules = useMemo(() => orderedRules(rules), [rules])
 
   // Parse the raw config YAML once for connection-summary lookups. The raw
   // config is not polled (no refetchInterval), so this only re-parses when the
@@ -89,28 +89,32 @@ export const TopologyPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- t/i18n stable per language
   }, [serverInfoError, driversError, transportsError, statsError, rulesError, t])
 
-  // Hover a driver row → highlight the runtime rules whose match DSL
-  // consumes it and the transports those rules target.
-  const [hoveredDriver, setHoveredDriver] = useState<string | null>(null)
-  const relatedRuleNames = useMemo(() => {
-    if (!hoveredDriver) return new Set<string>()
-    return new Set(
-      rules.filter((r) => matchMentionsDriver(r.match, hoveredDriver)).map((r) => r.name),
-    )
-  }, [hoveredDriver, rules])
-  const relatedTransportNames = useMemo(() => {
-    const s = new Set<string>()
-    if (!hoveredDriver) return s
-    for (const r of rules) {
-      if (!relatedRuleNames.has(r.name)) continue
-      if (r.target) s.add(r.target)
-      for (const t of r.targets ?? []) s.add(t)
-    }
-    return s
-  }, [hoveredDriver, relatedRuleNames, rules])
+  const [hovered, setHovered] = useState<string | null>(null)
+  const [focused, setFocused] = useState<string | null>(null)
+  const [pinned, setPinned] = useState<string | null>(null)
+  const selected = hovered ?? focused ?? pinned
+  const edges = useMemo(
+    () =>
+      selected
+        ? driverRelations({
+            driver: config?.drivers?.find((d) => d.name === selected) ?? { name: selected },
+            groups: config?.['rule-groups'],
+            transports: config?.transports,
+            rules: runtimeSources(rules, config),
+          })
+        : [],
+    [selected, config, rules],
+  )
+  const activeEdges = edges.filter(
+    ({ relation }) => relation !== 'disabled' && relation !== 'shadowed',
+  )
+  const relatedRuleNames = new Set(activeEdges.map(({ rule }) => rule.name))
+  const relatedTransportNames = new Set(
+    activeEdges.flatMap(({ targets, fallbacks }) => [...targets, ...fallbacks]),
+  )
   const isHighlighted = (kind: 'driver' | 'rule' | 'transport', name: string): boolean => {
-    if (!hoveredDriver) return false
-    if (kind === 'driver') return name === hoveredDriver
+    if (!selected) return false
+    if (kind === 'driver') return name === selected
     if (kind === 'rule') return relatedRuleNames.has(name)
     return relatedTransportNames.has(name)
   }
@@ -196,41 +200,53 @@ export const TopologyPage: React.FC = () => {
                   const st = ConnStateLabel[d.state] || ConnStateLabel[0]
                   const connSummary = driverConnSummaries.get(d.name) ?? ''
                   return (
-                    <Link
-                      key={d.name}
-                      data-testid={`topo-driver-${d.name}`}
-                      to={paths.driver(d.name)}
-                      onMouseEnter={() => setHoveredDriver(d.name)}
-                      onMouseLeave={() => setHoveredDriver(null)}
-                      className={`p-3 rounded-lg border bg-card flex items-center justify-between text-xs transition-colors hover:border-primary/40 hover:underline ${
-                        isHighlighted('driver', d.name)
-                          ? 'border-primary/60 bg-primary/10'
-                          : 'border-border'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotColor}`} />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-foreground truncate">{d.name}</div>
-                          <div className="text-xs text-muted-foreground font-mono truncate">
-                            {d.type}
-                          </div>
-                          {connSummary && (
-                            <div className="text-xs text-muted-foreground/70 font-mono truncate">
-                              {connSummary}
+                    <div key={d.name} className="space-y-1">
+                      <Link
+                        data-testid={`topo-driver-${d.name}`}
+                        to={paths.driver(d.name)}
+                        onFocus={() => setFocused(d.name)}
+                        onBlur={() => setFocused(null)}
+                        onMouseEnter={() => setHovered(d.name)}
+                        onMouseLeave={() => setHovered(null)}
+                        className={`p-3 rounded-lg border bg-card flex items-center justify-between text-xs transition-colors hover:border-primary/40 hover:underline ${
+                          isHighlighted('driver', d.name)
+                            ? 'border-primary/60 bg-primary/10'
+                            : 'border-border'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${st.dotColor}`} />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-foreground truncate">{d.name}</div>
+                            <div className="text-xs text-muted-foreground font-mono truncate">
+                              {d.type}
                             </div>
-                          )}
+                            {connSummary && (
+                              <div className="text-xs text-muted-foreground/70 font-mono truncate">
+                                {connSummary}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Badge variant="outline" className="text-xs">
-                          {t('topology.tagsCount', { count: d.tag_count })}
-                        </Badge>
-                        <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
-                          {t(st.key)}
-                        </Badge>
-                      </div>
-                    </Link>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Badge variant="outline" className="text-xs">
+                            {t('topology.tagsCount', { count: d.tag_count })}
+                          </Badge>
+                          <Badge variant="outline" className={`text-xs ${st.badgeColor}`}>
+                            {t(st.key)}
+                          </Badge>
+                        </div>
+                      </Link>
+                      <button
+                        type="button"
+                        aria-pressed={pinned === d.name}
+                        aria-controls="driver-flow"
+                        className="rounded px-2 py-1 text-xs text-primary hover:underline focus-visible:ring-2 aria-pressed:bg-primary/10"
+                        onClick={() => setPinned(pinned === d.name ? null : d.name)}
+                      >
+                        {t('ruleFlow.inspect', { name: d.name })}
+                      </button>
+                    </div>
                   )
                 })
               )}
@@ -361,6 +377,25 @@ export const TopologyPage: React.FC = () => {
         </div>
       </Card>
 
+      <div id="driver-flow" aria-live="polite">
+        {selected && (
+          <Card className="space-y-2 p-4 text-xs break-words">
+            <h2 className="font-semibold">{t('ruleFlow.inspect', { name: selected })}</h2>
+            {(!config || !rulesData || rulesError) && <p>{t('ruleFlow.unavailable')}</p>}
+            {rulesData && config && !edges.length && <p>{t('drivers.noRelatedRules')}</p>}
+            <ol className="space-y-2">
+              {edges.map(({ rule, relation, targets, fallbacks }) => (
+                <li key={rule.name}>
+                  <strong>{t(`ruleFlow.${relation}`)}</strong> · #{rule.priority} {rule.name} →{' '}
+                  {rule.action}
+                  {targets.length > 0 && ` → ${targets.join(', ')}`}
+                  {fallbacks.length > 0 && ` · ${t('ruleFlow.fallback')}: ${fallbacks.join(', ')}`}
+                </li>
+              ))}
+            </ol>
+          </Card>
+        )}
+      </div>
       {/* Rule Pipeline */}
       {rules.length > 0 && (
         <Card className="border-border bg-card p-4">

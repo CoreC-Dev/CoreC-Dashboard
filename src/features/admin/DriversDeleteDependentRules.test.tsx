@@ -16,6 +16,7 @@ import type { CoreCConfig, DriverConfig } from '@/types/config'
 vi.setConfig({ testTimeout: 15_000 })
 
 vi.mock('@/api/endpoints', () => ({
+  getRules: vi.fn().mockResolvedValue({ rules: [] }),
   getDrivers: vi.fn().mockResolvedValue({ drivers: [] }),
   getConfigsRaw: vi.fn().mockResolvedValue('drivers: []\n'),
   updateConfigs: vi.fn().mockResolvedValue(undefined),
@@ -94,12 +95,12 @@ describe('DriversPage delete confirmation — dependent rules', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     })
 
-    // Both the saved rule and the pending working-config rule are listed
-    // with the audit copy; the ALL rule is not.
-    expect(await screen.findByText('2 rule(s) will lose their data source:')).toBeTruthy()
+    // The draft has an extra terminal rule; the saved catch-all still consumes this driver.
+    expect(await screen.findByText('4 related rule path(s):')).toBeTruthy()
     expect(screen.getByText('alert-hot → alert')).toBeTruthy()
     expect(screen.getByText('pending-rule → drop')).toBeTruthy()
-    expect(screen.queryByText(/fwd-all/)).toBeNull()
+    expect(screen.getAllByText('fwd-all → forward')).toHaveLength(2)
+    expect(screen.getByText('Blocked by earlier rule')).toBeTruthy()
     expect(screen.getByText(/stop receiving this driver's data/)).toBeTruthy()
 
     // Confirming removes the driver from the working config (still
@@ -110,6 +111,8 @@ describe('DriversPage delete confirmation — dependent rules', () => {
     })
     expect(useConfigStore.getState().workingConfig?.drivers).toHaveLength(0)
     expect(vi.mocked(updateConfigs)).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo deletion' }))
+    expect(useConfigStore.getState().workingConfig).toEqual(WORKING)
   })
 
   it('shows the plain confirmation when nothing depends on the driver', async () => {
@@ -126,6 +129,6 @@ describe('DriversPage delete confirmation — dependent rules', () => {
     })
 
     expect(await screen.findByText(/Are you sure you want to delete driver "plc1"/)).toBeTruthy()
-    expect(screen.queryByText(/lose their data source/)).toBeNull()
+    expect(screen.queryByText(/related rule path/)).toBeNull()
   })
 })

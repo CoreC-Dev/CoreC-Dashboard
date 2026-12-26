@@ -120,7 +120,7 @@ export const isRuleDraftDirty = (r: RuleDraftInput): boolean => {
     return (
       r.ruleName !== (init.name ?? '') ||
       r.match !== (init.match ?? '') ||
-      r.priority !== (init.priority ?? 100) ||
+      r.priority !== (init.priority ?? 0) ||
       r.action !== (init.action ?? 'forward') ||
       r.target !== (init.target ?? '') ||
       !sameJson(r.targets, init.targets ?? []) ||

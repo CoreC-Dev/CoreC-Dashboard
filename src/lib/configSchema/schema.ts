@@ -53,8 +53,8 @@ const driverConfigSchema = z
     name: z.string().min(1, 'driver name cannot be empty'),
     type: z.string().min(1, 'driver type cannot be empty'),
     settings: driverSettingsSchema,
-    tags: z.array(tagConfigSchema).min(1, 'at least one tag must be configured'),
-    'tags-file': z.string().optional(),
+    tags: z.array(tagConfigSchema).default([]),
+    'tags-file': z.string().trim().min(1, 'tags-file must be a server path').optional(),
     'tags-interval': durationString,
   })
   .passthrough()
@@ -107,6 +107,13 @@ const driverConfigSchema = z
         })
       }
     }
+    if (!d.tags.length && !d['tags-file']) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['tags'],
+        message: 'at least one tag must be configured or a server tags-file supplied',
+      })
+    }
     // Tag name uniqueness within this driver
     const names = (d.tags ?? []).map((t) => t.name)
     const dupes = names.filter((n, i) => names.indexOf(n) !== i)
@@ -154,6 +161,15 @@ const transportConfigSchema = z
           code: 'custom',
           path: ['settings', k],
           message: `field "${k}" must be a top-level transport field (sibling of settings), not inside settings`,
+        })
+      }
+    }
+    if ((t.type === 'http' || t.type === 'notify') && s.headers !== undefined) {
+      if (!z.record(z.string(), z.string()).safeParse(s.headers).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['settings', 'headers'],
+          message: 'headers must be a mapping of names to string values',
         })
       }
     }
@@ -263,7 +279,7 @@ const transformConfigSchema = z
   })
   .passthrough()
 
-const ruleConfigSchema = z
+const ruleFields = z
   .object({
     name: z.string().min(1, 'rule name cannot be empty'),
     match: z.string().min(1, 'rule match cannot be empty'),
@@ -277,38 +293,38 @@ const ruleConfigSchema = z
     continue: z.boolean().optional(),
   })
   .passthrough()
-  .superRefine((r, ctx) => {
-    if (r.action === 'transform' && !r.transform) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['transform'],
-        message: 'transform action requires a transform config with expression',
-      })
-    }
-    if (r.action === 'mirror' && (!r.targets || r.targets.length === 0)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['targets'],
-        message: 'mirror action requires at least one target in targets[]',
-      })
-    }
-    if (r.action === 'forward' && !r.target) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['target'],
-        message: 'forward action requires a target transport name',
-      })
-    }
-    // drop + continue is contradictory: drop means "discard and stop",
-    // continue means "keep evaluating" (mirrors config/validate.go).
-    if (r.action === 'drop' && r.continue === true) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['continue'],
-        message: 'drop action cannot set continue: true (drop is terminal)',
-      })
-    }
-  })
+
+const ruleConfigSchema = ruleFields.superRefine((r, ctx) => {
+  if (r.action === 'transform' && !r.transform) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['transform'],
+      message: 'transform action requires a transform config with expression',
+    })
+  }
+  if ((r.action === 'mirror' || r.action === 'forward') && !r.target && !r.targets?.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [r.action === 'mirror' ? 'targets' : 'target'],
+      message: `${r.action} action requires at least one target transport`,
+    })
+  }
+  if (r.action === 'drop' && r.continue === true) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['continue'],
+      message: 'drop action cannot set continue: true (drop is terminal)',
+    })
+  }
+})
+
+const groupFilterSchema = ruleFields.refine(
+  (r) => !r.target && !r.targets?.length && !r.transform && !r.continue,
+  {
+    message:
+      'SUB-RULE members only filter points; set target, targets, transform and continue on the referencing rule',
+  },
+)
 
 const ruleProviderConfigSchema = z
   .object({
@@ -458,7 +474,7 @@ export const coreCConfigSchema = z
     transports: z.array(transportConfigSchema).optional(),
     rules: z.array(ruleConfigSchema).optional(),
     'rule-providers': z.array(ruleProviderConfigSchema).optional(),
-    'rule-groups': z.record(z.string(), z.array(ruleConfigSchema)).optional(),
+    'rule-groups': z.record(z.string(), z.array(groupFilterSchema)).optional(),
     'derived-tags': z.array(derivedTagConfigSchema).optional(),
   })
   .passthrough()

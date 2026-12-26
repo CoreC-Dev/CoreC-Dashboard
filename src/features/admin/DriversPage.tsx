@@ -2,9 +2,9 @@ import { AlertCircle, Cpu, ExternalLink, Plus, RefreshCw } from 'lucide-react'
 import type React from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useParams } from 'react-router-dom'
 import { useConfigRaw, useDrivers } from '@/api/hooks'
-import { DeleteEntityConfirm } from '@/components/admin/DeleteEntityConfirm'
+import { DependencyDelete } from '@/components/admin/DependencyDelete'
 import { ConnectionSummary } from '@/components/admin/DetailPageParts'
 import { SeedBlockedBanner } from '@/components/admin/SeedBlockedBanner'
 import { Badge } from '@/components/ui/badge'
@@ -31,7 +31,6 @@ import { jsonDeepEqual } from '@/lib/configHelpers'
 import { getDriverConnectionSummary } from '@/lib/connectionInfo'
 import { ConnStateLabel } from '@/lib/constants'
 import { instancePaths } from '@/lib/instancePaths'
-import { rulesDependingOnDriver, unionRulesForDependencyScan } from '@/lib/ruleDependencies'
 import { formatNumber, isZeroTime } from '@/lib/utils'
 import { useConfigStore } from '@/stores/configStore'
 import type { DriverConfig } from '@/types/config'
@@ -39,7 +38,6 @@ import type { DriverStatus } from '@/types/models'
 
 export const DriversPage: React.FC = () => {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const { id } = useParams<{ id: string }>()
   const { data, refetch, isFetching, isLoading, isError, error } = useDrivers()
   const [selectedDriver, setSelectedDriver] = useState<DriverStatus | null>(null)
@@ -122,20 +120,6 @@ export const DriversPage: React.FC = () => {
     (d) => parsedDriverConnSummaries.get(d.name) ?? '',
   )
 
-  // When deleting a driver, list the rules that lose their data
-  // source — the match DSL is the only structural link between a rule
-  // and a driver. Scans the working ∪ saved rule sets so pending
-  // (unapplied) rules warn too, mirroring the TransportsPage template.
-  const dependentDriverRules = useMemo(() => {
-    if (!deleteTarget) return []
-    const sources = unionRulesForDependencyScan(workingConfig, savedConfig)
-    const driver =
-      workingConfig?.drivers?.find((d) => d.name === deleteTarget) ??
-      sources.allDrivers.find((d) => d.name === deleteTarget)
-    if (!driver) return []
-    return rulesDependingOnDriver({ driver, ...sources })
-  }, [deleteTarget, workingConfig, savedConfig])
-
   // Badges: working driver differs from the saved one (or is missing there) →
   // "pending changes"; runtime list contains the name → "live", else
   // "configured, not running". Same-name cards cross-link by anchor.
@@ -150,8 +134,11 @@ export const DriversPage: React.FC = () => {
     },
     [workingConfig, savedConfig],
   )
-  const jumpToCard = (id: string) =>
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const jumpToCard = (id: string) => {
+    const card = document.getElementById(id)
+    card?.focus({ preventScroll: true })
+    card?.scrollIntoView({ block: 'center' })
+  }
 
   const paths = instancePaths(id)
   if (!paths) return <Navigate to="/" replace />
@@ -163,7 +150,7 @@ export const DriversPage: React.FC = () => {
           <h1 className="text-2xl font-bold tracking-tight">{t('drivers.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('drivers.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {showSearch && <EntitySearchBar value={searchQuery} onChange={setSearchQuery} />}
           {dirty && (
             <Button
@@ -208,6 +195,14 @@ export const DriversPage: React.FC = () => {
         hasValidationErrors={!!validationErrors}
         onApply={() => openApplyDialog()}
         onDiscard={() => useConfigStore.getState().revert()}
+      />
+
+      <DependencyDelete
+        kind="drivers"
+        name={deleteTarget}
+        live={parsedConfig}
+        onClose={() => setDeleteTarget(null)}
+        onDelete={confirmDelete}
       />
 
       <ValidationBanner />
@@ -299,22 +294,15 @@ export const DriversPage: React.FC = () => {
           ) : (
             filteredRuntimeDrivers.map((drv) => {
               const st = ConnStateLabel[drv.state] || ConnStateLabel[0]
-              const goDetail = () => navigate(paths.driver(drv.name))
+              const pending = hasPendingDriverChanges(drv.name)
               return (
                 <Card
                   key={drv.name}
                   id={`runtime-driver-${drv.name}`}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`${drv.name} — ${st}`}
-                  className="border-border bg-card card-enter hover:border-primary/40 transition-all cursor-pointer group focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 scroll-mt-24"
-                  onClick={goDetail}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      goDetail()
-                    }
-                  }}
+                  tabIndex={-1}
+                  role="group"
+                  aria-label={`${drv.name} — ${t(st.key)}`}
+                  className="relative min-w-0 border-border bg-card card-enter hover:border-primary/40 transition-all group scroll-mt-24"
                 >
                   <CardHeader className="p-4 pb-2">
                     <div className="flex items-start justify-between">
@@ -330,19 +318,22 @@ export const DriversPage: React.FC = () => {
                           <ConnectionSummary
                             summary={parsedDriverConnSummaries.get(drv.name) ?? ''}
                           />
-                          {hasPendingDriverChanges(drv.name) && (
+                          {pending && filteredConfigDrivers.some((d) => d.name === drv.name) ? (
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                jumpToCard(`cfg-driver-${drv.name}`)
-                              }}
+                              onClick={() => jumpToCard(`cfg-driver-${drv.name}`)}
                               title={t('drivers.jumpToConfig')}
-                              aria-label={`${t('drivers.jumpToConfig')} — ${drv.name}`}
-                              className="mt-1.5 inline-flex items-center rounded-full border border-status-warning/30 bg-status-warning/10 px-2 py-0.5 text-xs text-status-warning dark:text-status-warning hover:bg-status-warning/20 transition-colors"
+                              aria-label={`${t('drivers.zonePendingChanges')} · ${t('drivers.jumpToConfig')} — ${drv.name}`}
+                              className="relative z-10 min-h-6 mt-1.5 inline-flex items-center rounded-full border border-status-warning/30 bg-status-warning/10 px-2 py-0.5 text-xs text-status-warning hover:bg-status-warning/20 transition-colors"
                             >
                               {t('drivers.zonePendingChanges')}
                             </button>
+                          ) : (
+                            pending && (
+                              <span className="text-xs text-status-warning">
+                                {t('drivers.zonePendingChanges')}
+                              </span>
+                            )
                           )}
                         </div>
                       </div>
@@ -400,18 +391,20 @@ export const DriversPage: React.FC = () => {
                     <div className="pt-1 flex items-center justify-between text-xs">
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedDriver(drv)
-                        }}
-                        className="text-muted-foreground hover:text-primary hover:underline"
+                        onClick={() => setSelectedDriver(drv)}
+                        aria-label={`${t('drivers.viewTags')} — ${drv.name}`}
+                        className="relative z-10 min-h-8 text-muted-foreground hover:text-primary hover:underline"
                       >
                         {t('drivers.viewTags')}
                       </button>
-                      <div className="flex items-center text-primary group-hover:underline">
+                      <Link
+                        to={paths.driver(drv.name)}
+                        aria-label={`${t('drivers.viewDetails')} — ${drv.name}`}
+                        className="flex min-h-8 items-center text-primary group-hover:underline after:absolute after:inset-0 after:rounded-3xl"
+                      >
                         <span>{t('drivers.viewDetails')}</span>
                         <ExternalLink className="w-3 h-3 ml-1" />
-                      </div>
+                      </Link>
                     </div>
                   </CardContent>
                 </Card>
@@ -426,36 +419,6 @@ export const DriversPage: React.FC = () => {
       )}
 
       <DriverWizard open={wizardOpen} onOpenChange={setWizardOpen} existingDriver={editingDriver} />
-
-      <DeleteEntityConfirm
-        open={!!deleteTarget}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={t('drivers.deleteTitle')}
-        description={t('drivers.deleteConfirm', { name: deleteTarget ?? '' })}
-        onConfirm={confirmDelete}
-      >
-        {dependentDriverRules.length > 0 && (
-          <div className="rounded-md border border-status-warning/30 bg-status-warning/10 p-3 text-xs space-y-1.5">
-            <div className="flex items-center gap-1.5 font-semibold text-status-warning">
-              <AlertCircle className="h-3.5 w-3.5" />
-              {t('drivers.deleteDependentRules', { count: dependentDriverRules.length })}
-            </div>
-            <ul className="list-disc list-inside text-status-warning/80 space-y-0.5">
-              {dependentDriverRules.slice(0, 10).map((r) => (
-                <li key={r.name} className="font-mono">
-                  {r.name} → {r.action}
-                </li>
-              ))}
-              {dependentDriverRules.length > 10 && (
-                <li className="italic">
-                  {t('drivers.deleteAndMore', { count: dependentDriverRules.length - 10 })}
-                </li>
-              )}
-            </ul>
-            <p className="text-status-warning/70">{t('drivers.deleteDependentHint')}</p>
-          </div>
-        )}
-      </DeleteEntityConfirm>
 
       <ConfigApplyConfirmationDialog {...applyDialogProps} />
     </div>
