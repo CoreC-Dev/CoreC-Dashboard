@@ -52,19 +52,24 @@ describe('StreamStatusBanner', () => {
   it('shows the disconnected banner with the last-update time while reconnecting', () => {
     const sink = registerStream('flaky')
     act(() => sink('open'))
+    store().touchStream('flaky')
     act(() => sink('closed'))
     render(<StreamStatusBanner />)
 
-    // Audit copy (en): "⚠ Live stream disconnected — data may be stale
-    // (last update {{time}}). Reconnecting…"
-    const time = new Date(store().streams.flaky.lastActivityAt).toLocaleTimeString()
-    expect(
-      screen.getByText(
-        `⚠ Live stream disconnected — data may be stale (last update ${time}). Reconnecting…`,
-      ),
-    ).toBeTruthy()
+    const time = new Date(store().streams.flaky.lastActivityAt).toLocaleString('en')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `Last frame from an affected stream: ${time}`,
+    )
     // No retry button in the auto-reconnect state.
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('never invents a timestamp or an exhausted retry count for an initial handshake failure', () => {
+    registerStream('new')('closed')
+    render(<StreamStatusBanner />)
+    const banner = screen.getByRole('status')
+    expect(banner).toHaveTextContent('Live connection not established')
+    expect(banner).not.toHaveTextContent(/Last frame|10 failed|stopped|network/i)
   })
 
   it('shows the rejected banner with a retry button that reconnects rejected streams', () => {
@@ -74,12 +79,7 @@ describe('StreamStatusBanner', () => {
     act(() => sink('rejected'))
     render(<StreamStatusBanner />)
 
-    // Audit copy (en) for the gave-up state.
-    expect(
-      screen.getByText(
-        'Live stream gave up after 10 failed attempts. Check your network and reload the page.',
-      ),
-    ).toBeTruthy()
+    expect(screen.getByText(/Automatic retries stopped/)).toBeTruthy()
     expect(deriveAggregate(store().streams)).toBe('rejected')
 
     // The rejected state has an in-band recovery entry: the banner's

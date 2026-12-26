@@ -10,8 +10,8 @@ import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertsPage } from '@/features/monitor/AlertsPage'
 import i18n from '@/i18n'
-import { useAlertStore } from '@/stores/alertStore'
-import type { LogEvent } from '@/types/models'
+import { alertId, useAlertStore } from '@/stores/alertStore'
+import type { Alert, LogEvent } from '@/types/models'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -55,6 +55,7 @@ beforeAll(async () => {
 beforeEach(() => {
   localStorage.clear()
   socketInstances.length = 0
+  useAlertStore.getState().resetTransient()
   useAlertStore.setState({
     events: [],
     unreadErrorCount: 2,
@@ -67,6 +68,67 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+})
+
+describe('AlertsPage — active registry', () => {
+  const at = '2026-02-01T00:00:00Z'
+  const alert: Alert = {
+    first_fired: at,
+    last_fired: at,
+    rule: 'high',
+    driver: 'plc1',
+    tag: 'temp',
+    key: 'high|plc1|temp',
+    count: 1,
+    acked: false,
+    quality: 0,
+  }
+
+  it('only presents a verified empty snapshot as empty and distinguishes live from snapshot', () => {
+    const retry = vi.fn()
+    useAlertStore.setState({ refreshAlerts: retry })
+    renderPage()
+    expect(screen.getByText(/Waiting for the instance connection/)).toBeTruthy()
+    for (const snapshotStatus of [
+      'loading',
+      'unsupported',
+      'error',
+      'stale',
+      'forbidden',
+    ] as const) {
+      act(() => useAlertStore.setState({ snapshotStatus }))
+      expect(screen.queryByText(/No active rule alerts/)).toBeNull()
+      expect(screen.queryByText('Unacknowledged: 0')).toBeNull()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Retry alert snapshot' }))
+    expect(retry).toHaveBeenCalledOnce()
+    act(() => useAlertStore.getState().setRuleAlerts([]))
+    expect(screen.getByText('No active rule alerts in the last snapshot.')).toBeTruthy()
+    act(() => useAlertStore.setState({ streamOpen: true }))
+    expect(screen.getByText('No active rule alerts at present.')).toBeTruthy()
+    expect(screen.queryByText(/quiet|healthy/i)).toBeNull()
+  })
+
+  it('shows partial events without a false total; verified totals include acked rows and errors stay on the affected row', () => {
+    const acknowledge = vi.fn()
+    useAlertStore.setState({ snapshotStatus: 'error', ruleAlerts: [alert], acknowledge })
+    renderPage()
+    expect(screen.getByText(/List may be incomplete/)).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Acknowledge alert high on plc1/temp' })
+    expect(button).toBeDisabled()
+    act(() =>
+      useAlertStore
+        .getState()
+        .setRuleAlerts([alert, { ...alert, driver: 'plc2', key: 'high|plc2|temp', acked: true }]),
+    )
+    expect(screen.getByText('Unacknowledged: 1').previousElementSibling?.textContent).toBe('2')
+    expect(screen.getByText('plc2/temp')).toBeTruthy()
+    fireEvent.click(button)
+    expect(acknowledge).toHaveBeenCalledWith(alert)
+    act(() => useAlertStore.setState({ acknowledgements: new Map([[alertId(alert), 'failed']]) }))
+    expect(button).toHaveAccessibleDescription(/Acknowledgement not confirmed/)
+    expect(screen.getByText(/Last verified snapshot:/)).toBeTruthy()
+  })
 })
 
 describe('AlertsPage — subscription dedupe', () => {

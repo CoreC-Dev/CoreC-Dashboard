@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
+import { ApiError } from '@/api/client'
 import { DashboardPage } from '@/features/monitor/DashboardPage'
 import i18n from '@/i18n'
 import { useAlertStore } from '@/stores/alertStore'
@@ -32,6 +33,7 @@ vi.mock('@/api/websocket', () => ({
 
 vi.mock('@/api/endpoints', () => ({
   getStats: vi.fn(),
+  getHealthzReady: vi.fn(),
   getDrivers: vi.fn(),
   getTransports: vi.fn(),
   getDeadLetters: vi.fn(),
@@ -117,6 +119,7 @@ beforeEach(() => {
   // useConnectedQuery gates every hook on connectionStore.isConnected —
   // without this the queries never fire and the page renders empty data.
   useConnectionStore.getState().setConnected(true)
+  vi.mocked(api.getHealthzReady).mockResolvedValue({ ready: true })
   vi.mocked(api.getStats).mockResolvedValue(STATS)
   vi.mocked(api.getDrivers).mockResolvedValue({
     drivers: [driver(2, 'plc1'), driver(2, 'plc2')],
@@ -244,6 +247,39 @@ describe('DashboardPage — dead-letter card honesty', () => {
     expect(screen.queryByText(/Error events:/)).toBeNull()
   })
 
+  it('never presents a failed or inconsistent queue response as empty; retry recovers', async () => {
+    vi.mocked(api.getDeadLetters)
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce({ count: 2, failed_writes: [] })
+    renderPage()
+    const retry = await screen.findByRole('button', { name: /Retry: Dead Letter Queue/ })
+    expect(screen.queryByText('No failed writes recorded')).toBeNull()
+    fireEvent.click(retry)
+    await waitFor(() => expect(api.getDeadLetters).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(retry).not.toBeDisabled())
+    expect(screen.queryByText('No failed writes recorded')).toBeNull()
+    fireEvent.click(retry)
+    expect(await screen.findByText('No failed writes recorded')).toBeTruthy()
+  })
+
+  it('retains a dated queue on refresh failure and hides it after an auth failure', async () => {
+    vi.mocked(api.getDeadLetters).mockResolvedValueOnce({ count: 1, failed_writes: [DEAD_LETTER] })
+    const { qc } = renderPage()
+    expect(await screen.findByText('[plc1] pump = true')).toBeTruthy()
+    vi.mocked(api.getDeadLetters).mockRejectedValueOnce(new Error('timeout'))
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ['deadLetters'] })
+    })
+    expect(await screen.findByText(/Last successful snapshot:/)).toBeTruthy()
+    expect(screen.getByText('[plc1] pump = true')).toBeTruthy()
+    vi.mocked(api.getDeadLetters).mockRejectedValueOnce(new ApiError(403, 'denied'))
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ['deadLetters'] })
+    })
+    await waitFor(() => expect(screen.queryByText('[plc1] pump = true')).toBeNull())
+    expect(screen.queryByText('No failed writes recorded')).toBeNull()
+  })
+
   it('empty queue renders a neutral "no failed writes" state, not a health claim', async () => {
     renderPage()
 
@@ -251,13 +287,13 @@ describe('DashboardPage — dead-letter card honesty', () => {
     expect(screen.queryByText(/All systems healthy/i)).toBeNull()
   })
 
-  it('renders failed-write rows with their retry count', async () => {
+  it('renders failed-write rows with the actual number of attempts', async () => {
     vi.mocked(api.getDeadLetters).mockResolvedValue({ failed_writes: [DEAD_LETTER], count: 1 })
 
     renderPage()
 
     expect(await screen.findByText('[plc1] pump = true')).toBeTruthy()
-    expect(screen.getByText('Retries: 3')).toBeTruthy()
+    expect(screen.getByText('Attempts: 3')).toBeTruthy()
   })
 })
 
@@ -351,6 +387,48 @@ describe('DashboardPage — status honesty', () => {
     expect(label.previousElementSibling?.className).toContain('bg-status-warning')
     expect(label.previousElementSibling?.className).not.toContain('bg-status-running')
     expect(screen.queryByText('Running')).toBeNull()
+  })
+
+  it.each(['degraded', 'unavailable'] as const)(
+    'separates running from %s offline protection and readiness',
+    async (state) => {
+      vi.mocked(api.getStats).mockResolvedValue({
+        ...STATS,
+        offline_buffer: { state },
+        drivers: 0,
+        transports: 0,
+      })
+      vi.mocked(api.getHealthzReady).mockResolvedValue({
+        ready: false,
+        reason: 'not initialized',
+        components: { drivers: [], transports: [] },
+      })
+      renderPage()
+      expect(
+        await screen.findByText(
+          new RegExp(`Process running · Offline protection ${state} · Not ready`),
+        ),
+      ).toBeTruthy()
+      expect(screen.getByText('running').previousElementSibling?.className).not.toContain(
+        'bg-status-running',
+      )
+      expect(screen.getByRole('link', { name: 'Diagnostics' })).toHaveAttribute(
+        'href',
+        '/corec/inst1/admin/diagnostics',
+      )
+      expect(screen.queryByText(/Idle —/)).toBeNull()
+    },
+  )
+
+  it('distinguishes a verified idle instance and failed secondary queries', async () => {
+    vi.mocked(api.getStats).mockResolvedValue({ ...STATS, drivers: 0, transports: 0 })
+    vi.mocked(api.getDrivers).mockRejectedValue(new Error('failed'))
+    vi.mocked(api.getTransports).mockRejectedValue(new Error('failed'))
+    renderPage()
+    expect(await screen.findByText(/Idle — no drivers or transports/)).toBeTruthy()
+    expect(screen.getAllByText(/Could not verify/)).toHaveLength(2)
+    expect(screen.queryByText('No drivers configured')).toBeNull()
+    expect(screen.queryByText('No transports configured')).toBeNull()
   })
 
   it('keeps the green running glow only for an actual running/ok status', async () => {

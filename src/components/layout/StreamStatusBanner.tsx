@@ -1,28 +1,16 @@
 import { AlertOctagon, AlertTriangle, RefreshCw } from 'lucide-react'
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link, useParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
+import { instancePaths } from '@/lib/instancePaths'
 import { deriveBanner, deriveRateLimited, useWsStatusStore } from '@/stores/wsStatusStore'
 
-/**
- * StreamStatusBanner — page-level connection banner.
- * 由 AppShell 挂载于所有实例路由（健康时不渲染）。
- *
- * Three states:
- *  - disconnected (amber): the data on screen may be stale and a reconnect
- *    is in flight — "上次更新 {{time}}" tells the operator exactly how old.
- *  - rejected (red): the stream gave up reconnecting (CoreCWebSocket maxRetries)
- *    and will never self-heal — the banner carries the reload guidance AND a
- *    retry button that calls CoreCWebSocket.reconnect() on every rejected
- *    stream (fresh backoff ladder).
- *  - rate-limited (amber strip): a stream is shedding frames at the
- *    maxMsgPerSec UI protection cap, so numbers may skip.
- *
- * The banner disappears by itself when every stream reports 'open' again.
- */
+/** Shows interrupted subscriptions separately from client-side frame drops. */
 export const StreamStatusBanner: React.FC = () => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const paths = instancePaths(useParams().id)
   const banner = useWsStatusStore((s) => deriveBanner(s.streams))
   const rateLimited = useWsStatusStore((s) => deriveRateLimited(s.streams))
 
@@ -35,7 +23,7 @@ export const StreamStatusBanner: React.FC = () => {
       {banner && (
         <div
           className={cn(
-            'flex items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm',
+            'flex flex-wrap items-center gap-2.5 rounded-xl border px-4 py-2.5 text-sm',
             banner.kind === 'rejected'
               ? 'border-status-error/40 bg-status-error/10 text-status-error'
               : 'border-status-warning/40 bg-status-warning/10 text-status-warning',
@@ -46,13 +34,24 @@ export const StreamStatusBanner: React.FC = () => {
           ) : (
             <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" aria-hidden />
           )}
-          <span className="min-w-0">
+          <span className="min-w-0 flex-1 basis-44">
             {banner.kind === 'rejected'
               ? t('monitor.streamBannerRejected')
-              : t('monitor.streamBannerDisconnected', {
-                  time: new Date(banner.lastActivityAt).toLocaleTimeString(),
-                })}
+              : t(
+                  banner.neverOpened
+                    ? 'monitor.streamBannerUnavailable'
+                    : 'monitor.streamBannerDisconnected',
+                )}
+            {banner.lastActivityAt > 0 &&
+              ` ${t('monitor.streamLastFrame', {
+                time: new Date(banner.lastActivityAt).toLocaleString(i18n.language),
+              })}`}
           </span>
+          {paths && (
+            <Link className="underline" to={paths.diagnostics}>
+              {t('nav.diagnostics')}
+            </Link>
+          )}
           {banner.kind === 'rejected' && (
             <Button
               variant="outline"

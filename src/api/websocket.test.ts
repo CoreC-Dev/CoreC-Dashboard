@@ -8,7 +8,7 @@ import { CoreCWebSocket, type WSStatus } from '@/api/websocket'
  *
  * Covers: sliding-window rate limiting (drops above maxMsgPerSec), exponential
  * backoff with jitter, retry exhaustion (maxRetries) → 'rejected',
- * upgrade-rejection detection (1006/1008/1011 when never opened), destroy()
+ * transient upgrade failures (1006/1008/1011), destroy()
  * nulling handlers + clearing the pending reconnect, and secret-disappears
  * stopping reconnect.
  *
@@ -236,7 +236,7 @@ describe('CoreCWebSocket', () => {
   })
 
   describe('maxRetries', () => {
-    it('transitions to "rejected" after 10 consecutive failures', () => {
+    it('transitions to "rejected" after the initial attempt and all ten retries fail', () => {
       const statuses: WSStatus[] = []
       const client = new CoreCWebSocket('/test', {}, vi.fn(), (s) => statuses.push(s))
       let inst = MockWebSocket.last()
@@ -253,6 +253,7 @@ describe('CoreCWebSocket', () => {
       inst.simulateClose(1000)
 
       expect(statuses.at(-1)).toBe('rejected')
+      expect(instancesBefore).toBe(11)
       expect(statuses.filter((s) => s === 'rejected')).toHaveLength(1)
       expect(MockWebSocket.instances.length).toBe(instancesBefore)
       expect(vi.getTimerCount()).toBe(0)
@@ -261,17 +262,61 @@ describe('CoreCWebSocket', () => {
     })
   })
 
-  describe('upgrade-rejection detection', () => {
-    it('emits "rejected" on a 1008 close before the socket ever opened', () => {
+  describe('handshake failure', () => {
+    it.each([1006, 1008, 1011])('keeps %i transient while another attempt is scheduled', (code) => {
       const statuses: WSStatus[] = []
       const client = new CoreCWebSocket('/test', {}, vi.fn(), (s) => statuses.push(s))
       const inst = MockWebSocket.last()
 
-      inst.simulateClose(1008) // never opened + policy code → rejected
-
-      expect(statuses).toContain('rejected')
-      // The close still schedules a reconnect (reject is surfaced, not terminal).
+      inst.simulateError()
+      inst.simulateClose(code)
+      expect(statuses).toEqual(['connecting', 'error', 'closed'])
       expect(vi.getTimerCount()).toBe(1)
+      vi.advanceTimersByTime(1000)
+      MockWebSocket.last().simulateOpen()
+      expect(statuses.at(-1)).toBe('open')
+      expect(statuses).not.toContain('rejected')
+      client.destroy()
+    })
+
+    it('recovers the same target after probe loss without delivering the obsolete socket frame', () => {
+      const target = {
+        instanceId: 'test-instance',
+        baseUrl: 'http://127.0.0.1:9090',
+        secret: 'test-secret-token',
+      }
+      const onMessage = vi.fn()
+      const statuses: WSStatus[] = []
+      const client = new CoreCWebSocket('/traffic', {}, onMessage, (status) =>
+        statuses.push(status),
+      )
+      const original = MockWebSocket.last()
+      original.simulateOpen()
+      setActiveConnection(null)
+      original.simulateMessage('{}')
+      expect(original.closed).toBe(true)
+      original.simulateClose(1006)
+      vi.advanceTimersByTime(1000)
+      expect(statuses).not.toContain('rejected')
+      setActiveConnection(target)
+      vi.advanceTimersByTime(500)
+      const fresh = MockWebSocket.last()
+      fresh.simulateOpen()
+      fresh.simulateMessage('{"fresh":true}')
+      expect(onMessage).toHaveBeenCalledExactlyOnceWith({ fresh: true })
+      client.destroy()
+    })
+
+    it('does not reconnect to a replacement target during backoff', () => {
+      const onMessage = vi.fn()
+      const client = new CoreCWebSocket('/alerts/stream', {}, onMessage)
+      const first = MockWebSocket.last()
+      first.simulateClose(1006)
+      setActiveConnection({ instanceId: 'other', baseUrl: 'http://other.test', secret: 'other' })
+      vi.advanceTimersByTime(1000)
+      first.simulateMessage('{}')
+      expect(MockWebSocket.instances).toHaveLength(1)
+      expect(onMessage).not.toHaveBeenCalled()
       client.destroy()
     })
 
@@ -280,7 +325,7 @@ describe('CoreCWebSocket', () => {
       const client = new CoreCWebSocket('/test', {}, vi.fn(), (s) => statuses.push(s))
       const inst = MockWebSocket.last()
 
-      inst.simulateOpen() // everOpened = true
+      inst.simulateOpen()
       inst.simulateClose(1008)
 
       expect(statuses).not.toContain('rejected')
@@ -379,6 +424,18 @@ describe('CoreCWebSocket', () => {
   })
 
   describe('onDrop — rate-limit visibility', () => {
+    it('reports even the final drops of an isolated burst to a self-batching log consumer', () => {
+      const onMessage = vi.fn()
+      const onDrop = vi.fn()
+      const client = new CoreCWebSocket('/logs', {}, onMessage, undefined, onDrop, 'immediate')
+      const inst = MockWebSocket.last()
+      inst.simulateOpen()
+      for (let i = 0; i < 507; i++) inst.simulateMessage('{}')
+      expect(onMessage).toHaveBeenCalledTimes(500)
+      expect(onDrop.mock.calls.flat()).toEqual(Array(7).fill(1))
+      client.destroy()
+    })
+
     it('reports dropped frames to the onDrop callback instead of dropping silently', () => {
       const onMessage = vi.fn()
       const onDrop = vi.fn()

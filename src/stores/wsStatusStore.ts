@@ -22,8 +22,9 @@ import type { WSStatus } from '@/types/models'
 
 export interface WsStreamState {
   status: WSStatus
-  /** epoch ms of the last data activity (registration / open / message). */
+  /** Last received frame, or zero until a frame arrives. */
   lastActivityAt: number
+  opened?: boolean
   /** true once this stream left 'open' involuntarily (closed/error/rejected). */
   downOnce: boolean
   /** frames dropped by the CoreCWebSocket rate limiter in the last reported window. */
@@ -74,7 +75,7 @@ export const useWsStatusStore = create<WsStatusStore>((set, get) => ({
         ...state.streams,
         [id]: {
           status: 'connecting',
-          lastActivityAt: Date.now(),
+          lastActivityAt: 0,
           downOnce: false,
           recentDropped: 0,
           lastDropAt: 0,
@@ -99,7 +100,7 @@ export const useWsStatusStore = create<WsStatusStore>((set, get) => ({
               recentDropped: 0,
               lastDropAt: 0,
               downOnce: status === 'open' ? false : status === 'connecting' ? prev.downOnce : true,
-              ...(status === 'open' ? { lastActivityAt: Date.now() } : {}),
+              opened: status === 'open' || prev.opened,
             },
           },
         }
@@ -125,7 +126,7 @@ export const useWsStatusStore = create<WsStatusStore>((set, get) => ({
     const now = Date.now()
     const entry = get().streams[id]
     // Per-message calls are throttled to one store write per second per stream.
-    if (!entry || now - entry.lastActivityAt < 1000) return
+    if (!entry || (entry.lastActivityAt && now - entry.lastActivityAt < 1000)) return
     set((state) => {
       const prev = state.streams[id]
       if (!prev) return state
@@ -182,18 +183,20 @@ export function deriveAggregate(streams: Record<string, WsStreamState>): WsAggre
 
 export interface WsBannerInfo {
   kind: 'down' | 'rejected'
-  /** Freshest data timestamp across streams — the "上次更新 {{time}}" value. */
+  /** Oldest last frame among interrupted streams; zero when not yet observed. */
   lastActivityAt: number
+  neverOpened: boolean
 }
 
 function computeBanner(streams: Record<string, WsStreamState>): WsBannerInfo | null {
   const aggregate = deriveAggregate(streams)
   if (aggregate !== 'down' && aggregate !== 'rejected') return null
-  let last = 0
-  for (const s of Object.values(streams)) {
-    if (s.lastActivityAt > last) last = s.lastActivityAt
+  const interrupted = Object.values(streams).filter((s) => s.downOnce && s.status !== 'open')
+  return {
+    kind: aggregate,
+    lastActivityAt: Math.min(...interrupted.map((s) => s.lastActivityAt)),
+    neverOpened: interrupted.some((s) => !s.opened),
   }
-  return { kind: aggregate, lastActivityAt: last }
 }
 
 // Single-entry memo (keyed on the streams object identity) so the selector

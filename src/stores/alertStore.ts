@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { primeAlertAudio } from '@/lib/alertAudio'
+import { reconcileAlerts } from '@/lib/ruleAlerts'
 import { safePersist, safeRead } from '@/lib/storage'
 import type { Alert, AlertEvent, LogEvent } from '@/types/models'
 
@@ -20,6 +21,37 @@ export const MAX_ALERT_EVENTS = 50
 const readPref = (key: string): boolean => safeRead(key) === '1'
 const writePref = (key: string, value: boolean): boolean => safePersist(key, value ? '1' : '0')
 
+export type SnapshotStatus =
+  | 'waiting'
+  | 'loading'
+  | 'ready'
+  | 'error'
+  | 'unsupported'
+  | 'forbidden'
+  | 'stale'
+export type AckState = 'pending' | 'failed' | 'missing'
+
+const emptySession = {
+  snapshotStatus: 'waiting' as SnapshotStatus,
+  snapshotAt: null,
+  snapshotRefreshing: false,
+  streamOpen: false,
+  refreshAlerts: null,
+  acknowledge: null,
+  acknowledgements: new Map<string, AckState>(),
+}
+
+export const alertId = (alert: Alert) => JSON.stringify([alert.key, alert.first_fired])
+
+function withRows(rows: Alert[], acknowledgements: ReadonlyMap<string, AckState>) {
+  if (!acknowledgements.size) return { ruleAlerts: rows, acknowledgements }
+  const active = new Set(rows.filter((row) => !row.acked).map(alertId))
+  return {
+    ruleAlerts: rows,
+    acknowledgements: new Map([...acknowledgements].filter(([id]) => active.has(id))),
+  }
+}
+
 interface AlertState {
   /** Warn/error events (level ≥ 4), newest first, capped at MAX_ALERT_EVENTS. */
   events: LogEvent[]
@@ -29,6 +61,13 @@ interface AlertState {
    * Oldest-first, mirroring the backend's order.
    */
   ruleAlerts: Alert[]
+  snapshotStatus: SnapshotStatus
+  snapshotAt: number | null
+  snapshotRefreshing: boolean
+  streamOpen: boolean
+  refreshAlerts: (() => void) | null
+  acknowledge: ((alert: Alert) => Promise<void>) | null
+  acknowledgements: ReadonlyMap<string, AckState>
   /** Error events received while the AlertsPage was closed (badge count). */
   unreadErrorCount: number
   /** Current dead-letter queue size (badge fallback count). */
@@ -42,7 +81,7 @@ interface AlertState {
   /** Merge a flushed batch of events (called once per rAF by the provider). */
   pushEvents: (batch: LogEvent[]) => void
   /** Replace the active rule-alert set (GET /alerts hydration). */
-  setRuleAlerts: (alerts: Alert[]) => void
+  setRuleAlerts: (alerts: Alert[], events?: AlertEvent[]) => void
   /** Apply one stream lifecycle event (fired/acked/cleared). */
   applyAlertEvent: (ev: AlertEvent) => void
   setDeadLetterCount: (count: number) => void
@@ -56,6 +95,7 @@ interface AlertState {
 }
 
 export const useAlertStore = create<AlertState>((set, get) => ({
+  ...emptySession,
   events: [],
   ruleAlerts: [],
   unreadErrorCount: 0,
@@ -82,27 +122,17 @@ export const useAlertStore = create<AlertState>((set, get) => ({
     })
   },
 
-  setRuleAlerts: (alerts) => {
-    // Oldest-first from the backend; keep the order stable for render.
-    set({ ruleAlerts: alerts })
+  setRuleAlerts: (alerts, events = []) => {
+    set((state) => ({
+      ...withRows(reconcileAlerts(state.ruleAlerts, events, alerts), state.acknowledgements),
+      snapshotStatus: 'ready',
+      snapshotAt: Date.now(),
+      snapshotRefreshing: false,
+    }))
   },
 
-  applyAlertEvent: (ev) => {
-    set((state) => {
-      const key = ev.alert.key
-      // fired/acked → upsert (acked events carry the acked flag; fired
-      // replaces or inserts by identity); cleared → drop.
-      if (ev.type === 'cleared') {
-        return { ruleAlerts: state.ruleAlerts.filter((a) => a.key !== key) }
-      }
-      const alerts = state.ruleAlerts.filter((a) => a.key !== key)
-      const idx = alerts.findIndex((a) => a.first_fired > ev.alert.first_fired)
-      if (idx === -1) {
-        return { ruleAlerts: [...alerts, ev.alert] }
-      }
-      alerts.splice(idx, 0, ev.alert)
-      return { ruleAlerts: alerts }
-    })
+  applyAlertEvent: (event) => {
+    set((state) => withRows(reconcileAlerts(state.ruleAlerts, [event]), state.acknowledgements))
   },
 
   setDeadLetterCount: (count) => {
@@ -146,6 +176,6 @@ export const useAlertStore = create<AlertState>((set, get) => ({
   },
 
   resetTransient: () => {
-    set({ events: [], ruleAlerts: [], unreadErrorCount: 0, deadLetterCount: 0 })
+    set({ ...emptySession, events: [], ruleAlerts: [], unreadErrorCount: 0, deadLetterCount: 0 })
   },
 }))

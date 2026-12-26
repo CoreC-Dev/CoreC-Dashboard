@@ -10,7 +10,7 @@ import {
 import type React from 'react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ackAlert } from '@/api/endpoints'
+import { isUnauthorized } from '@/api/connectionProbe'
 import { useDeadLetters, useRules } from '@/api/hooks'
 import { AlertBriefingAction } from '@/components/ai/AlertBriefingAction'
 import { DeadLetterReplayList } from '@/components/monitor/DeadLetterReplayList'
@@ -25,10 +25,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { RuleAlertCard } from '@/features/monitor/RuleAlertCard'
 import { cn } from '@/lib/cn'
 import { formatRelativeTime } from '@/lib/tagExplorer'
+import { validWriteQueue } from '@/lib/writeQueue'
 import { MAX_ALERT_EVENTS, useAlertStore } from '@/stores/alertStore'
-import type { Alert, LogEvent } from '@/types/models'
+import type { LogEvent } from '@/types/models'
 
 /**
  * Alerts — live warning/error feed + dead letter queue.
@@ -42,8 +44,17 @@ import type { Alert, LogEvent } from '@/types/models'
  */
 export const AlertsPage: React.FC = () => {
   const { t } = useTranslation()
-  const { data: deadLettersData, refetch, isFetching, isLoading, isError, error } = useDeadLetters()
-  const { data: rulesData } = useRules()
+  const {
+    data: deadLettersData,
+    dataUpdatedAt,
+    refetch,
+    isFetching,
+    isPending,
+    isPaused,
+    isError,
+    error,
+  } = useDeadLetters()
+  const rules = useRules()
 
   // Shared, provider-fed feed (bounded, newest first). While this page is
   // mounted, arriving error events count as "seen" — the sidebar badge's
@@ -52,7 +63,7 @@ export const AlertsPage: React.FC = () => {
   // First-class rule alerts: fed by the provider's
   // /alerts/stream + GET /alerts hydration; acknowledged here by key.
   const ruleAlerts = useAlertStore((s) => s.ruleAlerts)
-  const applyAlertEvent = useAlertStore((s) => s.applyAlertEvent)
+  const verified = useAlertStore((s) => s.snapshotStatus === 'ready')
   const soundEnabled = useAlertStore((s) => s.soundEnabled)
   const warnSoundEnabled = useAlertStore((s) => s.warningSoundEnabled)
   const notifEnabled = useAlertStore((s) => s.notificationsEnabled)
@@ -60,22 +71,6 @@ export const AlertsPage: React.FC = () => {
   const toggleWarnSound = useAlertStore((s) => s.toggleWarningSound)
   const toggleNotifications = useAlertStore((s) => s.toggleNotifications)
   const setViewing = useAlertStore((s) => s.setViewing)
-  // Acknowledge an active alert: optimistic local state (the store event
-  // reducer is idempotent — the stream's acked event re-applies it),
-  // with the server call authoritative on error (404 = already cleared).
-  const handleAckAlert = async (alert: Alert) => {
-    try {
-      await ackAlert(alert.key)
-      applyAlertEvent({
-        type: 'acked',
-        at: new Date().toISOString(),
-        alert: { ...alert, acked: true, acked_at: new Date().toISOString() },
-      })
-    } catch {
-      // A stale key (alert cleared between render and click) or a
-      // transport failure — the next stream event reconciles.
-    }
-  }
 
   useEffect(() => {
     setViewing(true)
@@ -90,11 +85,12 @@ export const AlertsPage: React.FC = () => {
   const [logFilter, setLogFilter] = useState('')
   const [logLevel, setLogLevel] = useState<'all' | 'warning' | 'error'>('all')
 
-  const deadLetters = useMemo(() => deadLettersData?.failed_writes || [], [deadLettersData])
-  const alertRules = useMemo(
-    () => (rulesData?.rules || []).filter((r) => r.action === 'alert'),
-    [rulesData],
-  )
+  const queue = !isUnauthorized(error) && validWriteQueue(deadLettersData) ? deadLettersData : null
+  const queueError = isError || isPaused || (!isPending && !queue)
+  const alertRuleCount =
+    rules.isSuccess && !rules.isPaused && Array.isArray(rules.data?.rules)
+      ? rules.data.rules.filter((r) => r?.action === 'alert').length
+      : null
 
   // Filter the live warning/error feed by text content and severity level.
   // The store handler already keeps only level >= 4 (warnings + errors);
@@ -114,16 +110,12 @@ export const AlertsPage: React.FC = () => {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">{t('nav.alerts')}</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          {t('alerts.realtimeWarningDesc', {
-            defaultValue: 'Real-time alerts & dead letter queue',
-          })}
-        </p>
+        <p className="text-sm text-muted-foreground mt-1">{t('alerts.pageDescription')}</p>
       </div>
 
       <AlertBriefingAction />
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 card-stagger">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 card-stagger">
         <Card className="border-border bg-card card-enter">
           <CardHeader className="p-4 pb-2">
             <CardDescription className="text-xs flex items-center justify-between">
@@ -133,16 +125,12 @@ export const AlertsPage: React.FC = () => {
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold font-mono text-status-error">
-              {ruleAlerts.filter((a) => !a.acked).length}
+              {verified ? ruleAlerts.length : '—'}
             </div>
             <div className="text-xs text-muted-foreground mt-1">
-              {t('alerts.alertFires', {
-                count: ruleAlerts.reduce((sum, a) => sum + a.count, 0),
-                time:
-                  ruleAlerts.length > 0
-                    ? formatRelativeTime(ruleAlerts[0].first_fired, t).text
-                    : '—',
-              })}
+              {verified
+                ? t('alerts.unackedCount', { count: ruleAlerts.filter((a) => !a.acked).length })
+                : t('alerts.unverified')}
             </div>
           </CardContent>
         </Card>
@@ -156,9 +144,11 @@ export const AlertsPage: React.FC = () => {
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold font-mono text-status-error">
-              {deadLetters.length}
+              {queue && !queueError ? queue.failed_writes.length : '—'}
             </div>
-            <div className="text-xs text-muted-foreground mt-1">{t('alerts.retriesExhausted')}</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {t(queueError ? 'alerts.unverified' : 'alerts.retriesExhausted')}
+            </div>
           </CardContent>
         </Card>
 
@@ -171,10 +161,23 @@ export const AlertsPage: React.FC = () => {
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold font-mono text-status-warning">
-              {alertRules.length}
+              {alertRuleCount ?? '—'}
             </div>
             <div className="text-xs text-muted-foreground mt-1">
-              {t('alerts.activeAlarmTriggers')}
+              {alertRuleCount !== null ? (
+                t('alerts.activeAlarmTriggers')
+              ) : rules.isPending ? (
+                t('common.loading')
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void rules.refetch()}
+                  disabled={rules.isFetching}
+                >
+                  {t('alerts.retryRules')}
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -201,86 +204,21 @@ export const AlertsPage: React.FC = () => {
         </Card>
       </div>
 
-      {/* Active Rule Alerts — the engine registry's
-           first-class alerts, streamed live; acknowledgement sticks until
-           the alert clears. */}
-      <Card className="border-border bg-card card-enter">
-        <CardHeader className="p-4 pb-2">
-          <CardTitle className="text-sm font-semibold flex items-center space-x-2">
-            <BellRing className="w-4 h-4 text-status-warning" />
-            <span>{t('alerts.ruleAlertsCard')}</span>
-          </CardTitle>
-          <CardDescription className="text-xs">{t('alerts.ruleAlertsDesc')}</CardDescription>
-        </CardHeader>
-        <CardContent className="p-4 pt-0 space-y-2">
-          {ruleAlerts.length === 0 && (
-            <div className="text-sm text-muted-foreground py-2">{t('alerts.noActiveAlerts')}</div>
-          )}
-          {ruleAlerts.map((a) => (
-            <div
-              key={a.key}
-              className="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 rounded-md border border-border/60 px-3 py-2"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Badge
-                    variant={a.acked ? 'secondary' : 'destructive'}
-                    className="text-[10px] px-1.5 py-0 h-4"
-                  >
-                    {a.acked ? t('alerts.ackedLabel') : a.rule}
-                  </Badge>
-                  <span className="text-sm font-mono truncate">
-                    {a.driver}/{a.tag}
-                  </span>
-                  {a.value !== undefined && a.value !== null && (
-                    <span className="text-sm font-mono font-semibold text-status-warning">
-                      {String(a.value)}
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-muted-foreground mt-1">
-                  {t('alerts.alertFires', {
-                    count: a.count,
-                    time: formatRelativeTime(a.first_fired, t).text,
-                  })}
-                  {a.acked && a.acked_at
-                    ? ` · ${t('alerts.ackedLabel')} ${formatRelativeTime(a.acked_at, t).text}`
-                    : ''}
-                </div>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={a.acked}
-                onClick={() => handleAckAlert(a)}
-                aria-label={t('alerts.ackAlertAria', {
-                  rule: a.rule,
-                  driver: a.driver,
-                  tag: a.tag,
-                })}
-                className="h-7 text-xs shrink-0"
-              >
-                {t('alerts.ackAlert')}
-              </Button>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
+      <RuleAlertCard />
 
-      {/* Dead Letters List — selection + per-batch-confirmed replay
-          (component extracted to keep this page under the 500-line lint
-          ceiling; per-entry retry behavior is unchanged). */}
       <DeadLetterReplayList
-        deadLetters={deadLetters}
-        isLoading={isLoading}
-        isError={isError}
+        deadLetters={queue?.failed_writes ?? []}
+        dataUpdatedAt={queue ? dataUpdatedAt : undefined}
+        commandRetryCount={queue?.command_retry_count}
+        isLoading={isPending}
+        isError={queueError}
         error={error}
         isFetching={isFetching}
         onRefresh={() => refetch()}
       />
 
       <Card className="border-border bg-card card-enter">
-        <CardHeader className="p-4 flex flex-row items-start justify-between gap-2">
+        <CardHeader className="p-4 flex flex-row flex-wrap items-start justify-between gap-2">
           <div>
             <CardTitle className="text-sm font-semibold flex items-center space-x-2">
               <AlertTriangle className="w-4 h-4 text-status-warning" />
@@ -288,7 +226,7 @@ export const AlertsPage: React.FC = () => {
             </CardTitle>
             <CardDescription className="text-xs">{t('alerts.realtimeWarningDesc')}</CardDescription>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 [&>button]:whitespace-normal [&>button]:h-auto [&>button]:min-h-8">
             <Button
               variant="outline"
               size="sm"
@@ -347,6 +285,7 @@ export const AlertsPage: React.FC = () => {
             <div className="relative flex-1 w-full">
               <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
               <Input
+                aria-label={t('alerts.filterPlaceholder')}
                 placeholder={t('alerts.filterPlaceholder', {
                   defaultValue: 'Filter by content…',
                 })}
@@ -359,7 +298,7 @@ export const AlertsPage: React.FC = () => {
               value={logLevel}
               onValueChange={(v) => setLogLevel(v as 'all' | 'warning' | 'error')}
             >
-              <SelectTrigger className="w-[10rem] shrink-0">
+              <SelectTrigger className="w-[10rem] shrink-0" aria-label={t('alerts.levelFilter')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -378,9 +317,7 @@ export const AlertsPage: React.FC = () => {
 
           {liveLogs.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-foreground">
-              {t('alerts.noEvents', {
-                defaultValue: 'No recent warning or error events emitted by CoreC core',
-              })}
+              {t('alerts.noEvents')}
             </div>
           ) : filteredLogs.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-foreground">

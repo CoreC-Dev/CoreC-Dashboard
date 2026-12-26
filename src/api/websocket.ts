@@ -1,4 +1,8 @@
-import { getActiveConnection } from '@/api/activeConnection'
+import {
+  type ActiveConnection,
+  getActiveConnection,
+  getConnectionGeneration,
+} from '@/api/activeConnection'
 import { resolveProxyMode } from '@/api/proxyMode'
 
 import type { WSStatus } from '@/types/models'
@@ -12,21 +16,19 @@ export class CoreCWebSocket<T = unknown> {
   private onMessageCallback: (data: T) => void
   private onStatusCallback?: (status: WSStatus) => void
   /**
-   * Rate-limit reporter: called (at most once per second while dropping
-   * continues) with the number of messages dropped by the sliding-window
-   * limiter since the previous report. Consumers surface this so the cap
-   * is visible instead of silent.
+   * Report shed frames at most once per second by default. Consumers
+   * that batch their own updates can count each drop immediately.
    */
   private onDropCallback?: (dropped: number) => void
+  private readonly dropReporting: 'throttled' | 'immediate'
   private isDestroyed = false
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null
   private retryCount = 0
   private baseDelay = 1000
   private maxDelay = 30000
-  /** Max consecutive failures before giving up (stops infinite reconnect). */
+  /** Number of automatic retries after the initial attempt. */
   private maxRetries = 10
-  /** Whether the socket has successfully opened at least once. */
-  private everOpened = false
+  private target: ActiveConnection | null = null
   /**
    * Max messages per second before dropping. High-frequency streams like
    * /tags/stream can flood the event loop; this cap protects consumers from
@@ -54,7 +56,9 @@ export class CoreCWebSocket<T = unknown> {
     onMessage: (data: T) => void,
     onStatus?: (status: WSStatus) => void,
     onDrop?: (dropped: number) => void,
+    dropReporting: 'throttled' | 'immediate' = 'throttled',
   ) {
+    this.dropReporting = dropReporting
     this.path = path.startsWith('/') ? path : `/${path}`
     this.params = params
     this.onMessageCallback = onMessage
@@ -63,11 +67,28 @@ export class CoreCWebSocket<T = unknown> {
     this.connect()
   }
 
+  private changedTarget(conn: ActiveConnection | null) {
+    const target = this.target
+    return (
+      target &&
+      conn &&
+      (target.instanceId !== conn.instanceId ||
+        target.baseUrl !== conn.baseUrl ||
+        target.secret !== conn.secret ||
+        target.useProxy !== conn.useProxy)
+    )
+  }
+
   private connect() {
     if (this.isDestroyed) return
 
+    this.reconnectTimeout = null
     const conn = getActiveConnection()
-    const baseUrl = conn?.baseUrl ?? ''
+    if (this.changedTarget(conn)) {
+      this.onStatusCallback?.('rejected')
+      return
+    }
+    const baseUrl = conn?.baseUrl.trim().replace(/\/+$/, '') ?? ''
     const secret = conn?.secret ?? ''
 
     // If baseUrl isn't available yet (e.g., during startup revalidation),
@@ -77,6 +98,8 @@ export class CoreCWebSocket<T = unknown> {
       return
     }
 
+    this.target = conn
+    const generation = getConnectionGeneration()
     this.onStatusCallback?.('connecting')
 
     try {
@@ -116,15 +139,24 @@ export class CoreCWebSocket<T = unknown> {
         protocols.push(`token.${encodeURIComponent(secret)}`)
       }
 
-      this.ws = new WebSocket(wsUrl.toString(), protocols)
+      const socket = new WebSocket(wsUrl.toString(), protocols)
+      this.ws = socket
+      const current = () => {
+        if (this.ws !== socket) return false
+        if (generation === getConnectionGeneration()) return true
+        // A revalidated target needs a fresh handshake before more frames.
+        socket.close()
+        return false
+      }
 
-      this.ws.onopen = () => {
+      socket.onopen = () => {
+        if (!current()) return
         this.retryCount = 0
-        this.everOpened = true
         this.onStatusCallback?.('open')
       }
 
-      this.ws.onmessage = (event) => {
+      socket.onmessage = (event) => {
+        if (!current()) return
         // Real backpressure: sliding-window rate limiter using a fixed-size
         // ring buffer. If the message arrival rate exceeds maxMsgPerSec,
         // drop this message to protect the event loop from render thrashing
@@ -137,10 +169,10 @@ export class CoreCWebSocket<T = unknown> {
           this.ringCount--
         }
         if (this.ringCount >= this.maxMsgPerSec) {
-          // Report the drop instead of dropping silently: the operator must
-          // be able to tell "the plant went quiet" apart from "the UI shed
-          // frames to protect itself". Reports are throttled to at most one
-          // per second while the flood continues.
+          if (this.dropReporting === 'immediate') {
+            this.onDropCallback?.(1)
+            return
+          }
           this.droppedSinceReport++
           if (now - this.lastDropReportAt >= 1000) {
             this.onDropCallback?.(this.droppedSinceReport)
@@ -152,35 +184,27 @@ export class CoreCWebSocket<T = unknown> {
         const tail = (this.ringHead + this.ringCount) & CoreCWebSocket.RING_MASK
         this.ringBuf[tail] = now
         this.ringCount++
+        let parsed: T
         try {
-          const data = typeof event.data === 'string' ? event.data : String(event.data)
-          const parsed = JSON.parse(data)
-          this.onMessageCallback(parsed)
+          parsed = JSON.parse(String(event.data))
         } catch {
-          this.onMessageCallback(event.data as unknown as T)
+          parsed = event.data as T
         }
+        this.onMessageCallback(parsed)
       }
 
-      this.ws.onerror = () => {
-        this.onStatusCallback?.('error')
+      socket.onerror = () => {
+        if (current()) this.onStatusCallback?.('error')
       }
 
-      this.ws.onclose = (event) => {
+      socket.onclose = () => {
+        if (this.ws !== socket) return
+        this.ws = null
         this.onStatusCallback?.('closed')
-        // Detect upgrade rejection: the socket closed without ever opening,
-        // and the close code indicates a rejection (1006 = abnormal, or
-        // 1008/1011 = policy/error). This happens when the server rejects
-        // the Origin (403) or the token (401). Surface it so pages can show
-        // a meaningful error instead of silently reconnecting forever.
-        if (
-          !this.everOpened &&
-          (event.code === 1006 || event.code === 1008 || event.code === 1011)
-        ) {
-          this.onStatusCallback?.('rejected')
-        }
         this.scheduleReconnect()
       }
     } catch {
+      this.onStatusCallback?.('error')
       this.scheduleReconnect()
     }
   }
@@ -188,17 +212,9 @@ export class CoreCWebSocket<T = unknown> {
   private scheduleReconnect() {
     if (this.isDestroyed) return
 
-    // Stop reconnecting if auth is gone (e.g. left the instance route) —
-    // prevents livelock-reconnect with an invalid token.
-    const conn = getActiveConnection()
-    if (!conn?.secret) {
-      this.onStatusCallback?.('rejected')
-      return
-    }
-
-    // Cap consecutive failures to avoid infinite reconnect loops when the
-    // server is permanently unreachable or rejecting upgrades.
-    if (this.retryCount >= this.maxRetries) {
+    // Browser close codes do not establish a cause. 'rejected' means only
+    // that no further automatic attempt will run for this subscription.
+    if (this.changedTarget(getActiveConnection()) || this.retryCount >= this.maxRetries) {
       this.onStatusCallback?.('rejected')
       return
     }
@@ -214,10 +230,7 @@ export class CoreCWebSocket<T = unknown> {
   }
 
   /**
-   * Controlled manual reconnect — the recovery entry point after a
-   * 'rejected' status (maxRetries exhausted / upgrade refused), where the
-   * socket otherwise never tries again and the UI has no in-band way
-   * back ("rejected 后无自愈无入口").
+   * Controlled manual reconnect after automatic retries stop.
    *
    * Backoff discipline: the retry ladder is reset (retryCount = 0), so the
    * next failure sequence starts from baseDelay exactly like a fresh

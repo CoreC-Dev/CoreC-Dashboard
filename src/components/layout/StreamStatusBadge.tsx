@@ -7,7 +7,7 @@ import { deriveAggregate, useWsStatusStore, type WsAggregate } from '@/stores/ws
  * Visual mapping for the "实时流" indicator — bound to the AGGREGATED state of
  * the live WebSocket streams (wsStatusStore), not the one-shot HTTP probe:
  * a probe-driven badge would stay green while every stream was frozen.
- * 'idle' (no stream mounted yet) reads as "connecting".
+ * 'idle' means no stream is registered.
  *
  * Single source of truth for every stream-status rendering: the sidebar
  * badge (below the brand mark) and the mobile topbar dot.
@@ -29,8 +29,9 @@ export const streamBadgeTone = (aggregate: WsAggregate): { dot: string; labelKey
         dot: 'bg-status-error glow-error',
         labelKey: 'monitor.realtimeStreamRejected',
       }
-    default:
-      // 'connecting' | 'idle'
+    case 'idle':
+      return { dot: 'bg-muted-foreground', labelKey: 'monitor.realtimeStreamIdle' }
+    case 'connecting':
       return {
         dot: 'bg-status-warning',
         labelKey: 'monitor.realtimeStreamConnecting',

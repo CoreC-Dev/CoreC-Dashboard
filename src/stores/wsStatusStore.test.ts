@@ -136,8 +136,8 @@ describe('touchStream — throttled activity ping', () => {
     try {
       const start = Date.now()
       reg('a')
-      const before = store().streams.a?.lastActivityAt
-      expect(before).toBe(start)
+      expect(store().streams.a.lastActivityAt).toBe(0)
+      store().touchStream('a')
 
       // Same second → throttled.
       vi.advanceTimersByTime(500)
@@ -158,17 +158,10 @@ describe('touchStream — throttled activity ping', () => {
     expect('ghost' in store().streams).toBe(false)
   })
 
-  it('open refreshes lastActivityAt (resume-of-flow timestamp)', () => {
-    vi.useFakeTimers()
-    try {
-      const start = Date.now()
-      const sink = reg('a')
-      vi.advanceTimersByTime(5000)
-      sink('open')
-      expect(store().streams.a?.lastActivityAt).toBe(start + 5000)
-    } finally {
-      vi.useRealTimers()
-    }
+  it('does not treat a successful handshake as data', () => {
+    const sink = reg('a')
+    sink('open')
+    expect(store().streams.a.lastActivityAt).toBe(0)
   })
 })
 
@@ -256,19 +249,23 @@ describe('derived selector snapshot stability', () => {
     expect(deriveBanner(streams)).toBeNull()
   })
 
-  it('deriveBanner reports the freshest lastActivityAt across streams', () => {
+  it('does not mask an interruption with a fresher peer timestamp', () => {
     vi.useFakeTimers()
     try {
       const t0 = Date.now()
-      const sinkA = reg('a') // lastActivity = t0
+      const sinkA = reg('a')
+      sinkA('open')
+      store().touchStream('a')
       vi.advanceTimersByTime(5000)
-      const sinkB = reg('b') // lastActivity = t0+5000
-      sinkB('open') // b.lastActivity = t0+5000
-      sinkA('closed') // a goes down with its stale t0 timestamp
-      sinkB('closed') // b goes down too — freshest data wins the {{time}} slot
+      const sinkB = reg('b')
+      sinkB('open')
+      store().touchStream('b')
+      sinkA('closed')
+      expect(deriveBanner(store().streams)?.lastActivityAt).toBe(t0)
+      sinkB('closed')
       const banner = deriveBanner(store().streams)
       expect(banner?.kind).toBe('down')
-      expect(banner?.lastActivityAt).toBe(t0 + 5000)
+      expect(banner?.lastActivityAt).toBe(t0)
     } finally {
       vi.useRealTimers()
     }

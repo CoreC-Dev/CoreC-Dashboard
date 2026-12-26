@@ -1,189 +1,155 @@
 import type React from 'react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
-import { getAlerts } from '@/api/endpoints'
+import {
+  type ActiveConnection,
+  getActiveConnection,
+  getConnectionGeneration,
+} from '@/api/activeConnection'
 import { CoreCWebSocket, makeStreamId, useDeadLetters, useWsStatusStore } from '@/api/hooks'
+import { startRuleAlerts } from '@/components/layout/ruleAlertSession'
 import { playAlertBeep, playWarningBeep } from '@/lib/alertAudio'
+import { validWriteQueue } from '@/lib/writeQueue'
 import { useAlertStore } from '@/stores/alertStore'
+import { useConnectionStore } from '@/stores/connectionStore'
 import { logEventSchema } from '@/types/api'
-import type { AlertEvent, LogEvent } from '@/types/models'
+import type { LogEvent } from '@/types/models'
 
-/**
- * Shows a browser notification iff the user has granted permission.
- */
-function showNotification(title: string, body: string): void {
+function showNotification(title: string, body: string) {
   try {
-    if (typeof Notification === 'undefined') return
-    if (Notification.permission !== 'granted') return
-    new Notification(title, { body })
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification(title, { body })
+    }
   } catch {
-    // Notification API blocked — fail silently
+    // Notifications can be blocked independently of the live feed.
   }
 }
 
-/**
- * AlertStreamProvider — instance-level /logs subscription.
- *
- * Mounted once by AppShell (inside ConnectionProvider/ConnectionGate, so it
- * only runs against a connected instance), it keeps the warn/error stream
- * alive on EVERY route of the instance.
- *
- * It owns no context: state lands in alertStore (bounded feed + unread
- * count + DLQ count); the socket's connection status goes to wsStatusStore
- * (registerStream 上报状态、touchStream 更新活跃时间、reportDropped 上报限流
- * 丢弃计数；reconnect handle 供 banner 的 rejected 重试按钮).
- *
- * Renders nothing — it is a behavior-only provider. AppShell 级全局 /logs
- * 订阅（供告警 feed/徽标）；EventLogTerminal 在诊断/配置页另开 /logs。
- * AlertsPage reads the feed from the store instead of subscribing again.
- */
+function startLogs(isCurrent: () => boolean, notify: (body: string) => void) {
+  const streamId = makeStreamId('logs')
+  const status = useWsStatusStore.getState()
+  const sink = status.registerStream(streamId)
+  const pending: LogEvent[] = []
+  let rafId: number | null = null
+  const flush = () => {
+    rafId = null
+    if (!isCurrent()) return
+    const batch = pending.splice(0)
+    useAlertStore.getState().pushEvents(batch)
+    const { soundEnabled, warningSoundEnabled, notificationsEnabled } = useAlertStore.getState()
+    for (const event of batch) {
+      if (event.level >= 8) {
+        if (soundEnabled) playAlertBeep()
+        if (notificationsEnabled) notify(`${event.type || 'ERROR'}: ${event.payload.slice(0, 120)}`)
+      } else if (warningSoundEnabled) playWarningBeep()
+    }
+  }
+  const socket = new CoreCWebSocket<unknown>(
+    '/logs',
+    {},
+    (frame) => {
+      if (!isCurrent()) return
+      const parsed = logEventSchema.safeParse(frame)
+      if (!parsed.success) return
+      status.touchStream(streamId)
+      if (parsed.data.level >= 4) {
+        pending.push(parsed.data)
+        if (rafId === null) rafId = requestAnimationFrame(flush)
+      }
+    },
+    sink,
+    (dropped) => status.reportDropped(streamId, dropped),
+  )
+  status.attachReconnect(streamId, () => {
+    if (isCurrent()) socket.reconnect()
+  })
+  return () => {
+    socket.destroy()
+    status.unregisterStream(streamId)
+    if (rafId !== null) cancelAnimationFrame(rafId)
+  }
+}
+
+/** One log feed and one rule registry per instance, shared across routes. */
 export const AlertStreamProvider: React.FC = () => {
   const { t } = useTranslation()
-  // Latest translations for the WS callback without resubscribing on
-  // language change.
   const tRef = useRef(t)
   tRef.current = t
-
   const { id } = useParams<{ id: string }>()
+  const { data, isSuccess, isPaused } = useDeadLetters()
+  const badgeCount = isSuccess && !isPaused && validWriteQueue(data) ? data.failed_writes.length : 0
+  const countRef = useRef(badgeCount)
+  countRef.current = badgeCount
 
-  // DLQ size for the sidebar badge — the SAME ['deadLetters'] query the
-  // Alerts/Dashboard pages use, so react-query dedupes the poller whenever
-  // both are mounted; on other routes this is the only poller.
-  const { data: deadLettersData } = useDeadLetters()
-  const setDeadLetterCount = useAlertStore((s) => s.setDeadLetterCount)
-  useEffect(() => {
-    setDeadLetterCount(deadLettersData?.failed_writes?.length ?? 0)
-  }, [deadLettersData, setDeadLetterCount])
+  useLayoutEffect(() => {
+    let release: (() => void) | undefined
+    let generation: number | undefined
+    let owner: ActiveConnection | null = null
+    let disposed = false
+    const notify = (body: string) =>
+      showNotification(tRef.current('alerts.notificationTitle'), body)
 
-  // The /logs subscription — recreated only when the instance id changes.
-  // It first clears per-instance transient data (feed, unread, DLQ count):
-  // the provider stays mounted when only the :id param changes in place
-  // (AppShell is not keyed per instance), so stale counts from the previous
-  // instance must not leak into the new one.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: id is the intentional stable dep — resubscribe only when the active instance changes, not on route/location transitions (the whole point: the stream survives navigation).
-  useEffect(() => {
-    useAlertStore.getState().resetTransient()
-
-    const streamId = makeStreamId('logs')
-    const statusStore = useWsStatusStore.getState()
-    const sink = statusStore.registerStream(streamId)
-    let ws: CoreCWebSocket<LogEvent> | null = null
-    statusStore.attachReconnect(streamId, () => ws?.reconnect())
-
-    // rAF batching — a log storm can emit hundreds of events per second;
-    // 按 rAF 节流 store 写入（每帧至多一次），避免 alertStore 订阅者高频重渲染。
-    const pending: LogEvent[] = []
-    let rafId: number | null = null
-    const flush = () => {
-      rafId = null
-      const batch = pending.splice(0, pending.length)
-      if (batch.length === 0) return
-      // Feed + unread count land in one store write per frame.
-      useAlertStore.getState().pushEvents(batch)
-      const { soundEnabled, warningSoundEnabled, notificationsEnabled } = useAlertStore.getState()
-      for (const evt of batch) {
-        // level >= 8 are errors — audible + visual alerts when enabled
-        // (per-event, not per-batch).
-        if (evt.level >= 8) {
-          if (soundEnabled) playAlertBeep()
-          if (notificationsEnabled) {
-            // The notification body carries the actual event so the
-            // operator can triage from the toast without switching pages.
-            showNotification(
-              tRef.current('alerts.notificationTitle'),
-              `${evt.type || 'ERROR'}: ${String(evt.payload ?? '').slice(0, 120)}`,
-            )
-          }
-        } else if (evt.level >= 4 && warningSoundEnabled) {
-          // Warning-level events get their own softer three-beep layer
-          // so severity is audible without enabling the harsh error beep.
-          playWarningBeep()
-        }
+    // The active singleton can be assigned after mount. Never send an
+    // unbound GET or subscribe against a previous route's target.
+    const sync = () => {
+      if (disposed) return
+      const active = getActiveConnection()
+      const next = id && active?.instanceId === id ? getConnectionGeneration() : undefined
+      if (generation === next) return
+      release?.()
+      release = undefined
+      generation = next
+      if (
+        !active ||
+        (owner &&
+          owner.instanceId === active.instanceId &&
+          owner.baseUrl === active.baseUrl &&
+          owner.useProxy === active.useProxy &&
+          owner.secret === active.secret)
+      ) {
+        // The gate keeps this instance mounted during a failed probe.
+        useAlertStore.setState({
+          snapshotStatus: 'stale',
+          streamOpen: false,
+          snapshotRefreshing: false,
+          refreshAlerts: null,
+          acknowledge: null,
+          acknowledgements: new Map(),
+        })
+      } else {
+        useAlertStore.getState().resetTransient()
+      }
+      if (next === undefined) return
+      owner = active
+      const current = () => !disposed && generation === next && getConnectionGeneration() === next
+      useAlertStore.getState().setDeadLetterCount(countRef.current)
+      const stopLogs = startLogs(current, notify)
+      const stopRegistry = startRuleAlerts(current, (alert) => {
+        const { soundEnabled, notificationsEnabled } = useAlertStore.getState()
+        if (soundEnabled) playAlertBeep()
+        if (notificationsEnabled)
+          notify(`${alert.rule}: ${alert.driver}/${alert.tag} = ${String(alert.value ?? '')}`)
+      })
+      release = () => {
+        stopRegistry()
+        stopLogs()
       }
     }
-    const scheduleFlush = () => {
-      if (rafId === null) rafId = requestAnimationFrame(flush)
-    }
-
-    ws = new CoreCWebSocket<unknown>(
-      '/logs',
-      {},
-      (frame) => {
-        statusStore.touchStream(streamId)
-        // Boundary validation: the backend marshals the level
-        // as a string ("WARN"); logEventSchema normalizes to the numeric
-        // contract and malformed frames are dropped, never misclassified.
-        const parsed = logEventSchema.safeParse(frame)
-        if (!parsed.success) return
-        const evt: LogEvent = parsed.data
-        // level >= 4 are warnings and errors
-        if (evt.level >= 4) {
-          pending.push(evt)
-          scheduleFlush()
-        }
-      },
-      sink,
-      (dropped) => statusStore.reportDropped(streamId, dropped),
-    )
-
+    const unsubscribe = useConnectionStore.subscribe(sync)
+    sync()
+    queueMicrotask(sync)
     return () => {
-      ws?.destroy()
-      statusStore.unregisterStream(streamId)
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      pending.length = 0
+      disposed = true
+      unsubscribe()
+      release?.()
+      useAlertStore.getState().resetTransient()
     }
   }, [id])
 
-  // The /alerts/stream subscription + GET /alerts hydration: rule alerts
-  // are first-class — the store keeps the
-  // active set, the page renders it with ack actions, and a "fired"
-  // event gets the same audible/visual treatment as an error log line.
-  // Same instance-keyed lifecycle as the /logs socket above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: id is the intentional stable dep — same rationale as the /logs effect above.
   useEffect(() => {
-    const alertStore = useAlertStore.getState()
-    const streamId = makeStreamId('alerts')
-    const statusStore = useWsStatusStore.getState()
-    const sink = statusStore.registerStream(streamId)
-    let alertsWs: CoreCWebSocket<AlertEvent> | null = null
-    statusStore.attachReconnect(streamId, () => alertsWs?.reconnect())
-
-    // Hydrate the active set once per instance connection; the stream
-    // keeps it current afterwards.
-    getAlerts()
-      .then((resp) => alertStore.setRuleAlerts(resp.alerts))
-      .catch(() => {
-        // Engines without the alert role answer 501 — keep the empty
-        // set; the page shows the "not supported" state via absence.
-      })
-
-    alertsWs = new CoreCWebSocket<AlertEvent>(
-      '/alerts/stream',
-      {},
-      (ev) => {
-        statusStore.touchStream(streamId)
-        useAlertStore.getState().applyAlertEvent(ev)
-        if (ev.type === 'fired') {
-          const { soundEnabled, notificationsEnabled } = useAlertStore.getState()
-          if (soundEnabled) playAlertBeep()
-          if (notificationsEnabled) {
-            showNotification(
-              tRef.current('alerts.notificationTitle'),
-              `${ev.alert.rule}: ${ev.alert.driver}/${ev.alert.tag} = ${String(ev.alert.value ?? '')}`,
-            )
-          }
-        }
-      },
-      sink,
-      (dropped) => statusStore.reportDropped(streamId, dropped),
-    )
-
-    return () => {
-      alertsWs?.destroy()
-      statusStore.unregisterStream(streamId)
-    }
-  }, [id])
-
+    if (id && getActiveConnection()?.instanceId === id)
+      useAlertStore.getState().setDeadLetterCount(badgeCount)
+  }, [badgeCount, id])
   return null
 }

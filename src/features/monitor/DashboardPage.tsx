@@ -15,13 +15,18 @@ import type React from 'react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, Navigate, useParams } from 'react-router-dom'
-import { useDeadLetters, useDrivers, useStats, useTransports } from '@/api/hooks'
+import { isUnauthorized } from '@/api/connectionProbe'
+import { useDeadLetters, useDrivers, useHealthzReady, useStats, useTransports } from '@/api/hooks'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { CountUpNumber } from '@/components/ui/count-up-number'
 import { EmptyState } from '@/components/ui/empty-state'
 import { DashboardCharts } from '@/features/monitor/DashboardCharts'
 import { DashboardDeadLetterCard } from '@/features/monitor/DashboardDeadLetterCard'
+import {
+  DashboardReadiness,
+  monitoringReady,
+  QueryNotice,
+} from '@/features/monitor/DashboardReadiness'
 import { DashboardSkeleton } from '@/features/monitor/DashboardSkeleton'
 import { DashboardTransports } from '@/features/monitor/DashboardTransports'
 import { ConnStateLabel } from '@/lib/constants'
@@ -43,29 +48,40 @@ import { formatNumber, formatUptime } from '@/lib/utils'
  * first-load failure with NO data falls back to the full-page error.
  */
 export const DashboardPage: React.FC = () => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { id } = useParams<{ id: string }>()
   const {
     data: stats,
-    isLoading: statsLoading,
-    isError: statsError,
+    isPending: statsLoading,
+    isError: statsFailed,
+    isPaused: statsPaused,
+    error,
     // Timestamp of the last SUCCESSFUL stats fetch — the "snapshot from
     // {{time}}" the stale-data banner shows.
     dataUpdatedAt: statsUpdatedAt,
     isFetching: statsFetching,
     refetch: refetchStats,
   } = useStats()
-  const { data: driversData } = useDrivers()
-  const { data: transportsData, dataUpdatedAt: transportsUpdatedAt } = useTransports()
-  const { data: deadLettersData } = useDeadLetters()
-
-  const drivers = useMemo(() => driversData?.drivers || [], [driversData])
+  const statsError = statsFailed || statsPaused
+  const driverQuery = useDrivers()
+  const transportQuery = useTransports()
+  const queue = useDeadLetters()
+  const health = useHealthzReady()
+  const readiness = health.isSuccess && !health.isPaused ? health.data : undefined
+  const { data: driversData } = driverQuery
+  const { data: transportsData, dataUpdatedAt: transportsUpdatedAt } = transportQuery
+  const hasDrivers = Array.isArray(driversData?.drivers) && !isUnauthorized(driverQuery.error)
+  const hasTransports =
+    Array.isArray(transportsData?.transports) && !isUnauthorized(transportQuery.error)
+  const driversVerified = hasDrivers && driverQuery.isSuccess && !driverQuery.isPaused
+  const transportsVerified = hasTransports && transportQuery.isSuccess && !transportQuery.isPaused
+  const drivers = hasDrivers ? (driversData?.drivers ?? []) : []
   // Use the fresher poll, keeping each route's counters and events together.
   const transports = useMemo(() => {
-    const byName = stats?.transport_stats
-    const list = transportsData?.transports
-    if (!byName) return list ?? []
-    if (!list) return Object.values(byName)
+    if (!hasTransports || !transportsData) return []
+    const byName = statsError || transportQuery.isError ? undefined : stats?.transport_stats
+    const list = transportsData.transports
+    if (!byName) return list
     return list.map((row) => {
       const sample = byName[row.name]
       if (!sample || (!sample.delivery && row.delivery)) return row
@@ -73,10 +89,17 @@ export const DashboardPage: React.FC = () => {
         ? sample
         : row
     })
-  }, [stats?.transport_stats, statsUpdatedAt, transportsData, transportsUpdatedAt])
-  const deadLetters = useMemo(() => deadLettersData?.failed_writes || [], [deadLettersData])
+  }, [
+    stats?.transport_stats,
+    statsUpdatedAt,
+    transportsData,
+    transportsUpdatedAt,
+    hasTransports,
+    statsError,
+    transportQuery.isError,
+  ])
 
-  const connectedDrivers = useMemo(() => drivers.filter((d) => d.state === 2).length, [drivers])
+  const connectedDrivers = drivers.filter((d) => d.state === 2).length
   const connectedTransports = useMemo(
     () => transports.filter((tr) => tr.state === 2).length,
     [transports],
@@ -91,9 +114,12 @@ export const DashboardPage: React.FC = () => {
   } as const
   const onlineToneOf = (connected: number, total: number): keyof typeof ONLINE_TONE_CLASS =>
     connected === total ? 'full' : connected === 0 ? 'none' : 'partial'
-  const driverTone = drivers.length > 0 ? onlineToneOf(connectedDrivers, drivers.length) : null
+  const driverTone =
+    driversVerified && drivers.length > 0 ? onlineToneOf(connectedDrivers, drivers.length) : null
   const transportTone =
-    transports.length > 0 ? onlineToneOf(connectedTransports, transports.length) : null
+    transportsVerified && transports.length > 0
+      ? onlineToneOf(connectedTransports, transports.length)
+      : null
   const ratioPercent = (connected: number, total: number): number =>
     Math.round((connected / total) * 100)
   const driverToneClass = driverTone ? ONLINE_TONE_CLASS[driverTone] : 'text-muted-foreground'
@@ -122,7 +148,7 @@ export const DashboardPage: React.FC = () => {
   // Engine status dot — reflects the actual stats.status. Only an actual
   // running/ok goes green; error-like states are red; anything else —
   // including an empty/missing status — is amber "Unknown" (common.unknown).
-  const statusLower = stats?.status?.toLowerCase() ?? ''
+  const statusLower = typeof stats?.status === 'string' ? stats.status.toLowerCase() : ''
   const isStatusHealthy = statusLower !== '' && (statusLower === 'running' || statusLower === 'ok')
   const isStatusError =
     statusLower.includes('error') ||
@@ -130,11 +156,15 @@ export const DashboardPage: React.FC = () => {
     statusLower === 'stopped' ||
     statusLower === 'down' ||
     statusLower === 'crashed'
-  const statusDotClass = isStatusHealthy
-    ? 'bg-status-running glow-running'
-    : isStatusError
-      ? 'bg-status-error'
-      : 'bg-status-warning'
+  const statusDotClass =
+    isStatusHealthy &&
+    !statsError &&
+    monitoringReady(stats, readiness) &&
+    (stats?.drivers || stats?.transports)
+      ? 'bg-status-running glow-running'
+      : isStatusError
+        ? 'bg-status-error'
+        : 'bg-status-warning'
 
   const paths = instancePaths(id)
   if (!paths) return <Navigate to="/" replace />
@@ -148,13 +178,17 @@ export const DashboardPage: React.FC = () => {
   // Error fallback — only when the first load fails and there is no data to
   // show at all (degradation contract above).
   const statsStale = statsError && !!stats
-  if (statsError && !stats) {
+  if (!stats || isUnauthorized(error)) {
     return (
-      <div className="flex items-center justify-center py-24 text-status-error">
-        <AlertCircle className="w-6 h-6 mr-3" />
-        <span className="text-base">
-          {t('dashboard.loadFailed', { defaultValue: 'Failed to load dashboard data' })}
-        </span>
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-center gap-3 py-24 text-status-error"
+      >
+        <AlertCircle className="w-6 h-6" aria-hidden />
+        <span className="text-base">{t('dashboard.loadFailed')}</span>
+        <Button onClick={() => void refetchStats()} disabled={statsFetching}>
+          {t('common.retry')}
+        </Button>
       </div>
     )
   }
@@ -173,6 +207,10 @@ export const DashboardPage: React.FC = () => {
           size="sm"
           onClick={() => {
             void refetchStats()
+            void health.refetch()
+            void driverQuery.refetch()
+            void transportQuery.refetch()
+            void queue.refetch()
           }}
           disabled={statsFetching}
           className="h-8 shrink-0 gap-1.5"
@@ -192,7 +230,7 @@ export const DashboardPage: React.FC = () => {
           <AlertTriangle className="w-4 h-4 shrink-0 animate-pulse" aria-hidden />
           <span className="min-w-0">
             {t('dashboard.refreshFailed', {
-              time: new Date(statsUpdatedAt).toLocaleTimeString(),
+              time: new Date(statsUpdatedAt).toLocaleString(i18n.language),
             })}
           </span>
           <Button
@@ -213,6 +251,15 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
+      <DashboardReadiness
+        stats={stats}
+        readiness={readiness}
+        diagnostics={paths.diagnostics}
+        alerts={paths.alerts}
+        updatedAt={statsUpdatedAt}
+        stale={statsStale}
+      />
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 card-stagger">
         <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
           <div className="flex items-start justify-between gap-2">
@@ -228,12 +275,14 @@ export const DashboardPage: React.FC = () => {
             <span className="truncate text-[22px] font-semibold leading-none tracking-tight capitalize">
               {/* A missing status reads "Unknown" — never a green
                * "running" claim the server never made. */}
-              {stats?.status || t('common.unknown')}
+              {statusLower || t('common.unknown')}
             </span>
           </div>
           <div className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
             <Clock className="h-3 w-3" aria-hidden />
-            <span className="tnum">{formatUptime(stats?.uptime || 0)}</span>
+            <span className="tnum">
+              {Number.isFinite(stats.uptime) ? formatUptime(stats.uptime) : '—'}
+            </span>
           </div>
         </div>
         <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
@@ -246,11 +295,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum">
-            <CountUpNumber
-              value={stats?.points_per_sec ?? 0}
-              duration={600}
-              format={(n) => n.toFixed(1)}
-            />
+            {Number.isFinite(stats.points_per_sec) ? stats.points_per_sec.toFixed(1) : '—'}
           </div>
           <div className="mt-2 text-xs text-muted-foreground">
             {t('dashboard.pointsPerSecond', { defaultValue: 'points / second' })}
@@ -267,10 +312,10 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="mt-3 flex items-baseline gap-1.5">
             <span className="text-[22px] font-semibold leading-none tracking-tight tnum">
-              <CountUpNumber value={connectedDrivers} duration={600} />
+              {driversVerified ? connectedDrivers : '—'}
             </span>
             <span className="text-xs font-medium text-muted-foreground tnum">
-              / {drivers.length}
+              / {driversVerified ? drivers.length : '—'}
             </span>
           </div>
           <div className={`mt-2 text-xs font-medium ${driverToneClass}`}>{driverStatusLabel}</div>
@@ -286,10 +331,10 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="mt-3 flex items-baseline gap-1.5">
             <span className="text-[22px] font-semibold leading-none tracking-tight tnum">
-              <CountUpNumber value={connectedTransports} duration={600} />
+              {transportsVerified ? connectedTransports : '—'}
             </span>
             <span className="text-xs font-medium text-muted-foreground tnum">
-              / {transports.length}
+              / {transportsVerified ? transports.length : '—'}
             </span>
           </div>
           <div className={`mt-2 text-xs font-medium ${transportToneClass}`}>
@@ -306,17 +351,11 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum">
-            {/* Integer counters keep rounding INSIDE their format — the
-             * raw animated value is fractional mid-flight, and formatNumber
-             * itself does not round. */}
-            <CountUpNumber
-              value={stats?.total_read ?? 0}
-              duration={800}
-              format={(n) => formatNumber(Math.round(n))}
-            />
+            {Number.isFinite(stats.total_read) ? formatNumber(stats.total_read) : '—'}
           </div>
           <div className="mt-2 text-xs text-muted-foreground tnum">
-            {t('dashboard.pub', { defaultValue: 'Pub' })}: {formatNumber(stats?.total_publish || 0)}
+            {t('dashboard.pub')}:{' '}
+            {Number.isFinite(stats.total_publish) ? formatNumber(stats.total_publish) : '—'}
           </div>
         </div>
         <div className="min-w-0 overflow-hidden rounded-3xl squircle border border-border bg-card p-4 card-quiet card-enter">
@@ -329,15 +368,11 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum text-status-error">
-            {/* Integer counter — round inside the format (see Total Read). */}
-            <CountUpNumber
-              value={stats?.total_dropped ?? 0}
-              duration={800}
-              format={(n) => formatNumber(Math.round(n))}
-            />
+            {Number.isFinite(stats.total_dropped) ? formatNumber(stats.total_dropped) : '—'}
           </div>
           <div className="mt-2 text-xs text-muted-foreground tnum">
-            {t('dashboard.errors', { defaultValue: 'Errors' })}: {stats?.total_errors || 0}
+            {t('dashboard.errors')}:{' '}
+            {Number.isFinite(stats.total_errors) ? stats.total_errors : '—'}
           </div>
         </div>
       </div>
@@ -349,7 +384,7 @@ export const DashboardPage: React.FC = () => {
           <div className="flex min-w-0 items-center gap-2">
             <CardTitle className="text-sm font-semibold">{t('dashboard.driverList')}</CardTitle>
             <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground tnum">
-              {connectedDrivers}/{drivers.length}
+              {driversVerified ? `${connectedDrivers}/${drivers.length}` : '—'}
             </span>
           </div>
           <Link
@@ -361,7 +396,8 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </CardHeader>
         <CardContent className="px-5 pb-5 pt-0">
-          {drivers.length === 0 ? (
+          <QueryNotice query={driverQuery} valid={hasDrivers} source={t('dashboard.driverList')} />
+          {driversVerified && drivers.length === 0 ? (
             <EmptyState
               icon={Cpu}
               title={t('dashboard.noDrivers', { defaultValue: 'No drivers configured' })}
@@ -411,7 +447,7 @@ export const DashboardPage: React.FC = () => {
           <div className="flex min-w-0 items-center gap-2">
             <CardTitle className="text-sm font-semibold">{t('dashboard.transportList')}</CardTitle>
             <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground tnum">
-              {connectedTransports}/{transports.length}
+              {transportsVerified ? `${connectedTransports}/${transports.length}` : '—'}
             </span>
           </div>
           <Link
@@ -423,19 +459,26 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </CardHeader>
         <CardContent className="px-5 pb-5 pt-0">
-          {transports.length === 0 ? (
+          <QueryNotice
+            query={transportQuery}
+            valid={hasTransports}
+            source={t('dashboard.transportList')}
+          />
+          {transportsVerified && transports.length === 0 ? (
             <EmptyState
               icon={Send}
               title={t('dashboard.noTransports', { defaultValue: 'No transports configured' })}
               compact
             />
           ) : (
-            <DashboardTransports transports={transports} />
+            <fieldset disabled={!transportsVerified || statsStale} className="min-w-0">
+              <DashboardTransports transports={transports} />
+            </fieldset>
           )}
         </CardContent>
       </Card>
 
-      <DashboardDeadLetterCard deadLetters={deadLetters} alertsLink={paths.alerts} />
+      <DashboardDeadLetterCard query={queue} alertsLink={paths.alerts} />
     </div>
   )
 }

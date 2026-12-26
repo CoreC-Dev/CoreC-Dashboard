@@ -2,14 +2,16 @@ import { AlertOctagon, ArrowUpRight } from 'lucide-react'
 import type React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
+import { isUnauthorized } from '@/api/connectionProbe'
+import type { useDeadLetters } from '@/api/hooks'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { QueryNotice } from '@/features/monitor/DashboardReadiness'
+import { validWriteQueue } from '@/lib/writeQueue'
 import { useAlertStore } from '@/stores/alertStore'
-import type { DeadLetterEntry } from '@/types/models'
 
 interface DashboardDeadLetterCardProps {
-  /** Latest failed writes (same queue the alerts page replays). */
-  deadLetters: DeadLetterEntry[]
+  query: ReturnType<typeof useDeadLetters>
   /** Alerts page route, instance-scoped by the caller. */
   alertsLink: string
 }
@@ -26,18 +28,20 @@ interface DashboardDeadLetterCardProps {
  *   provider) as a red lure toward the real alerts page.
  */
 export const DashboardDeadLetterCard: React.FC<DashboardDeadLetterCardProps> = ({
-  deadLetters,
+  query,
   alertsLink,
 }) => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const queue = !isUnauthorized(query.error) && validWriteQueue(query.data) ? query.data : null
+  const deadLetters = queue?.failed_writes ?? []
   // Error-level (level ≥ 8) events currently held by the shared live feed
   // — the same store the sidebar unread badge draws from.
   const errorEventCount = useAlertStore((s) => s.events.filter((e) => e.level >= 8).length)
 
   return (
     <Card className="border-border bg-card">
-      <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+      <CardHeader className="p-4 pb-2 flex flex-row flex-wrap gap-2 items-center justify-between">
+        <CardTitle className="text-sm font-semibold flex flex-wrap items-center gap-2">
           <span>{t('dashboard.deadLetterCard')}</span>
           {errorEventCount > 0 && (
             <Link
@@ -58,7 +62,8 @@ export const DashboardDeadLetterCard: React.FC<DashboardDeadLetterCardProps> = (
         </Link>
       </CardHeader>
       <CardContent className="p-4 pt-0">
-        {deadLetters.length === 0 ? (
+        <QueryNotice query={query} valid={!!queue} source={t('dashboard.deadLetterCard')} />
+        {query.isSuccess && !query.isPaused && queue && deadLetters.length === 0 ? (
           <div className="py-6 text-center text-sm text-muted-foreground">
             {t('dashboard.noFailedWrites')}
           </div>
@@ -67,13 +72,13 @@ export const DashboardDeadLetterCard: React.FC<DashboardDeadLetterCardProps> = (
             {deadLetters.slice(0, 8).map((item) => (
               <div
                 key={`${item.command.driver}-${item.command.tag}-${item.failed_at}-${item.attempts}`}
-                className="p-3 rounded-lg border border-status-error/20 bg-status-error/5 flex items-center justify-between text-sm"
+                className="p-3 rounded-lg border border-status-error/20 bg-status-error/5 flex flex-wrap gap-2 items-center justify-between text-sm"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="font-mono font-semibold text-status-error truncate">
+                <div className="space-y-1 min-w-0 [overflow-wrap:anywhere]">
+                  <div className="font-mono font-semibold text-status-error">
                     [{item.command.driver}] {item.command.tag} = {String(item.command.value)}
                   </div>
-                  <div className="text-xs text-muted-foreground truncate">{item.error}</div>
+                  <div className="text-xs text-muted-foreground">{item.error}</div>
                 </div>
                 <div className="text-right shrink-0 ml-3">
                   <Badge
@@ -83,7 +88,7 @@ export const DashboardDeadLetterCard: React.FC<DashboardDeadLetterCardProps> = (
                     {t('dashboard.retries', { count: item.attempts })}
                   </Badge>
                   <div className="text-xs text-muted-foreground mt-1">
-                    {new Date(item.failed_at).toLocaleTimeString()}
+                    {new Date(item.failed_at).toLocaleString(i18n.language)}
                   </div>
                 </div>
               </div>
