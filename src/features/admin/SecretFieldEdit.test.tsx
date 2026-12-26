@@ -107,7 +107,41 @@ describe('secret fields in the quick-edit form', () => {
     expect((screen.getByLabelText('Password') as HTMLInputElement).type).toBe('password')
   })
 
-  it('a blank password is omitted from the apply YAML — the reload keeps the stored secret', async () => {
+  it('masks a replacement in both previews and sends the secret only for a real, confirmed change', async () => {
+    const { validateConfigs, updateConfigs } = await import('@/api/endpoints')
+    renderPage()
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    const password = await screen.findByPlaceholderText('Saved — leave blank to keep')
+    const preview = screen.getByRole('button', { name: 'Preview & hot-reload' })
+    fireEvent.change(password, { target: { value: 'hunter2' } })
+    expect(preview).toBeDisabled()
+    fireEvent.change(password, { target: { value: 'secret-replacement' } })
+    expect(document.body).not.toHaveTextContent(/hunter2|secret-replacement/)
+    expect(validateConfigs).not.toHaveBeenCalled()
+    fireEvent.click(preview)
+    const dialog = await screen.findByRole('alertdialog')
+    const confirm = screen.getByRole('button', { name: 'Confirm & hot-reload' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(dialog).toHaveTextContent('•••••• (changed)')
+    expect(dialog).not.toHaveTextContent(/hunter2|secret-replacement/)
+    expect(validateConfigs).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('password: secret-replacement'),
+      undefined,
+    )
+    expect(updateConfigs).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(updateConfigs).toHaveBeenCalledExactlyOnceWith({
+      payload: vi.mocked(validateConfigs).mock.calls[0][0],
+      ifMatch: undefined,
+    })
+    expect(password).toHaveValue('')
+    expect(preview).toBeDisabled()
+  })
+
+  it('a blank password stays hidden in review and preserves the stored value on reload', async () => {
     const { updateConfigs } = await import('@/api/endpoints')
     renderPage()
 
@@ -127,7 +161,7 @@ describe('secret fields in the quick-edit form', () => {
     })
     expect(await screen.findByText('Apply Configuration Changes')).toBeTruthy()
 
-    // Nothing sent before an explicit confirm.
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('hunter2')
     expect(vi.mocked(updateConfigs)).not.toHaveBeenCalled()
 
     await act(async () => {

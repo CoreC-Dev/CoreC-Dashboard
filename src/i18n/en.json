@@ -304,6 +304,10 @@
     "envUnknown": "The server cannot verify environment references. Expanded secrets may be saved as plain text instead of references. Check the source before applying.",
     "title": "Apply Configuration Changes",
     "description": "Review the changes below before applying. The configuration will be hot-reloaded.",
+    "noEffectiveChanges": "No effective configuration changes. Nothing will be validated or saved.",
+    "comparisonUnavailable": "The YAML could not be compared semantically. Fix the syntax before applying.",
+    "textOnlyDiff": "Show YAML-only text differences",
+    "secretChanged": "•••••• (changed)",
     "engineSuspendWarning": "Reloading pauses data collection and publishing across the entire instance. Rollback after failure is not guaranteed.",
     "validationErrors": "Validation errors — fix these before applying:",
     "validationWarnings": "Review these warnings before confirming:",
@@ -1116,6 +1120,8 @@
     "conflict": "The server configuration changed. Your draft is intact. Copy your edits, reload the server configuration, then review the diff and merge your changes before applying.",
     "conflictDiff": "The server configuration changed. The diff now compares the latest server configuration with your draft. Copy your edits, reload, then merge and review before applying.",
     "applyBlockedSeed": "The server config has not been loaded — apply is disabled to protect the running config. Retry the load first.",
+    "noEffectiveChanges": "No effective configuration changes. Nothing will be sent to the server.",
+    "entityPreviewUnavailable": "The edit could not be applied without risking unrelated YAML changes. No request was sent.",
     "serverValidateFailed": "Server-side validation failed: {{error}}"
   },
   "topology": {

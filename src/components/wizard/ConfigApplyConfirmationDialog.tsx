@@ -1,21 +1,4 @@
-/**
- * ConfigApplyConfirmationDialog
- *
- * Safety gate before PUT /configs (full hot-reload): reload 期间 Suspend 引擎；
- * diff 失败回滚到 pre-reload 组件集（尽力而为，失败记日志继续）。Every config
- * mutation must pass through this dialog:
- *
- *   1. Shows a side-by-side YAML diff (before → after) so the operator
- *      can see exactly what will change.
- *   2. Lists affected sections (drivers/transports/rules/global) with
- *      a summary of per-entity changes (added/modified/removed).
- *   3. Requires explicit "Apply" confirmation — no auto-save, ever.
- *   4. Shows a warning banner that the engine will briefly suspend.
- *   5. During apply (finishing=true), disables all controls and shows
- *      a spinner — closing mid-apply is blocked.
- *
- * 接收上游预校验的工作 YAML，仅负责确认+应用；validationErrors 由调用方传入展示。
- */
+/** Shared diff and explicit confirmation gate for configuration reloads and restores. */
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
 import type React from 'react'
 import { useMemo } from 'react'
@@ -33,32 +16,20 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { ConfigImpact } from '@/components/wizard/ConfigImpact'
 import type { ConfigPreflight } from '@/hooks/useConfigPreflight'
+import { compareConfigPreview } from '@/hooks/useConfigPut'
 import { cn } from '@/lib/cn'
-import { parseConfigYaml } from '@/lib/configYaml'
+import { jsonDeepEqual as sameConfigValue } from '@/lib/configHelpers'
+import { maskedEntityPreview } from '@/lib/registryAdapter'
 import { computeLcsDiff } from '@/lib/yamlDiff'
 
-/** Order-insensitive deep equality check via canonical JSON serialization.
- *  `JSON.stringify` iterates keys in insertion order, so two logically-
- *  identical config objects built with different key orders (e.g. the wizard
- *  rebuilding a driver as `{ name, type, settings }` vs. server YAML parsed
- *  as `{ type, settings, name }`) would compare as different and produce
- *  false "modified"/"restart needed" flags. This helper sorts object keys
- *  recursively so the comparison reflects logical content, not key order. */
-function stableStringify(v: unknown): string {
-  if (v === undefined) return 'undefined'
-  if (v && typeof v === 'object' && !Array.isArray(v)) {
-    const obj = v as Record<string, unknown>
-    return (
-      `{` +
-      Object.keys(obj)
-        .sort()
-        .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
-        .join(',') +
-      `}`
-    )
-  }
-  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`
-  return JSON.stringify(v)
+type DiffConfig = {
+  drivers?: { name: string }[]
+  transports?: { name: string }[]
+  rules?: { name: string }[]
+  global?: unknown
+  node?: unknown
+  'rule-providers'?: unknown
+  'rule-groups'?: unknown
 }
 
 export interface ConfigDiffSummary {
@@ -81,53 +52,33 @@ export interface ConfigDiffSummary {
  * Used to show a human-readable summary alongside the raw YAML diff.
  */
 export function computeConfigDiff(
-  before: {
-    drivers?: { name: string }[]
-    transports?: { name: string }[]
-    rules?: { name: string }[]
-    global?: unknown
-    node?: unknown
-    'rule-providers'?: unknown
-    'rule-groups'?: unknown
-  } | null,
-  after: {
-    drivers?: { name: string }[]
-    transports?: { name: string }[]
-    rules?: { name: string }[]
-    global?: unknown
-    node?: unknown
-    'rule-providers'?: unknown
-    'rule-groups'?: unknown
-  } | null,
+  before: DiffConfig | null,
+  after: DiffConfig | null,
 ): ConfigDiffSummary {
-  const diffArrays = (
-    a: { name: string }[] | undefined,
-    b: { name: string }[] | undefined,
-  ): { added: number; removed: number; modified: number } => {
-    const aMap = new Map((a ?? []).map((e) => [e.name, e]))
-    const bMap = new Map((b ?? []).map((e) => [e.name, e]))
-    const aNames = aMap.keys()
-    const bNames = bMap.keys()
+  const byName = (items?: { name: string }[]) => {
+    const result = new Map<string, { name: string }>()
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        if (typeof item?.name === 'string') result.set(item.name, item)
+      }
+    }
+    return result
+  }
+  const diffArrays = (a?: { name: string }[], b?: { name: string }[]) => {
+    const aMap = byName(a)
+    const bMap = byName(b)
 
     let added = 0
     let removed = 0
     let modified = 0
 
-    // Added: in b but not in a
-    for (const name of bNames) {
+    for (const name of bMap.keys()) {
       if (!aMap.has(name)) added++
     }
-    // Removed: in a but not in b
-    for (const name of aNames) {
-      if (!bMap.has(name)) removed++
-    }
-    // Modified: in both but content differs — compare via order-insensitive
-    // stable stringify so key-order divergence doesn't produce false counts.
     for (const [name, aEntity] of aMap) {
       const bEntity = bMap.get(name)
-      if (bEntity && stableStringify(aEntity) !== stableStringify(bEntity)) {
-        modified++
-      }
+      if (!bEntity) removed++
+      else if (!sameConfigValue(aEntity, bEntity)) modified++
     }
 
     return { added, removed, modified }
@@ -136,12 +87,10 @@ export function computeConfigDiff(
   const drivers = diffArrays(before?.drivers, after?.drivers)
   const transports = diffArrays(before?.transports, after?.transports)
   const rules = diffArrays(before?.rules, after?.rules)
-  const global = stableStringify(before?.global) !== stableStringify(after?.global)
-  const node = stableStringify(before?.node) !== stableStringify(after?.node)
-  const ruleProviders =
-    stableStringify(before?.['rule-providers']) !== stableStringify(after?.['rule-providers'])
-  const ruleGroups =
-    stableStringify(before?.['rule-groups']) !== stableStringify(after?.['rule-groups'])
+  const global = !sameConfigValue(before?.global, after?.global)
+  const node = !sameConfigValue(before?.node, after?.node)
+  const ruleProviders = !sameConfigValue(before?.['rule-providers'], after?.['rule-providers'])
+  const ruleGroups = !sameConfigValue(before?.['rule-groups'], after?.['rule-groups'])
 
   const totalChanges =
     drivers.added +
@@ -168,8 +117,7 @@ export function computeConfigDiff(
     ruleProviders ||
     ruleGroups ||
     ['api', 'engine', 'buffer', 'log-format'].some(
-      (key) =>
-        stableStringify(restartField(before, key)) !== stableStringify(restartField(after, key)),
+      (key) => !sameConfigValue(restartField(before, key), restartField(after, key)),
     )
 
   return {
@@ -212,6 +160,7 @@ export interface ConfigApplyConfirmationDialogProps {
   beforeYaml: string | null
   /** After YAML (working config — what will be applied). */
   afterYaml: string
+  comparison?: ReturnType<typeof compareConfigPreview>
   /** Original form source when a generated document needs explicit review. */
   regeneratedFrom?: string
   /** Structural diff summary (pre-computed by caller or computed here). */
@@ -238,6 +187,7 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
   onOpenChange,
   beforeYaml,
   afterYaml,
+  comparison,
   regeneratedFrom,
   diff,
   applying = false,
@@ -249,10 +199,27 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
 }) => {
   const { t } = useTranslation()
 
-  const lineDiff = useMemo(
-    () => (open ? computeLineDiff(beforeYaml ?? '', afterYaml) : []),
-    [open, beforeYaml, afterYaml],
+  const parsedPair = useMemo(
+    () =>
+      open && comparison === undefined ? compareConfigPreview(beforeYaml, afterYaml) : comparison,
+    [open, comparison, beforeYaml, afterYaml],
   )
+  const lineDiff = useMemo(() => {
+    if (!open || beforeYaml === afterYaml) return []
+    // The raw editor must show the exact source, including comments and formatting
+    // alongside real changes. Quick-edit must not echo stored or typed secrets.
+    if (source !== 'entity') return computeLineDiff(beforeYaml ?? '', afterYaml)
+    if (!parsedPair?.changed) return []
+    return computeLineDiff(
+      maskedEntityPreview(beforeYaml ?? '', parsedPair.before),
+      maskedEntityPreview(
+        afterYaml,
+        parsedPair.after,
+        parsedPair.before,
+        t('applyDialog.secretChanged'),
+      ),
+    )
+  }, [open, source, beforeYaml, afterYaml, parsedPair, t])
 
   const sourceDiff = useMemo(
     () =>
@@ -264,17 +231,16 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
   const summary = useMemo(() => {
     if (!open) return computeConfigDiff(null, null)
     if (diff) return diff
-    // Parse the before/after YAML strings to compute a real diff.
-    // If parsing fails (shouldn't happen — working YAML is always valid
-    // after validation), fall back to a zero-diff summary.
-    try {
-      const before = beforeYaml ? parseConfigYaml(beforeYaml) : null
-      const after = afterYaml ? parseConfigYaml(afterYaml) : null
-      return computeConfigDiff(before, after)
-    } catch {
-      return computeConfigDiff(null, null)
-    }
-  }, [open, diff, beforeYaml, afterYaml])
+    return parsedPair
+      ? computeConfigDiff(parsedPair.before, parsedPair.after)
+      : computeConfigDiff(null, null)
+  }, [open, diff, parsedPair])
+  const hasEffectiveChanges = parsedPair?.changed === true
+  const noChanges = parsedPair?.changed === false
+  const showError =
+    applyError &&
+    !(noChanges && applyError === t('configCenter.noEffectiveChanges')) &&
+    !(!parsedPair && applyError === t('applyDialog.comparisonUnavailable'))
 
   const hasValidationErrors = validationErrors && validationErrors.length > 0
   const hasValidationWarnings = validationWarnings && validationWarnings.length > 0
@@ -291,17 +257,21 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
             {t(restoring ? 'config.backupsRestoreTitle' : 'applyDialog.title')}
           </AlertDialogTitle>
           <AlertDialogDescription className="text-xs">
-            {t(restoring ? 'config.backupsRestoreDesc' : 'applyDialog.description')}
+            {noChanges && !conflict
+              ? t('applyDialog.noEffectiveChanges')
+              : t(restoring ? 'config.backupsRestoreDesc' : 'applyDialog.description')}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
         <div className="min-h-0 space-y-3 overflow-y-auto break-words [overflow-wrap:anywhere]">
-          <ConfigImpact
-            preflight={preflight}
-            source={source}
-            backup={backup}
-            estimatedRestart={summary.requiresRestart}
-          />
+          {(!noChanges || conflict) && (
+            <ConfigImpact
+              preflight={preflight}
+              source={source}
+              backup={backup}
+              estimatedRestart={summary.requiresRestart}
+            />
+          )}
 
           {regeneratedFrom && (
             <div className="space-y-2 rounded-md border border-status-warning/30 bg-status-warning/10 p-2.5 text-xs">
@@ -351,7 +321,7 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
           )}
 
           {/* Apply-time error (PUT /configs failed) */}
-          {applyError && (
+          {showError && (
             <div
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive space-y-1"
@@ -391,28 +361,51 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
             )}
           </div>
 
-          {/* YAML diff viewer */}
-          <div className="flex-1 overflow-auto rounded-md border bg-muted/20 min-h-[200px] max-h-[40vh]">
-            <pre className="text-xs font-mono leading-relaxed p-2">
-              {lineDiff.map((line, i) => (
-                <div
-                  key={i}
-                  className={cn(
-                    'px-1',
-                    line.type === 'added' &&
-                      'bg-status-running/10 text-status-running dark:text-status-running',
-                    line.type === 'removed' &&
-                      'bg-status-error/10 text-status-error dark:text-status-error line-through',
-                  )}
-                >
-                  <span className="select-none inline-block w-4 text-muted-foreground/50">
-                    {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
-                  </span>
-                  {line.text || ' '}
-                </div>
-              ))}
-            </pre>
-          </div>
+          {!parsedPair && preflight.state !== 'checking' && (
+            <p role="status" className="text-muted-foreground">
+              {t('applyDialog.comparisonUnavailable')}
+            </p>
+          )}
+          {!noChanges && lineDiff.length > 0 && (
+            <div className="flex-1 overflow-auto rounded-md border bg-muted/20 min-h-[200px] max-h-[40vh]">
+              <pre className="text-xs font-mono leading-relaxed p-2">
+                {lineDiff.map((line, i) => (
+                  <div
+                    key={i}
+                    className={cn(
+                      'px-1',
+                      line.type === 'added' &&
+                        'bg-status-running/10 text-status-running dark:text-status-running',
+                      line.type === 'removed' &&
+                        'bg-status-error/10 text-status-error dark:text-status-error line-through',
+                    )}
+                  >
+                    <span className="select-none inline-block w-4 text-muted-foreground/50">
+                      {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                    </span>
+                    {line.text || ' '}
+                  </div>
+                ))}
+              </pre>
+            </div>
+          )}
+          {noChanges && lineDiff.length > 0 && (
+            <details className="space-y-2">
+              <summary className="cursor-pointer font-medium">
+                {t('applyDialog.textOnlyDiff')}
+              </summary>
+              <pre className="max-h-[30vh] overflow-auto whitespace-pre-wrap break-all font-mono">
+                {lineDiff
+                  .filter((line) => line.type !== 'same')
+                  .map((line, index) => (
+                    <span className="block" key={index}>
+                      {line.type === 'added' ? '+ ' : '− '}
+                      {line.text}
+                    </span>
+                  ))}
+              </pre>
+            </details>
+          )}
         </div>
 
         <AlertDialogFooter className="gap-2">
@@ -425,7 +418,14 @@ export const ConfigApplyConfirmationDialog: React.FC<ConfigApplyConfirmationDial
               e.preventDefault()
               onConfirm()
             }}
-            disabled={applying || conflict || hasValidationErrors || !authorized || !!applyError}
+            disabled={
+              applying ||
+              conflict ||
+              !hasEffectiveChanges ||
+              hasValidationErrors ||
+              !authorized ||
+              !!applyError
+            }
             className={cn('h-8 text-xs danger-pulse', hasValidationErrors && 'opacity-50')}
           >
             {applying ? (

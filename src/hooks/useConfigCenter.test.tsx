@@ -277,8 +277,9 @@ describe('config snapshot concurrency', () => {
     await waitFor(() => expect(result.current.yamlContent).toBe(server.yaml))
     expect(useConfigStore.getState().workingETag).toBe('"remote"')
     server.accept = true
+    act(() => result.current.setYamlContent(YAML_WITH_OTHER_EDIT))
     await applyYaml(result)
-    expect(puts[1].ifMatch).toBe('"remote"')
+    expect(puts[1]).toEqual({ ifMatch: '"remote"', payload: YAML_WITH_OTHER_EDIT })
     expect(useConfigStore.getState().workingETag).toBe('"applied"')
   })
 
@@ -297,7 +298,10 @@ describe('config snapshot concurrency', () => {
       workingETag: '"base"',
       savedETag: '"applied"',
     })
+    const next = YAML_WITH_OTHER_EDIT.replace('debug', 'warn')
+    act(() => result.current.setYamlContent(next))
     await applyYaml(result)
+    expect(puts[1].payload).toBe(next)
     server.accept = false
     await applyForm(result)
     await waitFor(() =>
@@ -383,6 +387,7 @@ describe('config snapshot concurrency', () => {
 
   it('omits If-Match on unversioned servers', async () => {
     const { result } = await mountSeeded()
+    act(() => result.current.setYamlContent(YAML_WITH_OTHER_EDIT))
     await applyYaml(result)
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
     expect(put).toBeDefined()

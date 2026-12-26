@@ -7,7 +7,7 @@
  * @testing-library/react and assert what the operator sees: the diff summary
  * badges and the Apply button's enabled/disabled state.
  *
- * A completed preview gates submission even when there are no structural changes.
+ * A completed preview gates submission only when there are effective configuration changes.
  */
 import { cleanup, render, screen } from '@testing-library/react'
 import type React from 'react'
@@ -64,14 +64,46 @@ describe('ConfigApplyConfirmationDialog (render)', () => {
     expect(applyButton).toBeEnabled()
   })
 
-  it('apply button stays enabled when totalChanges === 0 (no changes)', () => {
-    // The component disables on `applying || validationErrors`, not on
-    // totalChanges — so with identical YAML (zero changes) and not applying,
-    // the Apply button remains enabled.
+  it('keeps the apply button disabled when the parsed configuration is unchanged', () => {
     renderDialog({ beforeYaml: BEFORE_YAML, afterYaml: BEFORE_YAML })
 
-    const applyButton = screen.getByRole('button', { name: /Confirm & hot-reload/ })
-    expect(applyButton).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeDisabled()
+    expect(
+      screen.getByText('No effective configuration changes. Nothing will be validated or saved.'),
+    ).toBeVisible()
+  })
+
+  it('shows YAML formatting differences separately from functional changes', () => {
+    renderDialog({
+      beforeYaml: 'global: {log-level: "info"}\n',
+      afterYaml: 'global:\n  log-level: info\n',
+    })
+
+    expect(
+      screen.getByText('No effective configuration changes. Nothing will be validated or saved.'),
+    ).toBeVisible()
+    expect(screen.getByText('Show YAML-only text differences')).toBeVisible()
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeDisabled()
+  })
+
+  it.each([
+    ['extensions: {}', 'extensions: []'],
+    ['rules: [{name: one}, {name: two}]', 'rules: [{name: two}, {name: one}]'],
+    ['custom: {flag: false}', 'custom: {flag: "false"}'],
+  ])('shows raw changes even when no entity badge changes: %s → %s', (beforeYaml, afterYaml) => {
+    renderDialog({ source: 'yaml', beforeYaml, afterYaml: `# updated\n${afterYaml}\n` })
+    expect(screen.getByText('# updated')).toBeVisible()
+    expect(screen.getByText(afterYaml)).toBeVisible()
+    expect(screen.queryByText('Show YAML-only text differences')).toBeNull()
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeEnabled()
+  })
+
+  it('shows malformed raw source without authorizing it or claiming a no-op', () => {
+    renderDialog({ source: 'yaml', beforeYaml: BEFORE_YAML, afterYaml: 'drivers: [' })
+    expect(screen.getByText('drivers: [')).toBeVisible()
+    expect(screen.getByText(/could not be compared semantically/)).toBeVisible()
+    expect(screen.queryByText(/No effective configuration changes/)).toBeNull()
+    expect(screen.getByRole('button', { name: /Confirm & hot-reload/ })).toBeDisabled()
   })
 
   it('shows the unsaved source diff and names the generated copy before confirmation', () => {
@@ -94,6 +126,8 @@ describe('ConfigApplyConfirmationDialog (render)', () => {
   it('shows restart, env and management risks before authorizing this YAML', () => {
     renderDialog({
       source: 'yaml',
+      beforeYaml: 'global:\n  log-level: info\n',
+      afterYaml: 'global:\n  log-level: debug\n',
       preflight: { state: 'ready', restart: ['global.api'], envMaterialization: true },
       validationWarnings: ['No management API after restart'],
     })

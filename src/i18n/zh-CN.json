@@ -304,6 +304,10 @@
     "envUnknown": "服务端无法核实环境变量引用。密钥可能会被展开并以明文保存，请在应用前检查源文件。",
     "title": "应用配置变更",
     "description": "请在应用前审查以下变更。配置将被热重载。",
+    "noEffectiveChanges": "没有实际配置变更，不会发送预检或保存请求。",
+    "comparisonUnavailable": "无法对 YAML 进行语义比较。请修复语法后再应用。",
+    "textOnlyDiff": "查看仅 YAML 文本差异",
+    "secretChanged": "••••••（已更改）",
     "engineSuspendWarning": "重载会暂停整个实例的数据采集和发布。失败时不保证能回滚。",
     "validationErrors": "校验错误——请在应用前修正：",
     "validationWarnings": "确认前请核对以下警告：",
@@ -1116,6 +1120,8 @@
     "conflict": "服务器配置已变更，草稿已保留。请先复制修改内容，再重新加载服务器配置，查看差异并合并修改后再应用。",
     "conflictDiff": "服务器配置已变更。下方显示最新服务器配置与草稿的差异。请先复制修改内容，再重新加载、合并并核对后应用。",
     "applyBlockedSeed": "服务器配置尚未成功加载，应用已禁用以保护运行中的配置。请先重试加载。",
+    "noEffectiveChanges": "没有实际配置变更，不会向服务器发送请求。",
+    "entityPreviewUnavailable": "无法在不影响其他 YAML 内容的情况下安全应用此编辑，未发送请求。",
     "serverValidateFailed": "服务端校验未通过：{{error}}"
   },
   "topology": {

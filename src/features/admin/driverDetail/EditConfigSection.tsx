@@ -1,131 +1,24 @@
-// Driver quick-edit form + its private helpers: field metadata comes from
-// the settings registry (single source of truth)
-// via registryToEditFields.
-import { dump } from 'js-yaml'
 import type React from 'react'
-import { useCallback, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EntityEditConfigCard } from '@/components/admin/DetailPageParts'
 import { ConfigApplyConfirmationDialog } from '@/components/wizard/ConfigApplyConfirmationDialog'
 import { useEntityEditConfig } from '@/hooks/useEntityEditConfig'
-import { dumpConfigYaml, parseConfigYaml, upsertDriver } from '@/lib/configYaml'
-import { type RegistryEditField, registryToEditFields } from '@/lib/registryAdapter'
+import { registryToEditFields } from '@/lib/registryAdapter'
 import { DRIVER_TOPLEVEL_FIELDS, getDriverFieldRegistry } from '@/lib/settingsRegistry'
-import type { CoreCConfig, DriverConfig } from '@/types/config'
 import type { DriverStatus } from '@/types/models'
-
-// Renders a collapsible form that lets operators edit a driver's southbound
-// connection parameters, preview the generated YAML and hot-reload it through
-// PUT /configs (useUpdateConfig). Field metadata is derived from the settings
-// registry (single source of truth) via the
-// registryToEditFields adapter; no local field arrays are duplicated here.
-
-/** Resolve the edit fields for a driver type from the settings registry. */
-function getDriverFields(type: string): readonly RegistryEditField[] {
-  return registryToEditFields(getDriverFieldRegistry(type), DRIVER_TOPLEVEL_FIELDS)
-}
-
-/** Serialize an existing config value into the string form the edit form uses.
- *  Objects are JSON-stringified (not `[object Object]`) so they round-trip
- *  correctly if a future driver field is a nested map. */
-function driverConfigValueToString(src: unknown): string {
-  if (src === undefined || src === null) return ''
-  if (typeof src === 'object') return JSON.stringify(src)
-  return String(src)
-}
-
-/** Build a driver entry ({ name, type, settings, ...top-level }) from the edit
- *  form values. Fields tagged `group: 'settings'` go inside `settings`; fields
- *  tagged `group: 'top'` (e.g. tags-file, tags-interval) are placed as
- *  top-level siblings — matching configSchema + the wizard. */
-function buildDriverEntry(
-  driver: DriverStatus,
-  fields: readonly RegistryEditField[],
-  values: Record<string, string>,
-): Record<string, unknown> {
-  const settings: Record<string, unknown> = {}
-  const entry: Record<string, unknown> = { name: driver.name, type: driver.type }
-  for (const f of fields) {
-    const raw = (values[f.key] ?? '').trim()
-    if (raw === '') continue
-    const val = f.kind === 'number' ? (Number.isNaN(Number(raw)) ? raw : Number(raw)) : raw
-    if (f.group === 'settings') settings[f.key] = val
-    else entry[f.key] = val
-  }
-  if (Object.keys(settings).length > 0) entry.settings = settings
-  return entry
-}
-
-function buildDriverYaml(
-  driver: DriverStatus,
-  fields: readonly RegistryEditField[],
-  values: Record<string, string>,
-): string {
-  return dump(
-    { drivers: [buildDriverEntry(driver, fields, values)] },
-    { skipInvalid: true, noRefs: true, lineWidth: -1 },
-  )
-}
 
 export const DriverEditConfigSection: React.FC<{ driver: DriverStatus }> = ({ driver }) => {
   const { t } = useTranslation()
-  const fields = useMemo(() => getDriverFields(driver.type), [driver.type])
-
-  const prefillValues = useCallback(
-    (cfg: CoreCConfig): Record<string, string> | null => {
-      const me = cfg.drivers?.find((d) => d.name === driver.name)
-      if (!me) return null
-      const init: Record<string, string> = {}
-      for (const f of fields) {
-        // Top-level fields (tags-file, tags-interval) live on the driver entry;
-        // settings fields live inside `settings`.
-        const src =
-          f.group === 'settings'
-            ? me.settings?.[f.key]
-            : (me as unknown as Record<string, unknown>)[f.key]
-        init[f.key] = driverConfigValueToString(src)
-      }
-      return init
-    },
-    [driver.name, fields],
+  const fields = useMemo(
+    () => registryToEditFields(getDriverFieldRegistry(driver.type), DRIVER_TOPLEVEL_FIELDS),
+    [driver.type],
   )
-
-  const buildPreviewYaml = useCallback(
-    (flds: readonly RegistryEditField[], vals: Record<string, string>) =>
-      buildDriverYaml(driver, flds, vals),
-    [driver],
-  )
-
-  const buildApplyYaml = useCallback(
-    (raw: string, flds: readonly RegistryEditField[], vals: Record<string, string>): string => {
-      const fullConfig = parseConfigYaml(raw)
-      const existing = fullConfig.drivers?.find((d) => d.name === driver.name)
-      const built = buildDriverEntry(driver, flds, vals)
-      // Merge the edited settings + top-level fields onto the existing driver
-      // (preserving its tags etc.), or create a fresh one with empty tags.
-      const updatedDriver: DriverConfig = existing
-        ? {
-            ...existing,
-            ...built,
-            settings: { ...(existing.settings ?? {}), ...(built.settings ?? {}) },
-          }
-        : {
-            name: driver.name,
-            type: driver.type,
-            settings: (built.settings as Record<string, unknown>) ?? {},
-            tags: [],
-          }
-      return dumpConfigYaml(upsertDriver(fullConfig, updatedDriver))
-    },
-    [driver],
-  )
-
-  const edit = useEntityEditConfig<RegistryEditField>({
+  const edit = useEntityEditConfig({
+    section: 'drivers',
     entityName: driver.name,
+    entityType: driver.type,
     fields,
-    prefillValues,
-    buildPreviewYaml,
-    buildApplyYaml,
     successKey: 'drivers.editConfig.reloadSuccess',
   })
 

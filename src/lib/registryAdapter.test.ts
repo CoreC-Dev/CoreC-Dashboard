@@ -1,11 +1,51 @@
 import { describe, expect, it } from 'vitest'
-import { registryToEditFields } from '@/lib/registryAdapter'
+import { registryEdit, registryEditValues, registryToEditFields } from '@/lib/registryAdapter'
 import {
   DRIVER_TOPLEVEL_FIELDS,
   getDriverFieldRegistry,
   getTransportFieldRegistry,
   TRANSPORT_TOPLEVEL_FIELDS,
 } from '@/lib/settingsRegistry'
+
+describe('registry edit values', () => {
+  const fields = registryToEditFields(getTransportFieldRegistry('mqtt'), TRANSPORT_TOPLEVEL_FIELDS)
+  const entity = {
+    name: 'to-cloud',
+    type: 'mqtt' as const,
+    settings: {
+      qos: 1,
+      retained: false,
+      password: 'saved',
+      'client-id': '001',
+      parser: { type: 'default' },
+    },
+    'retry-count': 3,
+  }
+
+  it('round-trips typed server values without adding defaults or populating secrets', () => {
+    const { values, secretSavedKeys } = registryEditValues(entity, fields)
+    expect(secretSavedKeys.has('password')).toBe(true)
+    expect(values.password).toBe('')
+    expect(registryEdit(entity, fields, values).changes).toEqual({})
+    expect(registryEdit(entity, fields, { ...values, 'retry-count': '03' }).changes).toEqual({})
+  })
+
+  it('applies numeric enums, booleans, text and top-level numbers with the registry types', () => {
+    const { values } = registryEditValues(entity, fields)
+    const edit = registryEdit(entity, fields, {
+      ...values,
+      qos: '0',
+      retained: 'true',
+      'client-id': '002',
+      'retry-count': '4',
+    })
+    expect(edit.changes).toEqual({
+      settings: { ...entity.settings, qos: 0, retained: true, 'client-id': '002' },
+      'retry-count': 4,
+    })
+    expect(JSON.stringify(edit.preview)).not.toContain('saved')
+  })
+})
 
 describe('registryToEditFields', () => {
   it('returns empty array for undefined registry', () => {

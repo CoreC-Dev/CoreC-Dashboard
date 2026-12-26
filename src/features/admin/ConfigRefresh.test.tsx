@@ -182,13 +182,38 @@ it('defers invalidated reads until reconnect without advancing an unverified ver
   expect(useConfigStore.getState().workingETag).toBe('"base"')
 })
 
+it('skips identical and YAML-only reviews and revokes a checked edit when reverted', async () => {
+  const result = await mountCenter()
+  act(() => result.current.handleHotReload())
+  expect(result.current.yamlApplyError).toMatch(/No effective configuration changes/)
+  await act(() => result.current.handleYamlApplyConfirm())
+  const reformatted = `# preserve\nglobal: {api: {secret: "test-secret", listen: '127.0.0.1:9090'}, log-level: info}\n`
+  act(() => result.current.setYamlContent(reformatted))
+  expect(result.current.yamlApplyError).toMatch(/No effective configuration changes/)
+  await act(() => result.current.handleYamlApplyConfirm())
+  expect(fetchMock).not.toHaveBeenCalled()
+
+  const changed = reformatted.replace('info', 'debug')
+  act(() => result.current.setYamlContent(changed))
+  await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))
+  const stale = result.current.handleYamlApplyConfirm
+  act(() => result.current.setYamlContent(reformatted))
+  expect(result.current.yamlApplyError).toMatch(/No effective configuration changes/)
+  await act(() => stale())
+  await act(() => result.current.handleYamlApplyConfirm())
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(fetchMock.mock.calls[0][0]).toContain('/configs/validate')
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).payload).toBe(changed)
+  expect(result.current.yamlContent).toBe(reformatted)
+})
+
 it('revalidates an edited YAML preview and submits only the reviewed bytes with the original ETag', async () => {
   const result = await mountCenter()
-  act(() => result.current.setYamlContent(`${yaml}# v1\n`))
+  act(() => result.current.setYamlContent(`${yaml.replace('info', 'warn')}# v1\n`))
   act(() => result.current.handleHotReload())
   await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))
   const stale = result.current.handleYamlApplyConfirm
-  const final = `${yaml.replace('info', 'debug')}# v2\n`
+  const final = `# v2\nglobal: {api: {listen: 127.0.0.1:9090, secret: 'test-secret'}, log-level: debug}\n`
   act(() => result.current.setYamlContent(final))
   await act(() => stale())
   await waitFor(() => expect(result.current.yamlDialogProps.preflight.state).toBe('ready'))

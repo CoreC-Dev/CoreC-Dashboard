@@ -30,16 +30,18 @@ export function setNestedPath(root: Record<string, unknown>, path: string, value
 
 /**
  * Structural deep-equality for plain JSON-serializable config objects.
- * 键序无关递归深比较（相等时零分配）。
+ * Mapping order is immaterial; sequences retain their type and order.
  */
 function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (a === null || b === null) return false
   if (typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
   const ka = Object.keys(a)
   const kb = Object.keys(b)
   if (ka.length !== kb.length) return false
   for (const k of ka) {
+    if (!Object.hasOwn(b, k)) return false
     if (!deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
       return false
   }

@@ -26,7 +26,7 @@ import {
 import { HttpHeadersEditor } from '@/components/wizard/HttpHeadersEditor'
 import { TopicTemplatePreview } from '@/components/wizard/TopicTemplatePreview'
 import type { EntityEditConfigState } from '@/hooks/useEntityEditConfig'
-import { decodeHeaderRows, headerMap } from '@/lib/httpHeaders'
+import { decodeHeaderRows } from '@/lib/httpHeaders'
 import { isZeroTime } from '@/lib/utils'
 
 export const formatTimestamp = (ts: string, fallback = '—'): string => {
@@ -309,11 +309,16 @@ export const EntityEditConfigCard: React.FC<EntityEditConfigCardProps> = ({
                    replacing the page-local never-clearing status line. */}
               <OperationResult status={edit.statusMsg} context={labels.title} />
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {edit.applyNotice && (
+                  <p role="status" className="flex-1 text-xs text-muted-foreground">
+                    {edit.applyNotice}
+                  </p>
+                )}
                 <Button
                   size="sm"
                   onClick={edit.handleReload}
-                  disabled={edit.isReloading || !headerMap(decodeHeaderRows(edit.values.headers))}
+                  disabled={edit.isReloading || !edit.canApply}
                   className="h-8 text-xs"
                 >
                   {edit.isReloading ? (

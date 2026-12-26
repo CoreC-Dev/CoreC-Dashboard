@@ -75,7 +75,7 @@ function renderAt(path: string, client?: QueryClient) {
     client ??
     new QueryClient({
       defaultOptions: {
-        queries: { retry: false, refetchInterval: false },
+        queries: { retry: false, refetchInterval: false, staleTime: Infinity },
         mutations: { retry: false },
       },
     })
@@ -107,53 +107,61 @@ afterEach(() => {
 })
 
 describe('detail-page quick-edit reload confirmation gate', () => {
-  it('driver detail: reload button opens the shared confirm dialog; PUT only fires after confirm', async () => {
+  it('driver detail: unchanged and reverted values skip review, a real edit preserves the full source', async () => {
+    const yaml = `# retained
+drivers:
+  - name: plc1
+    type: modbus-tcp
+    settings: {host: '192.168.1.100', port: 502} # server
+    tags: [{name: t1, address: "40001", type: float32}]
+transports: []
+`
+    const expected = yaml.replace('192.168.1.100', '10.0.0.99')
+    vi.mocked(api.getConfigsRaw).mockResolvedValueOnce(yaml)
     renderAt('/corec/inst-1/admin/drivers/plc1')
-
-    // Page loaded with the mocked driver.
-    expect((await screen.findAllByText('plc1')).length).toBeGreaterThan(0)
-
-    // Expand the quick-edit card and change the host field.
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Toggle edit configuration section' }))
-    })
-    const hostInput = screen.getByLabelText('Host')
-    expect(hostInput).toBeTruthy()
-    await act(async () => {
-      fireEvent.change(hostInput, { target: { value: '10.0.0.99' } })
-    })
-
-    // The button is now a preview gate, not a direct PUT.
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
-    })
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    const host = await screen.findByDisplayValue('192.168.1.100')
+    const port = screen.getByDisplayValue('502')
+    const preview = screen.getByRole('button', { name: 'Preview & hot-reload' })
+    expect(preview).toBeDisabled()
+    fireEvent.change(port, { target: { value: '503' } })
+    expect(preview).toBeEnabled()
+    fireEvent.change(port, { target: { value: '0502' } })
+    expect(preview).toBeDisabled()
+    fireEvent.click(preview)
+    expect(api.validateConfigs).not.toHaveBeenCalled()
+    expect(api.updateConfigs).not.toHaveBeenCalled()
+    fireEvent.change(host, { target: { value: '10.0.0.99' } })
+    fireEvent.click(preview)
 
     // The SHARED apply dialog opens — with the engine-suspend warning and
     // the YAML diff — and only the read-only check has been sent.
     expect(await screen.findByText('Apply Configuration Changes')).toBeTruthy()
     expect(screen.getByText(/pauses data collection/)).toBeTruthy()
-    expect(api.validateConfigs).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining('10.0.0.99'),
-      undefined,
-    )
+    expect(api.validateConfigs).toHaveBeenCalledExactlyOnceWith(expected, undefined)
     expect(api.updateConfigs).not.toHaveBeenCalled()
 
     // Diff shows the edited value on the "after" side.
     expect(screen.getAllByText(/10\.0\.0\.99/).length).toBeGreaterThan(0)
 
     // Explicit confirm → exactly one PUT with the merged full config.
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm & hot-reload' }))
-    })
-
-    await waitFor(() => expect(api.updateConfigs).toHaveBeenCalledTimes(1))
-    const payload = vi.mocked(api.updateConfigs).mock.calls[0][0].payload
-    expect(payload).toContain('10.0.0.99')
-    expect(payload).toContain('plc1')
+    const confirm = screen.getByRole('button', { name: 'Confirm & hot-reload' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(api.updateConfigs).toHaveBeenCalledExactlyOnceWith({
+        payload: expected,
+        ifMatch: undefined,
+      }),
+    )
 
     // Dialog closes on success; the card shows the success status.
     await waitFor(() => expect(screen.queryByText('Apply Configuration Changes')).toBeNull())
     expect(await screen.findByText('Config applied and hot-reloaded.')).toBeTruthy()
+    expect(preview).toBeDisabled()
+    expect(api.validateConfigs).toHaveBeenCalledTimes(1)
   })
 
   it('pins the edited entity and full-document version, then disables retry and shows the conflict diff', async () => {
@@ -200,16 +208,42 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     expect(vi.mocked(api.updateConfigs).mock.calls[0][0].payload).toContain('10.0.0.99')
   })
 
-  it('does not turn an invalid server document into a partial entity PUT', async () => {
+  it('blocks unsafe patches of invalid server YAML before preflight or PUT', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
     vi.mocked(api.getConfigsRaw).mockResolvedValueOnce('drivers: [')
     renderAt('/corec/inst-1/admin/drivers/plc1', qc)
     fireEvent.click(
       await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm & hot-reload' }))
-    expect((await screen.findByRole('alert')).textContent).toMatch(/not been loaded/)
+    const preview = screen.getByRole('button', { name: 'Preview & hot-reload' })
+    expect(preview).toBeDisabled()
+    expect(screen.getByRole('status').textContent).toMatch(
+      /could not be applied without risking unrelated YAML changes/,
+    )
+    expect(api.validateConfigs).not.toHaveBeenCalled()
+    expect(api.updateConfigs).not.toHaveBeenCalled()
+  })
+
+  it('blocks edits that would also modify a YAML alias outside the driver', async () => {
+    vi.mocked(api.getConfigsRaw).mockResolvedValueOnce(`drivers:
+  - name: plc1
+    type: modbus-tcp
+    settings: &shared {host: 192.168.1.100, port: 502}
+other: *shared
+`)
+    renderAt('/corec/inst-1/admin/drivers/plc1')
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    const host = await screen.findByDisplayValue('192.168.1.100')
+    fireEvent.change(host, { target: { value: '10.0.0.99' } })
+    const preview = screen.getByRole('button', { name: 'Preview & hot-reload' })
+    fireEvent.click(preview)
+    expect(screen.getByText(/risking unrelated YAML changes/)).toBeVisible()
+    expect(host).toHaveValue('10.0.0.99')
+    expect(preview).toBeDisabled()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(api.validateConfigs).not.toHaveBeenCalled()
     expect(api.updateConfigs).not.toHaveBeenCalled()
   })
 
@@ -217,18 +251,16 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     vi.mocked(api.updateConfigs).mockRejectedValueOnce(new Error('engine busy'))
     renderAt('/corec/inst-1/admin/drivers/plc1')
 
-    expect((await screen.findAllByText('plc1')).length).toBeGreaterThan(0)
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Toggle edit configuration section' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+    fireEvent.change(await screen.findByDisplayValue('192.168.1.100'), {
+      target: { value: '192.168.1.101' },
     })
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
-    })
-    expect(await screen.findByText('Apply Configuration Changes')).toBeTruthy()
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm & hot-reload' }))
-    })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
+    const confirm = await screen.findByRole('button', { name: 'Confirm & hot-reload' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    fireEvent.click(confirm)
 
     // The dialog stays open and surfaces the server error in place.
     expect(await screen.findByText(/Check the server state before trying again:/)).toBeTruthy()
@@ -236,6 +268,79 @@ describe('detail-page quick-edit reload confirmation gate', () => {
     expect(screen.queryByText('Apply Configuration Changes')).toBeTruthy()
 
     await waitFor(() => expect(api.updateConfigs).toHaveBeenCalledTimes(1))
+  })
+
+  it('Scenario 3: skips unchanged and reverted HTTP settings, then checks and submits only the exact flow YAML edit', async () => {
+    const yaml = `# Scenario 3
+global: {api: {secret: admin-secret}}
+drivers: []
+transports:
+  - name: from-gateway
+    type: http
+    settings:
+      url: "http://localhost:9999/unused"
+      webhook-addr: 0.0.0.0:9091
+      webhook-secret: "\${GATEWAY_SECRET}"
+      webhook-path: '/ingest' # keep this comment
+      parser: { type: default }
+  - {name: to-cloud, type: mqtt, settings: {broker: "tcp://broker.local:1883", qos: 1, retained: false}}
+rules: [{name: forward-all, match: ALL, action: forward, targets: [to-cloud]}]
+`.replaceAll('\n', '\r\n')
+    const expected = yaml.replace('/ingest', '/events')
+    vi.mocked(api.getConfigsRaw).mockImplementationOnce(async (onVersion) => {
+      onVersion?.('"scenario3"')
+      return yaml
+    })
+    vi.mocked(api.getTransport).mockResolvedValueOnce({
+      name: 'from-gateway',
+      type: 'http',
+      state: 2,
+      published: 0,
+      failed: 0,
+      received: 0,
+      last_publish: '0001-01-01T00:00:00Z',
+      queue_size: 0,
+      dropped_commands: 0,
+    })
+    renderAt('/corec/inst-1/admin/transports/from-gateway')
+
+    expect((await screen.findAllByText('from-gateway')).length).toBeGreaterThan(0)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Toggle edit configuration section' }),
+    )
+
+    const path = await screen.findByDisplayValue('/ingest')
+    const preview = screen.getByRole('button', { name: 'Preview & hot-reload' })
+    expect(preview).toBeDisabled()
+    fireEvent.click(preview)
+    fireEvent.change(path, { target: { value: '/another' } })
+    expect(preview).toBeEnabled()
+    fireEvent.change(path, { target: { value: '/ingest' } })
+    expect(preview).toBeDisabled()
+    expect(screen.getByText(/No effective configuration changes/)).toHaveAttribute('role', 'status')
+    fireEvent.click(preview)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(api.validateConfigs).not.toHaveBeenCalled()
+    expect(api.updateConfigs).not.toHaveBeenCalled()
+
+    fireEvent.change(path, { target: { value: '/events' } })
+    expect(api.validateConfigs).not.toHaveBeenCalled()
+    fireEvent.click(preview)
+    const confirm = await screen.findByRole('button', { name: 'Confirm & hot-reload' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(api.validateConfigs).toHaveBeenCalledExactlyOnceWith(expected, '"scenario3"')
+    expect(api.updateConfigs).not.toHaveBeenCalled()
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).not.toHaveTextContent(/GATEWAY_SECRET|admin-secret/)
+    expect(dialog).toHaveTextContent('parser: { type: default }')
+    expect(dialog).toHaveTextContent("webhook-path: '/events' # keep this comment")
+    fireEvent.click(confirm)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(api.updateConfigs).toHaveBeenCalledExactlyOnceWith({
+      payload: expected,
+      ifMatch: '"scenario3"',
+    })
+    expect(api.validateConfigs).toHaveBeenCalledTimes(1)
   })
 
   it('transport detail: reload goes through the same gate and cancel sends nothing', async () => {
@@ -247,6 +352,9 @@ describe('detail-page quick-edit reload confirmation gate', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Toggle edit configuration section' }))
     })
     expect(screen.getByLabelText('Broker URL')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Broker URL'), {
+      target: { value: 'tcp://changed-broker.local:1883' },
+    })
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Preview & hot-reload' }))
