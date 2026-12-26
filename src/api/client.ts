@@ -1,4 +1,4 @@
-import { getActiveConnection } from '@/api/activeConnection'
+import { type ActiveConnection, getActiveConnection } from '@/api/activeConnection'
 import { resolveProxyMode } from '@/api/proxyMode'
 
 export class ApiError extends Error {
@@ -28,6 +28,15 @@ export function extractApiError(body: string, fallback: string): string {
     // body is not JSON
   }
   return body.slice(0, 200) || fallback
+}
+
+/** Observe unauthorized responses even for requests outside React Query. */
+let onUnauthorized: (() => void) | undefined
+export function observeUnauthorized(handler: () => void): () => void {
+  onUnauthorized = handler
+  return () => {
+    if (onUnauthorized === handler) onUnauthorized = undefined
+  }
 }
 
 /** Default request timeout — prevents hung CoreC from piling up in-flight calls. */
@@ -70,6 +79,18 @@ export async function apiRequest<T = unknown>(
     throw new ApiError(0, 'No active CoreC instance — navigate to /corec/:id/* first')
   }
 
+  return apiRequestFor<T>(conn, path, options)
+}
+
+/** Pinned connection for probes. Never change the active session to test a target. */
+export async function apiRequestFor<T = unknown>(
+  conn: Omit<ActiveConnection, 'instanceId'>,
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<T> {
+  // Capture the session at dispatch: an in-flight 401 still revokes access
+  // during a transient disconnect, but must not lock a subsequent session.
+  const observer = conn === getActiveConnection() ? onUnauthorized : undefined
   const cleanBase = conn.baseUrl.trim().replace(/\/+$/, '')
   const cleanPath = path.startsWith('/') ? path : `/${path}`
   const proxyMode = resolveProxyMode(conn.useProxy)
@@ -117,6 +138,9 @@ export async function apiRequest<T = unknown>(
     })
 
     if (!res.ok) {
+      if ((res.status === 401 || res.status === 403) && observer === onUnauthorized) {
+        observer?.()
+      }
       const errorText = await res.text().catch(() => '')
       throw new ApiError(
         res.status,

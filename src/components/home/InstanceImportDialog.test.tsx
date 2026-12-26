@@ -23,7 +23,7 @@ function renderDialog(onOpenChange = vi.fn()) {
 }
 
 function paste(payload: string): void {
-  fireEvent.change(dialogScope().getByLabelText(t('instances.importTitle')), {
+  fireEvent.change(dialogScope().getByLabelText(t('instances.importOrPaste')), {
     target: { value: payload },
   })
 }
@@ -53,7 +53,7 @@ describe('InstanceImportDialog shared affordances', () => {
     expect(screen.getByText(t('instances.importDrop'))).toBeInTheDocument()
     expect(screen.getByText(t('instances.importBrowse'))).toBeInTheDocument()
     // …and the paste path is still there for copied JSON.
-    expect(dialogScope().getByLabelText(t('instances.importTitle'))).toBeInTheDocument()
+    expect(dialogScope().getByLabelText(t('instances.importOrPaste'))).toBeInTheDocument()
     expect(screen.getByText(t('instances.importOrPaste'))).toBeInTheDocument()
   })
 
@@ -66,7 +66,7 @@ describe('InstanceImportDialog shared affordances', () => {
     fireEvent.drop(dropZone as HTMLElement, { dataTransfer: { files: [file] } })
 
     await waitFor(() => {
-      expect(dialogScope().getByLabelText(t('instances.importTitle'))).toHaveValue(validItemsJson)
+      expect(dialogScope().getByLabelText(t('instances.importOrPaste'))).toHaveValue(validItemsJson)
     })
   })
 })
@@ -138,6 +138,6 @@ describe('InstanceImportDialog outcome classification', () => {
   it('starts every open as a fresh session — no stale payload or verdict', () => {
     const { rerender } = render(<InstanceImportDialog open={false} onOpenChange={() => {}} />)
     rerender(<InstanceImportDialog open onOpenChange={() => {}} />)
-    expect(dialogScope().getByLabelText(t('instances.importTitle'))).toHaveValue('')
+    expect(dialogScope().getByLabelText(t('instances.importOrPaste'))).toHaveValue('')
   })
 })

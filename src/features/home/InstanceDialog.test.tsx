@@ -2,10 +2,7 @@
 //
 // InstanceDialog form validation.
 //
-// The zod schema (`instanceSchema`) is module-private in InstanceDialog.tsx, so
-// the schema rules (name required, baseUrl must be http/https, secret >= 8) are
-// exercised through the rendered react-hook-form + zodResolver form rather than
-// imported directly.
+// Tests exercise the rendered form and the actual pinned probe requests.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InstanceDialog } from '@/features/home/InstanceDialog'
@@ -27,13 +24,10 @@ function renderDialog() {
   return { onSubmit, onOpenChange }
 }
 
-// Field locators. Placeholders are used because they are unique per field and
-// avoid relying on label/id association (the secret field's FormControl Slot
-// wraps a wrapper <div>, so its id lands on the div rather than the input).
 const nameInput = () => screen.getByPlaceholderText(t('instances.namePlaceholder'))
-const baseUrlInput = () => screen.getByPlaceholderText('http://127.0.0.1:9090')
-const secretInput = () => screen.getByPlaceholderText('********')
-const submitButton = () => screen.getByRole('button', { name: t('instances.add') })
+const baseUrlInput = () => screen.getByLabelText(t('instances.serverUrl'))
+const secretInput = () => screen.getByLabelText(t('instances.secretToken'))
+const submitButton = () => screen.getByRole('button', { name: t('instances.connectAdd') })
 
 async function typeIn(element: HTMLElement, value: string) {
   await act(async () => {
@@ -49,12 +43,18 @@ async function submit() {
 
 // Suite timeout raised above the 5s default for heavy render load.
 describe('InstanceDialog form validation', { timeout: 15_000 }, () => {
-  it('shows an error when name is empty on submit', async () => {
+  it('requires only URL and key and describes the actual secret input with unique IDs', async () => {
     renderDialog()
     await submit()
-    await waitFor(() => {
-      expect(screen.getByText(t('instances.nameRequired'))).toBeInTheDocument()
-    })
+    expect(screen.queryByText(t('instances.nameRequired'))).not.toBeInTheDocument()
+    const key = secretInput()
+    expect(key).toHaveAttribute('aria-invalid', 'true')
+    expect(key).toHaveAccessibleDescription(expect.stringContaining(t('instances.secretMin')))
+    const ids = [...document.querySelectorAll('[id]')].map((node) => node.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(screen.getByLabelText(t('instances.proxyMode')).closest('details')).not.toHaveAttribute(
+      'open',
+    )
   })
 
   it('shows an error when baseUrl is not an http/https URL', async () => {
@@ -79,11 +79,11 @@ describe('InstanceDialog form validation', { timeout: 15_000 }, () => {
     // baseUrl defaults to DEFAULT_COREC_URL (http://127.0.0.1:9090) which is valid.
     await typeIn(nameInput(), 'Test Instance')
     await typeIn(secretInput(), 'secret123')
-    await submit()
-    await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t('instances.saveLater') }))
     })
     expect(onSubmit).toHaveBeenCalledWith({
+      connectLater: true,
       name: 'Test Instance',
       baseUrl: 'http://127.0.0.1:9090',
       secret: 'secret123',
@@ -97,10 +97,8 @@ describe('InstanceDialog form validation', { timeout: 15_000 }, () => {
   it('blocks submit when input is invalid', async () => {
     const { onSubmit } = renderDialog()
     await submit()
-    // Validation ran and surfaced the name error, confirming the submit was
-    // attempted and rejected — onSubmit must not have fired.
     await waitFor(() => {
-      expect(screen.getByText(t('instances.nameRequired'))).toBeInTheDocument()
+      expect(screen.getByText(t('instances.secretMin'))).toBeInTheDocument()
     })
     expect(onSubmit).not.toHaveBeenCalled()
   })
@@ -214,11 +212,10 @@ describe('InstanceDialog — test connection', { timeout: 15_000 }, () => {
       expect(screen.getByText(t('instances.probeUnauthorized'))).toBeInTheDocument()
     })
 
-    // The verdict is informational — submit still works.
-    await submit()
-    await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t('instances.saveLater') }))
     })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('invalidates a stale verdict when the connection fields change', async () => {
@@ -244,6 +241,7 @@ describe('InstanceDialog — test connection', { timeout: 15_000 }, () => {
 describe('InstanceDialog — localized color swatch labels', { timeout: 15_000 }, () => {
   it('labels every color swatch with the translated color name', () => {
     renderDialog()
+    fireEvent.click(screen.getByText(/.+/, { selector: 'summary' }))
 
     for (const key of [
       'instances.colorDefault',

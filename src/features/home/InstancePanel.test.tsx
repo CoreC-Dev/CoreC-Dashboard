@@ -43,7 +43,7 @@ vi.hoisted(() => {
   })
 })
 
-// Mock fetch — the panel probe hits 5 endpoints per instance.
+// Mock the transport boundary for both onboarding and background probes.
 const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
 globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch
 
@@ -139,12 +139,11 @@ describe('InstancePanel — immediate probe after save', { timeout: 15_000 }, ()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: t('instances.addNew') }))
     })
-    await submitDialog(t('instances.add'))
+    await submitDialog(t('instances.connectAdd'))
 
-    // The save triggered an immediate probe: 5 endpoint requests fired
-    // without any timer advance (the 15s cycle would not have run yet)…
+    // The dialog's verified result is reused by the card without a second probe.
     await waitFor(() => {
-      expect(mockFetch).toHaveBeenCalledTimes(5)
+      expect(mockFetch).toHaveBeenCalledTimes(3)
     })
     // …and the result landed on the new instance (probe completed).
     await waitFor(() => {
@@ -163,9 +162,9 @@ describe('InstancePanel — immediate probe after save', { timeout: 15_000 }, ()
         <InstancePanel />
       </MemoryRouter>,
     )
-    // The homepage mount probe runs for the seeded instance first.
+    // Home only checks the API and readiness.
     await waitFor(() => {
-      expect(mockFetch).toHaveBeenCalledTimes(5)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
     })
 
     // Open the edit dialog via the card's pencil button.
@@ -174,9 +173,9 @@ describe('InstancePanel — immediate probe after save', { timeout: 15_000 }, ()
     })
     await submitDialog(t('common.save'))
 
-    // The edit save fired a fresh immediate probe (5 more requests)…
+    // The edit also requests optional version information.
     await waitFor(() => {
-      expect(mockFetch).toHaveBeenCalledTimes(10)
+      expect(mockFetch).toHaveBeenCalledTimes(5)
     })
     // …and the updated instance keeps a fresh connected stamp.
     const state = useInstanceStore.getState()
@@ -358,7 +357,7 @@ describe('InstancePanel — storage failure banner', () => {
 })
 
 describe('InstancePanel — help links', () => {
-  const HELP_URL = 'https://github.com/CoreC-Dev/CoreC-Dashboard'
+  const HELP_URL = 'https://github.com/CoreC-Dev/CoreC/blob/main/docs/guide/quickstart.md'
 
   it('exposes an outbound help button in the header', () => {
     render(
@@ -472,7 +471,7 @@ describe('InstancePanel — language toggle', () => {
     )
 
     const expectedName = t('common.switchToLanguage', { language: 'English' })
-    const toggle = screen.getByRole('button', { name: expectedName })
+    const toggle = screen.getByRole('button', { name: `EN · ${expectedName}` })
     // The visible label is the target language code, not the current one.
     expect(toggle).toHaveTextContent('EN')
     expect(toggle).toHaveAttribute('title', expectedName)
@@ -483,7 +482,9 @@ describe('InstancePanel — language toggle', () => {
     // The UI flipped to English: the toggle now offers 中文.
     const afterSwitchName = t('common.switchToLanguage', { language: '中文' })
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: afterSwitchName })).toHaveTextContent('中')
+      expect(screen.getByRole('button', { name: `中 · ${afterSwitchName}` })).toHaveTextContent(
+        '中',
+      )
     })
     expect(i18n.language).toBe('en')
   })

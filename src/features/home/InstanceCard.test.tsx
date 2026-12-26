@@ -15,8 +15,7 @@ configure({ asyncUtilTimeout: 4000 })
 
 const t = i18n.t.bind(i18n)
 
-// Mock fetch — needed by the retry test (probeOneInstance hits the
-// five probe endpoints). Healthy by default.
+// Mock fetch for the retry probe.
 const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
 globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch
 
@@ -172,16 +171,18 @@ describe('InstanceCard error-state retry', { timeout: 15_000 }, () => {
 
     fireEvent.click(retry)
 
-    // The retry re-probes (five endpoint requests) instead of navigating…
+    // Retry without navigating.
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalled()
     })
-    // …and the fresh verdict lands in the store: error cleared, connection
-    // stamped, version recorded.
+    // The fresh verdict lands in the store.
     await waitFor(() => {
       expect(useInstanceStore.getState().probeErrors['inst-1']).toBeNull()
     })
-    expect(useInstanceStore.getState().instances[0]?.lastKnownInfo?.version).toBe('1.2.3')
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+      '/corec-proxy/stats',
+      '/corec-proxy/healthz/ready',
+    ])
     expect(useInstanceStore.getState().instances[0]?.lastConnectedAt).toBeTruthy()
     // With the error cleared, the card leaves the error state — the retry
     // affordance (only rendered for status==='error') is gone.

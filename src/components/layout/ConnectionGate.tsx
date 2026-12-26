@@ -13,14 +13,24 @@
  * The failure screen carries the instance name, a retry, "edit this
  * instance" (homepage edit dialog via?edit=), and "back to instances".
  */
-import type React from 'react'
+import { useId, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
+import { usePageLabel } from '@/components/layout/RouteIdentity'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useConnection } from '@/contexts/ConnectionContext'
 
-// Minimal Suspense-style loading state, mirroring App.tsx's LoadingFallback.
+function GateScope() {
+  const { instance } = useConnection()
+  const page = usePageLabel()
+  return instance ? (
+    <p className="text-sm [overflow-wrap:anywhere]">
+      <bdi>{instance.name}</bdi> · {page}
+    </p>
+  ) : null
+}
+
 const GateLoading: React.FC = () => {
   const { t } = useTranslation()
   return (
@@ -29,15 +39,80 @@ const GateLoading: React.FC = () => {
       role="status"
       aria-label={t('common.loading')}
     >
+      <GateScope />
       <Skeleton className="h-4 w-40" />
       <Skeleton className="h-3 w-28" />
     </div>
   )
 }
 
+function StaleNotice({ at }: { at: string }) {
+  const { t } = useTranslation()
+  const { reconnect, error, isConnecting } = useConnection()
+  const title = useId()
+  const notice = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = notice.current
+    if (!dialog) return
+    // The top layer also blocks dialogs and menus portalled outside the shell.
+    // Capture shortcuts before global hotkeys or a portal's event handlers run.
+    function guard(event: Event) {
+      if (event.target instanceof Node && dialog?.contains(event.target)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    const events = ['click', 'pointerdown', 'keydown', 'submit']
+    for (const type of events) window.addEventListener(type, guard, true)
+    if (dialog.showModal) dialog.showModal()
+    else dialog.open = true
+    return () => {
+      for (const type of events) window.removeEventListener(type, guard, true)
+      dialog.close?.()
+    }
+  }, [])
+  return (
+    <dialog
+      ref={notice}
+      aria-labelledby={title}
+      onCancel={(e) => e.preventDefault()}
+      className="fixed inset-0 m-auto max-w-[min(28rem,90vw)] rounded-xl border border-border bg-card p-5 text-foreground shadow-lg backdrop:bg-background/30 pointer-events-auto"
+    >
+      <GateScope />
+      <h2 id={title} className="font-semibold">
+        {t('connection.staleTitle')}
+      </h2>
+      <p className="my-2 text-sm">
+        {t('connection.staleWork', { time: new Date(at).toLocaleString() })}
+      </p>
+      <p role="status" className="text-sm">
+        {isConnecting ? t('common.connecting') : error}
+      </p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button type="button" disabled={isConnecting} onClick={reconnect}>
+          {t('common.retry')}
+        </Button>
+        <Button type="button" variant="outline" asChild>
+          <Link to="/">{t('connection.backToInstances')}</Link>
+        </Button>
+      </div>
+    </dialog>
+  )
+}
+
 export const ConnectionGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useTranslation()
-  const { instance, isConnecting, isConnected, error, reconnect } = useConnection()
+  const { instance, isConnecting, isConnected, error, reconnect, lastVerifiedAt } = useConnection()
+
+  if (instance && (isConnected || lastVerifiedAt)) {
+    return (
+      <>
+        <div className="contents" inert={!isConnected}>
+          {children}
+        </div>
+        {!isConnected && lastVerifiedAt && <StaleNotice at={lastVerifiedAt} />}
+      </>
+    )
+  }
 
   if (isConnecting && !isConnected) {
     return <GateLoading />
@@ -83,5 +158,5 @@ export const ConnectionGate: React.FC<{ children: React.ReactNode }> = ({ childr
     )
   }
 
-  return <>{children}</>
+  return <GateLoading />
 }

@@ -1,122 +1,124 @@
-import { ArrowDown, Zap } from 'lucide-react'
-import { memo, useMemo } from 'react'
+import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
+import { isUnauthorized } from '@/api/connectionProbe'
+import { getPointCount, getRuleSummary } from '@/api/endpoints/homeTopology'
+import { Button } from '@/components/ui/button'
 import { deriveTopologyView } from '@/features/home/instanceTopology'
 import { ConnStateLabel } from '@/lib/constants'
+import { instancePaths } from '@/lib/instancePaths'
+import { useInstanceStore } from '@/stores/instanceStore'
 import type { CoreCInstance } from '@/types/models'
 
-type InstanceStats = NonNullable<NonNullable<CoreCInstance['lastKnownInfo']>['stats']>
+type Details = {
+  points?: Awaited<ReturnType<typeof getPointCount>>
+  rules?: Awaited<ReturnType<typeof getRuleSummary>>
+  time: string
+}
 
-/**
- * The inputs → rules → outputs flow rendered from the last known stats.
- * Pure presentation, memoized on the stats snapshot. Renders nothing when
- * the stats carry no topology.
- */
-export const InstanceCardTopology = memo(function InstanceCardTopology({
-  stats,
-}: {
-  stats: InstanceStats | undefined
-}) {
-  const { allInputs, allOutputs, ruleList, hasTopology } = useMemo(
-    () => deriveTopologyView(stats),
-    [stats],
-  )
-
-  if (!hasTopology) return null
-
+/** Snapshots are transient and loaded once per expansion, never on a timer. */
+export function InstanceCardTopology({ instance }: { instance: CoreCInstance }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
   return (
-    <div className="space-y-1.5">
-      {allInputs.length > 0 && (
-        <div className="rounded-lg bg-muted/30 px-2.5 py-2 space-y-1.5">
-          {allInputs.map((item) => (
-            <div key={`in-${item.name}`} className="text-xs space-y-0.5">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${ConnStateLabel[item.state]?.dotColor ?? 'bg-status-idle'}`}
-                />
-                <span className="font-mono break-words">{item.name}</span>
-                <span className="ml-auto shrink-0 text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
-                  {item.type}
-                </span>
-              </div>
-              {item.conn && (
-                <div className="pl-4 text-muted-foreground/60 font-mono break-all text-xs">
-                  {item.conn}
-                </div>
-              )}
-              {item.detail && (
-                <div
-                  className={`pl-4 text-xs ${item.detail.includes('err') ? 'text-status-error' : 'text-muted-foreground/70'}`}
-                >
-                  {item.detail}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer py-2 text-sm font-medium">
+        {t('instanceCard.topology')}
+      </summary>
+      {open && <TopologySnapshot instance={instance} />}
+    </details>
+  )
+}
 
-      {allInputs.length > 0 && ruleList.length > 0 && (
-        <div className="flex justify-center">
-          <ArrowDown className="w-3.5 h-3.5 text-muted-foreground/50" />
-        </div>
-      )}
+function TopologySnapshot({ instance }: { instance: CoreCInstance }) {
+  const { t } = useTranslation()
+  const [snapshot, setSnapshot] = useState<Details>()
+  const [refresh, setRefresh] = useState(0)
+  const { id, secret, baseUrl, useProxy } = instance
+  const { allInputs, allOutputs } = deriveTopologyView(instance.lastKnownInfo?.stats)
 
-      {ruleList.length > 0 && (
-        <div className="rounded-lg bg-muted/30 px-2.5 py-2 space-y-1.5">
-          {ruleList.map((rule) => (
-            <div key={rule.name} className="text-xs space-y-0.5">
-              <div className="flex items-center gap-1.5">
-                <Zap
-                  className={`w-3.5 h-3.5 shrink-0 ${rule.disabled ? 'text-muted-foreground/40' : 'text-status-warning'}`}
-                />
-                <span
-                  className={`font-mono break-words ${rule.disabled ? 'line-through text-muted-foreground/50' : ''}`}
-                >
-                  {rule.name}
-                </span>
-              </div>
-              <div className="pl-4 text-muted-foreground/70 text-xs break-all">
-                {rule.match} → {rule.action} → {rule.target}
-                {rule.hit_count > 0 && (
-                  <span className="ml-1 text-muted-foreground/50">· {rule.hit_count} hits</span>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit snapshot refresh
+  useEffect(() => {
+    const target = { baseUrl, secret, useProxy }
+    const ctrl = new AbortController()
+    const timeout = setTimeout(() => ctrl.abort(), 8000)
+    let current = true
+    const failed = (error: unknown) => {
+      if (current && isUnauthorized(error)) {
+        const saved = useInstanceStore.getState().getInstance(id)
+        if (saved?.baseUrl === baseUrl && saved.secret === secret && saved.useProxy === useProxy) {
+          useInstanceStore.getState().setProbeResult(id, false, undefined, 'unauthorized')
+          ctrl.abort()
+        }
+      }
+      return undefined
+    }
+    Promise.all([
+      getPointCount(target, ctrl.signal).catch(failed),
+      getRuleSummary(target, ctrl.signal).catch(failed),
+    ]).then(([points, rules]) => {
+      clearTimeout(timeout)
+      if (current) setSnapshot({ points, rules, time: new Date().toLocaleTimeString() })
+    })
+    return () => {
+      current = false
+      clearTimeout(timeout)
+      ctrl.abort()
+    }
+  }, [id, secret, baseUrl, useProxy, refresh])
 
-      {ruleList.length > 0 && allOutputs.length > 0 && (
-        <div className="flex justify-center">
-          <ArrowDown className="w-3.5 h-3.5 text-muted-foreground/50" />
-        </div>
+  if (!snapshot) return <p role="status">{t('common.loading')}</p>
+  const paths = instancePaths(id)
+  const { points, rules, time } = snapshot
+  const rows = [
+    ...allInputs,
+    ...allOutputs.filter(
+      (item) => !allInputs.some((input) => !input.isDriver && item.name === input.name),
+    ),
+  ]
+  return (
+    <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
+      <p role="status">
+        {points
+          ? t(points.complete ? 'instanceCard.points' : 'instanceCard.partialPoints', {
+              count: points.count,
+            })
+          : t('instanceCard.pointsUnknown')}
+      </p>
+      <ul className="space-y-1">
+        {rows.map((item) => (
+          <li key={`${item.isDriver}-${item.name}`} className="rounded-lg bg-muted/40 p-2">
+            <strong>{item.name}</strong> · {item.type} ·{' '}
+            {t(ConnStateLabel[item.state]?.key ?? 'common.unknown')}
+          </li>
+        ))}
+        {rules?.map((rule) => (
+          <li key={`rule-${rule.name}`} className="rounded-lg bg-muted/40 p-2">
+            <strong>{rule.name}</strong> · {rule.action} ·{' '}
+            {rule.disabled ? t('common.disabled') : `${t('common.hits')}: ${rule.hit_count}`}
+          </li>
+        ))}
+      </ul>
+      {!rules && <p>{t('instanceCard.rulesUnknown')}</p>}
+      {paths && (
+        <Link className="inline-block py-1 underline underline-offset-4" to={paths.topology}>
+          {t('topology.title')}
+        </Link>
       )}
-
-      {allOutputs.length > 0 && (
-        <div className="rounded-lg bg-muted/30 px-2.5 py-2 space-y-1.5">
-          {allOutputs.map((item) => (
-            <div key={`out-${item.name}`} className="text-xs space-y-0.5">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${ConnStateLabel[item.state]?.dotColor ?? 'bg-status-idle'}`}
-                />
-                <span className="font-mono break-words">{item.name}</span>
-                <span className="ml-auto shrink-0 text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
-                  {item.type}
-                </span>
-              </div>
-              {item.conn && (
-                <div className="pl-4 text-muted-foreground/60 font-mono break-all text-xs">
-                  {item.conn}
-                </div>
-              )}
-              {item.detail && (
-                <div className="pl-4 text-xs text-muted-foreground/70">{item.detail}</div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">{time}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setSnapshot(undefined)
+            setRefresh((v) => v + 1)
+          }}
+        >
+          {t('common.refresh')}
+        </Button>
+      </div>
     </div>
   )
-})
+}

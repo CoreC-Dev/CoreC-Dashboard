@@ -72,7 +72,7 @@ function mockProbe({ stats, info }: { stats?: Response | Error; info?: Response 
   const statsOutcome = stats ?? jsonRes({ drivers: 0 })
   const infoOutcome = info ?? defaultInfo()
   const respond = (outcome: Response | Error) =>
-    outcome instanceof Error ? Promise.reject(outcome) : Promise.resolve(outcome)
+    outcome instanceof Error ? Promise.reject(outcome) : Promise.resolve(outcome.clone())
   mockFetch.mockImplementation((url: string) =>
     url === STATS_URL ? respond(statsOutcome) : respond(infoOutcome),
   )
@@ -233,9 +233,8 @@ describe('ConnectionProvider', () => {
       expect(isConnected()).toBe('true')
     })
     expect(errorText()).toBe('')
-    // GET / is best-effort enrichment — failure keeps the connection healthy
-    // and retains the last known info already cached for the instance.
-    expect(useInstanceStore.getState().instances[0]?.lastKnownInfo).toEqual(cachedInfo)
+    // A failed optional lookup does not certify a cached version.
+    expect(useInstanceStore.getState().instances[0]?.lastKnownInfo?.version).toBeUndefined()
   })
 
   it('missing instance reports the localized not-found error', async () => {
@@ -341,9 +340,9 @@ describe('ConnectionProvider — global 401 interception', () => {
     setInstances([instance])
     // First probe → 401 (bad key); the next probe succeeds (fixed key).
     mockFetch.mockImplementationOnce(() => Promise.resolve(jsonRes({ error: 'unauthorized' }, 401)))
-    mockFetch.mockImplementation(() =>
+    mockFetch.mockImplementation((url) =>
       Promise.resolve(
-        jsonRes({ name: 'test', version: 'dev', status: 'ok', time: '0', uptime: '0s' }),
+        url === STATS_URL ? jsonRes({ status: 'running', drivers: 1 }) : defaultInfo(),
       ),
     )
 

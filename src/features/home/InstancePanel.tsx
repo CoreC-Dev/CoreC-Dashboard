@@ -24,15 +24,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { InstanceCard } from '@/features/home/InstanceCard'
-import { InstanceDialog } from '@/features/home/InstanceDialog'
-import { probeOneInstance, useHomepageProbe } from '@/features/home/useHomepageProbe'
+import { InstanceDialog, type InstanceDialogProps } from '@/features/home/InstanceDialog'
+import { useHomepageProbe } from '@/features/home/useHomepageProbe'
 import i18n, { setLocale } from '@/i18n'
 import { useInstanceStore } from '@/stores/instanceStore'
 import { THEME_I18N_KEYS, THEME_VARIANTS, useThemeStore } from '@/stores/themeStore'
 import type { CoreCInstance } from '@/types/models'
 
 /** Link target for the header help button and the empty-state hint. */
-const HELP_URL = 'https://github.com/CoreC-Dev/CoreC-Dashboard'
+const HELP_URL = 'https://github.com/CoreC-Dev/CoreC/blob/main/docs/guide/quickstart.md'
 
 export const InstancePanel: React.FC = () => {
   const { t } = useTranslation()
@@ -75,15 +75,7 @@ export const InstancePanel: React.FC = () => {
     setSearchParams({}, { replace: true })
   }, [searchParams, instances, handleEdit, setSearchParams])
 
-  const handleSubmit = (data: {
-    name: string
-    baseUrl: string
-    secret: string
-    useProxy?: 'auto' | 'proxy' | 'direct'
-    color?: string
-    notes?: string
-    tags?: string[]
-  }) => {
+  const handleSubmit: InstanceDialogProps['onSubmit'] = (data, verified) => {
     let targetId: string
     if (editingInstance) {
       updateInstance(editingInstance.id, data)
@@ -91,9 +83,7 @@ export const InstancePanel: React.FC = () => {
     } else {
       targetId = addInstance(data)
     }
-    // Probe immediately — the card must not sit on a stale grey/red
-    // state for up to 15s after the operator saved a new or fixed config.
-    void probeOneInstance(targetId)
+    if (verified) useInstanceStore.getState().setProbeResult(targetId, true, verified)
   }
 
   const handleExport = () => {
@@ -122,11 +112,11 @@ export const InstancePanel: React.FC = () => {
         />
       </div>
 
-      <header className="h-14 border-b border-border bg-card/80 backdrop-blur-md px-4 flex items-center justify-between sticky top-0 z-30">
+      <header className="min-h-14 py-1 border-b border-border bg-card/80 backdrop-blur-md px-4 flex flex-wrap items-center justify-between sticky top-0 z-30">
         <div className="flex items-center space-x-2.5">
           <img src="/logo-animated.svg" alt="CoreC" className="w-8 h-8 shrink-0" />
           <span className="font-extrabold text-lg tracking-tight">CoreC</span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
+          <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">
             Dashboard
           </span>
         </div>
@@ -177,7 +167,7 @@ export const InstancePanel: React.FC = () => {
             size="sm"
             onClick={toggleLanguage}
             title={languageToggleTitle}
-            aria-label={languageToggleTitle}
+            aria-label={`${languageToggleLabel} · ${languageToggleTitle}`}
             className="h-8 px-2 text-xs font-mono text-muted-foreground hover:text-foreground"
           >
             {languageToggleLabel}
@@ -233,7 +223,7 @@ export const InstancePanel: React.FC = () => {
             >
               {t('instances.emptyHelpHint')}
             </a>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap justify-center items-center gap-3">
               <Button onClick={handleAdd} size="lg">
                 <Plus className="w-4 h-4 mr-2" />
                 {t('instances.addNew')}
@@ -246,21 +236,21 @@ export const InstancePanel: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between mb-6">
+            <div className="flex flex-wrap gap-3 items-center justify-between mb-6">
               <div>
                 <h1 className="text-2xl font-bold tracking-tight">{t('instances.myInstances')}</h1>
                 <p className="text-sm text-muted-foreground mt-0.5">
                   {t('instances.instanceCount', { count: instances.length })}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" onClick={handleExport}>
                   <Download className="w-3.5 h-3.5 mr-1.5" />
-                  <span className="hidden sm:inline">{t('instances.export')}</span>
+                  {t('instances.export')}
                 </Button>
                 <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
                   <Upload className="w-3.5 h-3.5 mr-1.5" />
-                  <span className="hidden sm:inline">{t('instances.import')}</span>
+                  {t('instances.import')}
                 </Button>
                 <Button onClick={handleAdd} size="sm">
                   <Plus className="w-3.5 h-3.5 mr-1.5" />

@@ -1,6 +1,6 @@
 import { Upload } from 'lucide-react'
 import type React from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/cn'
+import { planInstanceImport } from '@/lib/instanceImport'
 import { useInstanceStore } from '@/stores/instanceStore'
 
 /**
@@ -43,14 +44,18 @@ interface InstanceImportDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = ({
-  open,
-  onOpenChange,
-}) => {
+export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = (props) =>
+  props.open ? <ImportSession {...props} /> : null
+
+function ImportSession({ open, onOpenChange }: InstanceImportDialogProps) {
   const { t } = useTranslation()
   const importInstances = useInstanceStore((s) => s.importInstances)
 
+  const id = useId()
+  const readerRef = useRef<FileReader | null>(null)
+  const instances = useInstanceStore((s) => s.instances)
   const [text, setText] = useState('')
+  const { result, preview } = useMemo(() => planInstanceImport(text, instances), [text, instances])
   const [feedback, setFeedback] = useState<ImportFeedback | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -67,19 +72,14 @@ export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = ({
   // cleanup reads the ref directly (no per-render closure).
   useEffect(
     () => () => {
+      readerRef.current?.abort()
       if (successCloseTimer.current !== null) window.clearTimeout(successCloseTimer.current)
     },
     [],
   )
 
-  /** Every (re)open is a fresh session — a previous payload or verdict
-   * must not linger; every close defuses any pending auto-close timer. */
   const handleOpenChange = (next: boolean) => {
     clearImportTimer()
-    if (next) {
-      setText('')
-      setFeedback(null)
-    }
     onOpenChange(next)
   }
 
@@ -135,7 +135,12 @@ export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = ({
   }
 
   const handleFileRead = (file: File) => {
+    clearImportTimer()
+    readerRef.current?.abort()
+    setFeedback(null)
+    setText('')
     const reader = new FileReader()
+    readerRef.current = reader
     reader.onload = () => {
       setText(typeof reader.result === 'string' ? reader.result : '')
     }
@@ -179,6 +184,7 @@ export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = ({
           <p className="text-xs text-primary font-medium mt-1">{t('instances.importBrowse')}</p>
         </button>
         <input
+          aria-label={t('instances.importBrowse')}
           ref={fileInputRef}
           type="file"
           accept="application/json,.json"
@@ -190,14 +196,29 @@ export const InstanceImportDialog: React.FC<InstanceImportDialogProps> = ({
           }}
         />
         {/* Paste textarea */}
-        <p className="text-xs text-muted-foreground">{t('instances.importOrPaste')}</p>
+        <label htmlFor={id} className="text-xs text-muted-foreground">
+          {t('instances.importOrPaste')}
+        </label>
         <textarea
+          id={id}
+          spellCheck={false}
           className="w-full h-32 rounded-md border border-border bg-background px-3 py-2 text-xs font-mono resize-none focus:outline-none focus:ring-2 focus:ring-primary"
-          aria-label={t('instances.importTitle')}
+          aria-describedby={!feedback && !result.parseError ? `${id}-preview` : undefined}
           placeholder='[{"id":"inst_...","name":"...","baseUrl":"...","secret":"..."}]'
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            clearImportTimer()
+            readerRef.current?.abort()
+            setFeedback(null)
+            setText(e.target.value)
+          }}
         />
+        {!feedback && !result.parseError && (
+          <div id={`${id}-preview`} className="space-y-1 text-sm" aria-live="polite">
+            <p>{t('instances.importPreview', { ...result, ...preview })}</p>
+            <p>{t('instances.importModes', preview)}</p>
+          </div>
+        )}
         {feedback && (
           <p role="status" className={cn('text-sm', FEEDBACK_TONE_CLASS[feedback.tone])}>
             {feedback.message}

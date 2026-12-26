@@ -301,6 +301,25 @@ describe('instanceStore — importInstances', () => {
 })
 
 describe('instanceStore — exportInstances', () => {
+  it('keeps probe data out of storage and both exports, and forgets protected information on auth failure', () => {
+    const state = useInstanceStore.getState()
+    const id = state.addInstance(newInstanceData({ name: 'plant', useProxy: 'direct' }))
+    state.setProbeResult(id, true, { name: 'private-probe', version: 'internal' })
+    state.updateInstance(id, { notes: 'site' })
+    for (const text of [
+      localStorage.getItem('corec_instances'),
+      state.exportInstances(),
+      state.exportInstances(true),
+    ]) {
+      expect(text).not.toContain('private-probe')
+      expect(text).not.toContain('lastConnectedAt')
+      expect(text).toContain('direct')
+    }
+    state.setProbeResult(id, false, undefined, 'unauthorized')
+    expect(state.getInstance(id)?.lastKnownInfo).toBeUndefined()
+    expect(state.getInstance(id)?.lastConnectedAt).toBeUndefined()
+  })
+
   it('strips secrets by default', () => {
     useInstanceStore.getState().addInstance(newInstanceData({ name: 'a' }))
     const exported = JSON.parse(useInstanceStore.getState().exportInstances()) as Array<
@@ -456,7 +475,7 @@ describe('instanceStore — persist failure surfacing', () => {
     expect(parsed[0].name).toBe('a-fixed')
   })
 
-  it('flags persistFailed from setProbeResult success persists too', () => {
+  it('does not clear a failed storage warning when a background probe succeeds', () => {
     breakLocalStorage()
     const id = useInstanceStore.getState().addInstance(newInstanceData({ name: 'a' }))
     useInstanceStore.getState().setProbeResult(id, true, { name: 'CoreC', version: '1' })

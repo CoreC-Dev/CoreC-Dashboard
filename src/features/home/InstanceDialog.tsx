@@ -1,75 +1,55 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Eye, EyeOff, Loader2, PlugZap } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { Eye, EyeOff } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Controller, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
+import { type ConnectionTestResult, probeConnection } from '@/api/connectionProbe'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { testInstanceConnection } from '@/features/home/useHomepageProbe'
+import { ProbeSummary } from '@/features/home/ProbeSummary'
 import { DEFAULT_COREC_URL } from '@/lib/constants'
-import { PROBE_ERROR_I18N_KEYS, type ProbeErrorKind } from '@/stores/instanceStore'
+import { validInstanceUrl } from '@/lib/instanceImport'
+import { PROBE_ERROR_I18N_KEYS } from '@/stores/instanceStore'
 import type { CoreCInstance } from '@/types/models'
 
-const instanceSchema = (t: (k: string) => string) =>
+const instanceSchema = (t: (key: string) => string) =>
   z.object({
-    name: z.string().min(1, t('instances.nameRequired')),
+    name: z.string().trim(),
     baseUrl: z
       .string()
+      .trim()
       .min(1, t('instances.urlRequired'))
-      .regex(/^https?:\/\//, t('instances.urlInvalid')),
-    secret: z.string().min(8, t('instances.secretMin')),
+      .refine(validInstanceUrl, t('instances.urlInvalid')),
+    secret: z.string().trim().min(8, t('instances.secretMin')),
     useProxy: z.enum(['auto', 'proxy', 'direct']),
-    color: z.string().optional(),
-    notes: z.string().optional(),
-    tags: z.string().optional(),
+    color: z.string(),
+    notes: z.string(),
+    tags: z.string(),
   })
 
-type InstanceFormData = z.infer<ReturnType<typeof instanceSchema>>
-
+type Fields = z.infer<ReturnType<typeof instanceSchema>>
 export interface InstanceDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Existing instance for edit mode, undefined for create. */
   instance?: CoreCInstance
-  onSubmit: (data: {
-    name: string
-    baseUrl: string
-    secret: string
-    useProxy?: 'auto' | 'proxy' | 'direct'
-    color?: string
-    notes?: string
-    tags?: string[]
-  }) => void
+  onSubmit: (
+    data: Pick<
+      CoreCInstance,
+      'name' | 'baseUrl' | 'secret' | 'useProxy' | 'color' | 'notes' | 'tags' | 'connectLater'
+    >,
+    verified?: CoreCInstance['lastKnownInfo'],
+  ) => void
 }
 
-// Color names render as aria-label/title, so they must resolve
-// through i18n — hardcoded 'Blue'/'Green' read English in a zh UI.
 const INSTANCE_COLORS = [
   { value: '', labelKey: 'instances.colorDefault' },
   { value: '#3b82f6', labelKey: 'instances.colorBlue' },
@@ -80,307 +60,274 @@ const INSTANCE_COLORS = [
   { value: '#ec4899', labelKey: 'instances.colorPink' },
 ]
 
-export const InstanceDialog: React.FC<InstanceDialogProps> = ({
-  open,
-  onOpenChange,
-  instance,
-  onSubmit,
-}) => {
+export function InstanceDialog(props: InstanceDialogProps) {
+  return props.open ? <InstanceForm key={props.instance?.id} {...props} /> : null
+}
+
+function InstanceForm({ instance, onOpenChange, onSubmit }: InstanceDialogProps) {
   const { t } = useTranslation()
-  const isEdit = !!instance
+  const id = useId()
   const [showSecret, setShowSecret] = useState(false)
-
-  // Memoize the resolver so it's only recreated when the translation function
-  // changes (i.e., on language switch), not on every render. Validation error
-  // messages update on language switch.
+  const [result, setResult] = useState<ConnectionTestResult>()
+  const [testing, setTesting] = useState(false)
+  const request = useRef<AbortController | null>(null)
   const resolver = useMemo(() => zodResolver(instanceSchema(t)), [t])
-
-  const form = useForm<InstanceFormData>({
+  const {
+    register,
+    control,
+    formState: { errors },
+    handleSubmit,
+    watch,
+    getValues,
+    setValue,
+  } = useForm<Fields>({
     resolver,
     defaultValues: {
-      name: '',
-      baseUrl: DEFAULT_COREC_URL,
-      secret: '',
-      useProxy: 'auto',
-      color: '',
-      notes: '',
-      tags: '',
+      name: instance?.name ?? '',
+      baseUrl: instance?.baseUrl ?? DEFAULT_COREC_URL,
+      secret: instance?.secret ?? '',
+      useProxy: instance?.useProxy ?? 'auto',
+      color: instance?.color ?? '',
+      notes: instance?.notes ?? '',
+      tags: instance?.tags?.join(', ') ?? '',
     },
   })
-
-  // Verdict of the one-shot "test connection" probe. Never blocks the
-  // save — it is a preview of what the homepage card will show.
-  const [testResult, setTestResult] = useState<{
-    status: 'idle' | 'testing' | 'ok' | 'fail'
-    version?: string
-    kind?: ProbeErrorKind
-  }>({ status: 'idle' })
-
+  const suggested = useRef('')
   useEffect(() => {
-    if (open) {
-      form.reset({
-        name: instance?.name ?? '',
-        baseUrl: instance?.baseUrl ?? DEFAULT_COREC_URL,
-        secret: instance?.secret ?? '',
-        useProxy: instance?.useProxy ?? 'auto',
-        color: instance?.color ?? '',
-        notes: instance?.notes ?? '',
-        tags: instance?.tags?.join(', ') ?? '',
-      })
-      // Each open is a fresh session — a previous test verdict is stale.
-      setTestResult({ status: 'idle' })
+    const sub = watch((_values, { name }) => {
+      if (name !== 'baseUrl' && name !== 'secret' && name !== 'useProxy') return
+      request.current?.abort()
+      setTesting(false)
+      setResult(undefined)
+      if (suggested.current && getValues('name') === suggested.current) setValue('name', '')
+      suggested.current = ''
+    })
+    return () => {
+      request.current?.abort()
+      sub.unsubscribe()
     }
-  }, [open, instance, form])
+  }, [watch, getValues, setValue])
 
-  // A verdict only stays valid while the values it tested are unchanged —
-  // editing the address, key or mode invalidates it instead of letting a
-  // green "Connected" lie next to freshly edited fields.
-  useEffect(() => {
-    const sub = form.watch((_values, { name }) => {
-      if (name === 'baseUrl' || name === 'secret' || name === 'useProxy') {
-        setTestResult({ status: 'idle' })
+  const submit = (action: 'test' | 'connect' | 'save') => (event: React.SyntheticEvent) => {
+    // Claim this attempt before async validation, not just before fetch.
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    return handleSubmit(async (data) => {
+      if (controller.signal.aborted) return
+      const baseUrl = data.baseUrl.replace(/\/+$/, '')
+      const host = new URL(baseUrl).host
+      let info: CoreCInstance['lastKnownInfo']
+      if (action !== 'save') {
+        setTesting(true)
+        setResult(undefined)
+        const response = await probeConnection(
+          { baseUrl, secret: data.secret, useProxy: data.useProxy },
+          controller.signal,
+          true,
+        )
+        if (controller.signal.aborted) return
+        setTesting(false)
+        setResult(response)
+        if (!response.ok) return
+        info = response.info
+        if (!getValues('name').trim()) {
+          const label = info.name?.trim()
+          suggested.current = label ? `${label} · ${host}` : host
+          setValue('name', suggested.current)
+        }
+        if (action === 'test') return
       }
-    })
-    return () => sub.unsubscribe()
-  }, [form])
-
-  const handleTestConnection = async () => {
-    const { baseUrl, secret, useProxy } = form.getValues()
-    setTestResult({ status: 'testing' })
-    const result = await testInstanceConnection({ baseUrl, secret, useProxy })
-    setTestResult(
-      result.ok
-        ? { status: 'ok', version: result.info?.version ?? '?' }
-        : { status: 'fail', kind: result.kind },
-    )
-  }
-
-  const handleSubmit = (data: InstanceFormData) => {
-    onSubmit({
-      name: data.name.trim(),
-      baseUrl: data.baseUrl.trim().replace(/\/+$/, ''),
-      secret: data.secret.trim(),
-      useProxy: data.useProxy,
-      color: data.color || undefined,
-      notes: data.notes || undefined,
-      tags: data.tags
-        ? data.tags
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : undefined,
-    })
-    onOpenChange(false)
+      const latest = getValues()
+      const saved = {
+        name: latest.name.trim() || host,
+        baseUrl,
+        secret: data.secret,
+        useProxy: data.useProxy,
+        color: latest.color || undefined,
+        notes: latest.notes || undefined,
+        tags: latest.tags
+          ? [
+              ...new Set(
+                latest.tags
+                  .split(',')
+                  .map((v) => v.trim())
+                  .filter(Boolean),
+              ),
+            ]
+          : undefined,
+        connectLater: action === 'save',
+      }
+      if (info) onSubmit(saved, info)
+      else onSubmit(saved)
+      onOpenChange(false)
+    })(event)
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]">
-        <DialogHeader>
-          <DialogTitle>{isEdit ? t('instances.editTitle') : t('instances.addTitle')}</DialogTitle>
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-[500px] gap-3 max-h-[calc(100dvh-2rem)] [overflow-wrap:anywhere]">
+        <DialogHeader className="pr-6">
+          <DialogTitle>{t(instance ? 'instances.editTitle' : 'instances.addTitle')}</DialogTitle>
           <DialogDescription>{t('instances.addDesc')}</DialogDescription>
         </DialogHeader>
-
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4">
-            <FormField
-              control={form.control}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.name')}</FormLabel>
-                  <FormControl>
-                    <Input placeholder={t('instances.namePlaceholder')} {...field} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
+        <form onSubmit={submit('connect')} noValidate className="min-w-0 space-y-3 text-sm">
+          <div className="space-y-1">
+            <label htmlFor={`${id}-url`}>{t('instances.serverUrl')}</label>
+            <Input
+              id={`${id}-url`}
+              placeholder="http://127.0.0.1:9090"
+              inputMode="url"
+              required
+              aria-invalid={!!errors.baseUrl}
+              aria-describedby={errors.baseUrl ? `${id}-url-error` : undefined}
+              {...register('baseUrl')}
             />
-
-            <FormField
-              control={form.control}
-              name="baseUrl"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.serverUrl')}</FormLabel>
-                  <FormControl>
-                    <Input placeholder="http://127.0.0.1:9090" {...field} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="secret"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.secretToken')}</FormLabel>
-                  <FormControl>
-                    <div className="relative">
-                      <Input
-                        type={showSecret ? 'text' : 'password'}
-                        placeholder="********"
-                        className="pr-10"
-                        {...field}
-                        // Opt the API-key field out of password-manager
-                        // login heuristics; the explicit name overrides the
-                        // form's internal field name in the DOM only.
-                        name="corec-api-secret"
-                        autoComplete="off"
-                        data-1p-ignore
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowSecret((s) => !s)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        aria-label={
-                          showSecret ? t('instances.hideSecret') : t('instances.showSecret')
-                        }
-                      >
-                        {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </FormControl>
-                  {/* Where the key comes from. */}
-                  <FormDescription>{t('instances.secretHint')}</FormDescription>
-                  {/* 披露密钥存储位置：默认 sessionStorage（本标签页），
-                      勾选记住密钥才写 localStorage。 */}
-                  <FormDescription>{t('instances.secretStorageNote')}</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="useProxy"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.proxyMode')}</FormLabel>
-                  <Select onValueChange={field.onChange} value={field.value}>
-                    <FormControl>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="auto">{t('instances.proxyModeAuto')}</SelectItem>
-                      <SelectItem value="proxy">{t('instances.proxyModeProxy')}</SelectItem>
-                      <SelectItem value="direct">{t('instances.proxyModeDirect')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {/* Hint explains what each mode does and when to pick it. */}
-                  <FormDescription>{t('instances.proxyModeHint')}</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="color"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.color')}</FormLabel>
-                  <FormControl>
-                    <div className="flex items-center gap-2">
-                      {INSTANCE_COLORS.map((c) => (
-                        <button
-                          key={c.value}
-                          type="button"
-                          onClick={() => field.onChange(c.value)}
-                          aria-pressed={field.value === c.value}
-                          aria-label={t(c.labelKey)}
-                          className={`w-8 h-8 rounded-full border-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
-                            field.value === c.value
-                              ? 'border-foreground scale-110'
-                              : 'border-transparent hover:scale-105'
-                          }`}
-                          style={{
-                            backgroundColor: c.value || 'var(--muted)',
-                          }}
-                          title={t(c.labelKey)}
-                        />
-                      ))}
-                    </div>
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="tags"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.tags')}</FormLabel>
-                  <FormControl>
-                    <Input placeholder={t('instances.tagsPlaceholder')} {...field} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name="notes"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('instances.notes')}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      placeholder={t('instances.notesPlaceholder')}
-                      className="resize-none"
-                      rows={2}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            {/* One-shot test verdict. */}
-            {testResult.status === 'testing' && (
-              <p className="text-sm text-muted-foreground flex items-center gap-1.5">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                {t('instances.testRunning')}
+            {errors.baseUrl && (
+              <p role="alert" id={`${id}-url-error`} className="text-status-error">
+                {errors.baseUrl.message}
               </p>
             )}
-            {testResult.status === 'ok' && (
-              <p className="text-sm text-status-running" role="status">
-                {t('instances.testSuccess', { version: testResult.version })}
-              </p>
-            )}
-            {testResult.status === 'fail' && testResult.kind && (
-              <p className="text-sm text-status-error" role="alert">
-                {t(PROBE_ERROR_I18N_KEYS[testResult.kind])}
-              </p>
-            )}
-
-            <DialogFooter>
-              {/* Verify address + key before saving; runs the same
-                   authenticated probe as the homepage card. */}
-              <Button
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${id}-key`}>{t('instances.secretToken')}</label>
+            <div className="relative">
+              <Controller
+                name="secret"
+                control={control}
+                render={({ field }) => (
+                  <Input
+                    {...field}
+                    id={`${id}-key`}
+                    name="corec-api-secret"
+                    type={showSecret ? 'text' : 'password'}
+                    required
+                    placeholder="********"
+                    autoComplete="off"
+                    data-1p-ignore
+                    spellCheck={false}
+                    className="pr-11"
+                    aria-invalid={!!errors.secret}
+                    aria-describedby={`${id}-hint ${id}-storage${errors.secret ? ` ${id}-error` : ''}`}
+                  />
+                )}
+              />
+              <button
                 type="button"
-                variant="outline"
-                onClick={() => void handleTestConnection()}
-                disabled={testResult.status === 'testing'}
+                className="absolute right-0 inset-y-0 w-10 rounded-md grid place-items-center focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setShowSecret((current) => !current)}
+                aria-label={t(showSecret ? 'instances.hideSecret' : 'instances.showSecret')}
               >
-                <PlugZap className="w-3.5 h-3.5 mr-1.5" />
-                {t('instances.testConnection')}
-              </Button>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                {t('common.cancel')}
-              </Button>
-              <Button type="submit">{isEdit ? t('common.save') : t('instances.add')}</Button>
-            </DialogFooter>
-          </form>
-        </Form>
+                {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            {errors.secret && (
+              <p role="alert" id={`${id}-error`} className="text-status-error">
+                {errors.secret.message}
+              </p>
+            )}
+            <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+              {t('instances.secretHint')}
+            </p>
+            <p id={`${id}-storage`} className="text-xs text-muted-foreground">
+              {t('instances.secretStorageNote')}
+            </p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${id}-name`}>
+              {t('instances.name')} · {t('wizard.optional')}
+            </label>
+            <Input
+              id={`${id}-name`}
+              placeholder={t('instances.namePlaceholder')}
+              {...register('name')}
+            />
+          </div>
+          <details className="space-y-2">
+            <summary className="cursor-pointer py-1 font-medium">
+              {t('instances.advanced')} ·{' '}
+              {t(
+                {
+                  auto: 'instances.proxyModeAuto',
+                  proxy: 'instances.proxyModeProxy',
+                  direct: 'instances.proxyModeDirect',
+                }[watch('useProxy')],
+              )}
+            </summary>
+            <label className="block" htmlFor={`${id}-mode`}>
+              {t('instances.proxyMode')}
+            </label>
+            <select
+              className="w-full min-h-10 rounded-md border border-border bg-card px-2"
+              id={`${id}-mode`}
+              aria-describedby={`${id}-mode-help`}
+              {...register('useProxy')}
+            >
+              <option value="auto">{t('instances.proxyModeAuto')}</option>
+              <option value="proxy">{t('instances.proxyModeProxy')}</option>
+              <option value="direct">{t('instances.proxyModeDirect')}</option>
+            </select>
+            <p id={`${id}-mode-help`} className="text-xs text-muted-foreground">
+              {t('instances.proxyModeHint')}
+            </p>
+            <fieldset className="min-w-0">
+              <legend>{t('instances.color')}</legend>
+              <div className="flex flex-wrap gap-2 pt-2">
+                {INSTANCE_COLORS.map((color) => (
+                  <button
+                    key={color.value}
+                    type="button"
+                    aria-pressed={watch('color') === color.value}
+                    onClick={() => setValue('color', color.value)}
+                    title={t(color.labelKey)}
+                    aria-label={t(color.labelKey)}
+                    className="size-8 rounded-full border-2 border-transparent aria-pressed:border-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    style={{ backgroundColor: color.value || 'var(--muted)' }}
+                  />
+                ))}
+              </div>
+            </fieldset>
+            <label className="block" htmlFor={`${id}-tags`}>
+              {t('instances.tags')}
+            </label>
+            <Input
+              id={`${id}-tags`}
+              {...register('tags')}
+              placeholder={t('instances.tagsPlaceholder')}
+            />
+            <label className="block" htmlFor={`${id}-notes`}>
+              {t('instances.notes')}
+            </label>
+            <Textarea
+              id={`${id}-notes`}
+              {...register('notes')}
+              placeholder={t('instances.notesPlaceholder')}
+            />
+          </details>
+          <div role="status" aria-live="polite">
+            {testing && t('instances.testRunning')}
+            {result &&
+              (result.ok ? (
+                <ProbeSummary info={result.info} />
+              ) : (
+                <p className="text-status-error">{t(PROBE_ERROR_I18N_KEYS[result.kind])}</p>
+              ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button type="submit" className="w-full" disabled={testing}>
+              {t(instance ? 'common.save' : 'instances.connectAdd')}
+            </Button>
+            <Button type="button" variant="outline" disabled={testing} onClick={submit('test')}>
+              {t('instances.testConnection')}
+            </Button>
+            <Button type="button" variant="outline" onClick={submit('save')}>
+              {t('instances.saveLater')}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        </form>
       </DialogContent>
     </Dialog>
   )

@@ -1,20 +1,7 @@
-import {
-  Activity,
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  Ban,
-  Cpu,
-  MoreVertical,
-  Pencil,
-  Play,
-  RefreshCw,
-  Send,
-  Trash2,
-} from 'lucide-react'
-import React, { memo } from 'react'
+import { ArrowDown, ArrowUp, MoreVertical, Pencil, Play, RefreshCw, Trash2 } from 'lucide-react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,10 +21,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { InstanceCardTopology } from '@/features/home/InstanceCardTopology'
+import { ProbeSummary } from '@/features/home/ProbeSummary'
 import { probeOneInstance } from '@/features/home/useHomepageProbe'
-import { formatRelativeTime } from '@/lib/formatters'
 import { instancePaths } from '@/lib/instancePaths'
-import { formatCompact, formatUptime } from '@/lib/utils'
 import { PROBE_ERROR_I18N_KEYS, useInstanceStore } from '@/stores/instanceStore'
 import type { CoreCInstance } from '@/types/models'
 
@@ -48,302 +34,184 @@ export interface InstanceCardProps {
 
 export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: InstanceCardProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const deleteInstance = useInstanceStore((s) => s.deleteInstance)
-  const reorderInstances = useInstanceStore((s) => s.reorderInstances)
-  const probing = useInstanceStore((s) => s.probing[instance.id] ?? false)
-  const probeError = useInstanceStore((s) => s.probeErrors[instance.id])
-  // The move menu items need this card's position in the list.
-  // Derived primitives keep the subscription narrow: a card
-  // re-renders only when its own position or the list length changes, not
-  // on every probe result.
-  const position = useInstanceStore((s) => s.instances.findIndex((i) => i.id === instance.id))
+  const { id, lastConnectedAt, lastKnownInfo } = instance
+  const probing = useInstanceStore((s) => s.probing[id] ?? false)
+  const error = useInstanceStore((s) => s.probeErrors[id])
+  const position = useInstanceStore((s) => s.instances.findIndex((i) => i.id === id))
   const total = useInstanceStore((s) => s.instances.length)
-  const [confirmDelete, setConfirmDelete] = React.useState(false)
-
-  const stats = instance.lastKnownInfo?.stats
-
-  // A background re-probe of an instance that already has a verdict must not
-  // flash the card back to a yellow "connecting" dot. The connecting state
-  // (yellow dot + radar ping) is reserved for the very first probe, before
-  // any result exists.
-  const status: 'connected' | 'error' | 'connecting' | 'unknown' =
-    probing && !instance.lastConnectedAt && !probeError
-      ? 'connecting'
-      : probeError
-        ? 'error'
-        : instance.lastConnectedAt
-          ? 'connected'
-          : 'unknown'
-
-  const statusColor = {
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const paths = instancePaths(id)
+  const stats = lastKnownInfo?.stats
+  const status = error
+    ? 'error'
+    : lastConnectedAt
+      ? 'connected'
+      : probing
+        ? 'connecting'
+        : 'unknown'
+  const color = {
     connected: 'bg-status-running',
     error: 'bg-status-error',
     connecting: 'bg-status-warning',
     unknown: 'bg-status-idle',
   }[status]
+  const label = t(`common.${status}`)
 
-  // The dot carries a label (title + aria-label) in every state; error/unknown
-  // additionally render the word next to it.
-  const statusLabel = {
-    connected: t('common.connected'),
-    error: t('common.error'),
-    connecting: t('common.connecting'),
-    unknown: t('common.unknown'),
-  }[status]
-
-  const accentColor = instance.color || undefined
-
-  const dashboard = instancePaths(instance.id)?.dashboard
-
-  // ReorderInstances renumbers sortOrder by the given id order; swap
-  // this card with its neighbor in the current display order. Reading the
-  // list from getState() inside the handler avoids subscribing this card
-  // to the whole instances array.
-  const handleMove = (dir: -1 | 1) => {
-    const list = useInstanceStore.getState().instances
-    const idx = list.findIndex((i) => i.id === instance.id)
-    const target = idx + dir
-    if (idx === -1 || target < 0 || target >= list.length) return
-    const ids = list.map((i) => i.id)
+  function move(direction: -1 | 1) {
+    const { instances, reorderInstances } = useInstanceStore.getState()
+    const ids = instances.map((i) => i.id)
+    const idx = ids.indexOf(id)
+    const target = idx + direction
+    if (idx === -1 || target < 0 || target >= ids.length) return
     ;[ids[idx], ids[target]] = [ids[target], ids[idx]]
     reorderInstances(ids)
   }
 
   return (
     <>
-      <div
-        className="group relative rounded-3xl squircle border border-border bg-card hover:border-primary/40 card-hover overflow-hidden flex flex-col"
-        style={accentColor ? { borderTopColor: accentColor, borderTopWidth: '3px' } : undefined}
+      <article
+        className="min-w-0 rounded-3xl squircle border border-border bg-card p-4 space-y-2 [overflow-wrap:anywhere]"
+        style={
+          instance.color ? { borderTopColor: instance.color, borderTopWidth: '3px' } : undefined
+        }
       >
-        <div className="p-4 pb-2">
-          <div className="flex items-start justify-between">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="relative w-2.5 h-2.5 shrink-0"
-                role="img"
-                title={statusLabel}
-                aria-label={statusLabel}
+        <div className="flex items-start justify-between gap-1">
+          <h3 className="font-semibold text-sm">{instance.name}</h3>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-9 w-9 shrink-0"
+                aria-label={t('common.moreActions')}
               >
-                {status === 'connecting' && (
-                  <span
-                    aria-hidden
-                    className="pointer-events-none absolute inset-0 rounded-full bg-status-warning/40 radar-ping"
-                  />
-                )}
-                <span className={`w-2.5 h-2.5 rounded-full ${statusColor}`} />
-              </span>
-              {(status === 'error' || status === 'unknown') && (
-                <span
-                  className={`shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded-full font-medium ${
-                    status === 'error'
-                      ? 'bg-status-error/10 text-status-error'
-                      : 'bg-muted text-muted-foreground'
-                  }`}
-                >
-                  {statusLabel}
-                </span>
-              )}
-              <h3 className="font-semibold text-sm break-words">{instance.name}</h3>
-            </div>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-9 w-9 shrink-0 opacity-60 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-                  aria-label={t('common.moreActions')}
-                >
-                  <MoreVertical className="w-3.5 h-3.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => handleMove(-1)} disabled={position <= 0}>
-                  <ArrowUp className="w-3.5 h-3.5 mr-2" />
-                  {t('instances.moveUp')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => handleMove(1)}
-                  disabled={position < 0 || position >= total - 1}
-                >
-                  <ArrowDown className="w-3.5 h-3.5 mr-2" />
-                  {t('instances.moveDown')}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => onEdit(instance)}>
-                  <Pencil className="w-3.5 h-3.5 mr-2" />
-                  {t('common.edit')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => setConfirmDelete(true)}
-                  className="text-status-error focus:text-status-error"
-                >
-                  <Trash2 className="w-3.5 h-3.5 mr-2" />
-                  {t('common.delete')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+                <MoreVertical size={16} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => move(-1)} disabled={position <= 0}>
+                <ArrowUp size={16} />
+                {t('instances.moveUp')}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => move(1)}
+                disabled={position < 0 || position >= total - 1}
+              >
+                <ArrowDown size={16} />
+                {t('instances.moveDown')}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => onEdit(instance)}>
+                <Pencil size={16} />
+                {t('common.edit')}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => setConfirmDelete(true)}
+                className="text-status-error focus:text-status-error"
+              >
+                <Trash2 size={16} />
+                {t('common.delete')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-
-        <div className="px-4 pb-3 space-y-2 flex-1">
-          <div
-            className="font-mono text-xs text-muted-foreground break-all"
-            title={instance.baseUrl}
-          >
-            {instance.baseUrl.replace(/^https?:\/\//, '')}
-          </div>
-
-          {/* Error message — translated from the recorded failure kind */}
-          {probeError && (
-            <div
-              className="text-xs text-status-error break-words"
-              title={t(PROBE_ERROR_I18N_KEYS[probeError])}
-            >
-              {t(PROBE_ERROR_I18N_KEYS[probeError])}
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {paths && (
+            <Button size="sm" className="h-9 flex-1" asChild>
+              <Link to={paths.dashboard}>
+                <Play size={14} />
+                {t('instances.enter')}
+              </Link>
+            </Button>
           )}
-
-          {instance.lastKnownInfo?.version && !probeError && (
-            <div className="flex items-center gap-1.5 text-xs flex-wrap">
-              <span className="px-1.5 py-0.5 rounded bg-muted font-mono">
-                v{instance.lastKnownInfo.version}
-              </span>
-              {instance.lastKnownInfo.uptime && (
-                <span className="text-muted-foreground">
-                  {formatUptime(instance.lastKnownInfo.uptime)}
-                </span>
-              )}
-            </div>
-          )}
-
-          {stats && !probeError && (
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div className="rounded-lg bg-muted/50 px-2.5 py-2">
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>{t('instanceCard.throughput')}</span>
-                </div>
-                <div className="text-sm font-semibold font-mono tnum mt-0.5">
-                  {stats.points_per_sec.toFixed(1)}
-                  <span className="text-xs text-muted-foreground ml-1">pts/s</span>
-                </div>
-              </div>
-              <div className="rounded-lg bg-muted/50 px-2.5 py-2">
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>{t('instanceCard.reads')}</span>
-                </div>
-                <div className="text-sm font-semibold font-mono tnum mt-0.5">
-                  {formatCompact(stats.total_read)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-muted/50 px-2.5 py-2">
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{t('instanceCard.publishes')}</span>
-                </div>
-                <div className="text-sm font-semibold font-mono tnum mt-0.5">
-                  {formatCompact(stats.total_publish)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-muted/50 px-2.5 py-2">
-                <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Ban className="w-3.5 h-3.5" />
-                  <span>{t('instanceCard.dropped')}</span>
-                </div>
-                <div
-                  className={`text-sm font-semibold font-mono tnum mt-0.5 ${
-                    stats.total_dropped > 0 ? 'text-status-warning' : ''
-                  }`}
-                >
-                  {formatCompact(stats.total_dropped)}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {!probeError && <InstanceCardTopology stats={stats} />}
-
-          {stats && !probeError && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground pt-1">
-              {stats.tag_count !== undefined && (
-                <span>{t('instanceCard.points', { count: stats.tag_count })}</span>
-              )}
-              {stats.tag_count !== undefined && <span>·</span>}
-              {stats.total_errors > 0 ? (
-                <span className="text-status-error flex items-center gap-0.5">
-                  <AlertTriangle className="w-3 h-3" />
-                  {t('instanceCard.errors', { count: stats.total_errors })}
-                </span>
-              ) : (
-                <span>{t('instanceCard.errors', { count: 0 })}</span>
-              )}
-            </div>
-          )}
-
-          {instance.lastConnectedAt && !probeError && !stats && (
-            <div className="text-xs text-muted-foreground/70">
-              {formatRelativeTime(instance.lastConnectedAt, t)}
-            </div>
-          )}
-
-          {instance.tags && instance.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {instance.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-medium"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="px-4 pb-4 flex items-center gap-2">
           <Button
-            size="sm"
-            className="h-8 flex-1"
-            disabled={!dashboard}
-            onClick={() => dashboard && navigate(dashboard)}
-          >
-            <Play className="w-3.5 h-3.5 mr-1.5" />
-            {t('instances.enter')}
-          </Button>
-          <Button
-            size="sm"
+            type="button"
             variant="outline"
-            className="h-8"
+            size="icon"
             aria-label={t('common.edit')}
+            title={t('common.edit')}
             onClick={() => onEdit(instance)}
           >
-            <Pencil className="w-3.5 h-3.5" />
+            <Pencil size={16} />
           </Button>
-          {status === 'error' && (
-            /* On a failed card the refresh icon re-probes immediately
-               ("retry connection") and spins while the re-probe is in flight;
-               it never navigates into the instance. */
+          {error && (
             <Button
-              size="sm"
+              type="button"
               variant="outline"
-              className="h-8 text-status-warning"
-              onClick={() => void probeOneInstance(instance.id)}
+              size="icon"
+              onClick={() => void probeOneInstance(id)}
               disabled={probing}
               aria-label={t('instances.retryConnection')}
               title={t('instances.retryConnection')}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={probing ? 'animate-spin' : ''} size={16} />
             </Button>
           )}
         </div>
-      </div>
-
-      {/* Delete confirmation — AlertDialog so an outside click cannot
-           accidentally dismiss it. */}
+        <div className="font-mono text-xs text-muted-foreground">{instance.baseUrl}</div>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="relative size-2.5 shrink-0" role="img" title={label} aria-label={label}>
+            {status === 'connecting' && (
+              <span
+                aria-hidden
+                className="absolute inset-0 rounded-full bg-status-warning/40 radar-ping"
+              />
+            )}
+            <span className={`block size-2.5 rounded-full ${color}`} />
+          </span>
+          <span>{label}</span>
+          {lastConnectedAt && error !== 'unauthorized' && (
+            <time dateTime={lastConnectedAt} className="text-xs text-muted-foreground">
+              {t('instanceCard.verified', { time: new Date(lastConnectedAt).toLocaleString() })}
+            </time>
+          )}
+        </div>
+        {error ? (
+          <p className="text-sm">{t(PROBE_ERROR_I18N_KEYS[error])}</p>
+        ) : !instance.secret ? (
+          <p className="text-sm">{t('instances.missingKey')}</p>
+        ) : instance.connectLater ? (
+          <p className="text-sm">{t('instances.deferred')}</p>
+        ) : (
+          lastKnownInfo &&
+          lastConnectedAt && (
+            <>
+              <ProbeSummary info={lastKnownInfo} diagnostics={paths?.diagnostics} />
+              {stats && (
+                <div className="space-y-1 rounded-lg bg-muted/50 p-2 text-sm">
+                  <p>
+                    {t('instanceCard.counts', {
+                      drivers: stats.drivers,
+                      transports: stats.transports,
+                      rules: stats.rules ?? '—',
+                    })}
+                  </p>
+                  <p className="tnum">
+                    {t('instanceCard.throughput')}: {stats.points_per_sec?.toFixed(1) ?? '—'} pts/s
+                    {stats.total_errors !== undefined &&
+                      ` · ${t('instanceCard.errors', { count: stats.total_errors })}`}
+                    {stats.total_dropped !== undefined &&
+                      stats.total_dropped > 0 &&
+                      ` · ${t('instanceCard.dropped')}: ${stats.total_dropped}`}
+                  </p>
+                </div>
+              )}
+              <InstanceCardTopology instance={instance} />
+            </>
+          )
+        )}
+        {instance.tags && (
+          <div className="flex flex-wrap gap-1.5">
+            {[...new Set(instance.tags)].map((tag) => (
+              <span key={tag} className="text-xs px-2 py-0.5 rounded-full bg-muted">
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
+      </article>
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialogContent className="sm:max-w-[400px]">
+        <AlertDialogContent className="sm:max-w-[400px] max-h-[90dvh] overflow-auto [overflow-wrap:anywhere]">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('instances.deleteTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -353,11 +221,12 @@ export const InstanceCard = memo(function InstanceCard({ instance, onEdit }: Ins
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
+              className="h-auto whitespace-normal"
               onClick={() => {
-                deleteInstance(instance.id)
+                useInstanceStore.getState().deleteInstance(id)
                 setConfirmDelete(false)
               }}
-              className="bg-destructive text-destructive-foreground shadow hover:bg-destructive/90"
             >
               {t('instances.deleteConfirmAction')}
             </AlertDialogAction>
