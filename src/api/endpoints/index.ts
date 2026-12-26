@@ -1,4 +1,5 @@
 import { ApiError, apiRequest, extractApiError } from '@/api/client'
+import { matchHeader, readConfigReceipt } from '@/api/endpoints/configDocument'
 import {
   type AlertsResponse,
   alertsResponseSchema,
@@ -32,34 +33,33 @@ import {
   type VersionResponse,
   versionResponseSchema,
   type WriteHistoryResponse,
-  type WriteResponse,
   writeHistoryResponseSchema,
 } from '@/types/api'
+import type { ConfigReceipt, ConfigRestore } from '@/types/configDocument'
 import { type DiagnosticsSnapshot, diagnosticsSnapshotSchema } from '@/types/diagnostics'
-import type { DriverStatus, TransportStatus, WriteCommand } from '@/types/models'
+import type { DriverStatus, TransportStatus } from '@/types/models'
 import { rulePreviewBatchResponseSchema } from '@/types/ruleCases'
 import {
   transportStatsSchema,
   transportStatusSchema,
   transportsListSchema,
+  transportTestSchema,
 } from '@/types/transport'
 
 // Public endpoints
 export const getServerInfo = (options?: { signal?: AbortSignal }) =>
   apiRequest<ServerInfoResponse>('/', options)
 
-export { getConfigsRaw, updateConfigs } from '@/api/endpoints/configDocument'
+export {
+  getConfigsRaw,
+  patchConfigs,
+  persistConfig,
+  updateConfigs,
+  validateConfigs,
+} from '@/api/endpoints/configDocument'
+export type { ValidateConfigResponse } from '@/types/configDocument'
 
 export const getConfigs = () => apiRequest<ConfigSummaryResponse>('/configs')
-export const patchConfigs = (data: {
-  'log-level'?: string
-  'log-format'?: string
-  'stale-threshold'?: string
-}) =>
-  apiRequest<void>('/configs', {
-    method: 'PATCH',
-    body: JSON.stringify(data),
-  })
 
 // The assistant reads only this secret-free projection, never the raw YAML.
 export const getConfigProjection = async (params?: {
@@ -74,41 +74,8 @@ export const getConfigProjection = async (params?: {
   return configProjectionSchema.parse(raw)
 }
 
-export interface ValidateConfigResponse {
-  valid: boolean
-  error?: string
-  warnings?: string[]
-}
-
-export const validateConfigs = async (payload: string): Promise<ValidateConfigResponse> => {
-  // apiRequest throws on 400, but validateConfigs treats a 400 with a JSON
-  // {valid:false,error} body as a NORMAL outcome (the config is invalid, not a
-  // transport error). Catch the ApiError, parse its body, and return it so the
-  // caller gets a structured result instead of an exception.
-  try {
-    const res = await apiRequest<ValidateConfigResponse>('/configs/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload }),
-    })
-    return res
-  } catch (err: unknown) {
-    if (err instanceof ApiError && err.status === 400 && err.body) {
-      try {
-        const parsed = JSON.parse(err.body) as ValidateConfigResponse
-        if (typeof parsed.valid === 'boolean') {
-          return parsed
-        }
-      } catch {
-        // fall through to re-throw
-      }
-    }
-    throw err
-  }
-}
-
-// Server-side config backups (hub/route/configs_backups.go): CoreC snapshots
-// the persisted config file before every reload (bounded by configBackupMax).
+// Server-side config backups (hub/route/configs_backups.go): before a file
+// overwrite, CoreC attempts to snapshot the previous file (bounded retention).
 // The list endpoint returns metadata only; the content endpoint mirrors
 // GET /configs/raw's posture — the backup YAML carries the same plaintext
 // secrets and is reachable only through this authed path.
@@ -117,15 +84,28 @@ export const validateConfigs = async (payload: string): Promise<ValidateConfigRe
 export const getConfigBackups = async (): Promise<ConfigBackupsResponse> =>
   configBackupsResponseSchema.parse(await apiRequest<unknown>('/configs/backups'))
 
-/**
- * GET /configs/backups/{name} — the raw YAML text of one backup (plaintext
- * secrets, same posture as /configs/raw). `name` must be an exact entry of
- * the list endpoint; anything else is answered 400/404 by the server.
- */
-export const getConfigBackupContent = (name: string) =>
-  apiRequest<string>(`/configs/backups/${encodeURIComponent(name)}`, {
+const backupDigest = /^[0-9a-f]{64}$/
+
+/** Keep the reviewed version with the YAML from the very same response. */
+export async function getConfigBackupPreview(
+  name: string,
+): Promise<{ yaml: string; backupSHA256?: string }> {
+  let backupSHA256: string | undefined
+  const yaml = await apiRequest<unknown>(`/configs/backups/${encodeURIComponent(name)}`, {
     headers: { Accept: 'application/yaml' },
+    cache: 'no-store',
+    onHeaders: (headers) => {
+      const digest = headers.get('X-Backup-SHA256')
+      if (digest && backupDigest.test(digest)) backupSHA256 = digest
+    },
   })
+  if (typeof yaml !== 'string') throw new ApiError(502, 'Expected backup YAML')
+  return { yaml, backupSHA256 }
+}
+
+/** Read-only diffs can still display backups without a restore proof. */
+export const getConfigBackupContent = async (name: string) =>
+  (await getConfigBackupPreview(name)).yaml
 
 /**
  * POST /configs/backups — manual snapshot of the CURRENT on-disk config
@@ -161,12 +141,29 @@ export const createConfigBackup = async (): Promise<ConfigBackupCreateResult> =>
  * with the server message verbatim — same family as validateConfigs and
  * postDriverTest. Genuine failures (401/timeout/5xx) throw ApiError.
  */
-export const restoreConfigBackup = async (name: string): Promise<ConfigBackupRestoreResult> => {
+export const restoreConfigBackup = async ({
+  name,
+  ifMatch,
+  backupSHA256,
+}: ConfigRestore): Promise<ConfigBackupRestoreResult> => {
+  if (!backupSHA256 || !backupDigest.test(backupSHA256)) {
+    throw new ApiError(428, 'Expected one reviewed backup SHA-256')
+  }
   try {
-    await apiRequest<void>(`/configs/backups/${encodeURIComponent(name)}/restore`, {
+    let receipt: ConfigReceipt | undefined
+    await apiRequest<void>(`/configs/backups/${encodeURIComponent(name)}/restore?reviewed=1`, {
       method: 'POST',
+      headers: { ...matchHeader(ifMatch), 'If-Backup-SHA256': backupSHA256 },
+      onHeaders: (headers) => {
+        // A 204 alone cannot attest which bytes an intermediary or older server applied.
+        if (headers.get('X-Backup-SHA256') !== backupSHA256) return
+        const version = headers.get('ETag')
+        if (version && version !== ifMatch && /^"[!#-~]+"$/.test(version)) {
+          receipt = readConfigReceipt(headers)
+        }
+      },
     })
-    return { outcome: 'restored' }
+    return { outcome: 'restored', receipt, backupSHA256: receipt && backupSHA256 }
   } catch (err: unknown) {
     if (
       err instanceof ApiError &&
@@ -203,23 +200,20 @@ export const resumeDriver = (name: string) =>
 
 export const getPausedDrivers = () => apiRequest<{ paused: string[] }>('/drivers/paused')
 
-export const testTransport = (name: string) =>
-  apiRequest<{ ok: boolean; message?: string }>(`/transports/${encodeURIComponent(name)}/test`, {
-    method: 'POST',
-  })
+export const testTransport = async (name: string, targetId?: string) => {
+  const query = targetId ? `?target_id=${encodeURIComponent(targetId)}` : ''
+  const path = `/transports/${encodeURIComponent(name)}/test${query}`
+  return transportTestSchema.parse(await apiRequest<unknown>(path, { method: 'POST' }))
+}
 
 export { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
 
 export const getTags = () => apiRequest<GlobalTagsResponse>('/tags')
-export const writeTag = (cmd: WriteCommand) =>
-  apiRequest<WriteResponse>('/write', {
-    method: 'POST',
-    body: JSON.stringify(cmd),
-  })
+export { writeTag } from '@/api/endpoints/writeTag'
 
 /**
  * Dead-letter queue view. `?source=` selects the queue:
- * - 'engine' (default): the write pipeline's retry-exhausted commands
+ * - 'engine' (default): the write pipeline's failed commands
  * - 'ingress': commands rejected at the transport command channel — entries
  *   carry the extra `transport` field naming the rejecting transport
  *   (DeadLetterEntry.transport in types/models).
@@ -227,15 +221,19 @@ export const writeTag = (cmd: WriteCommand) =>
 export const getDeadLetters = (source?: 'engine' | 'ingress') =>
   apiRequest<DeadLetterResponse>(`/write/failed${source ? `?source=${source}` : ''}`)
 
-export const getAlerts = async (): Promise<AlertsResponse> =>
-  alertsResponseSchema.parse(await apiRequest<unknown>('/alerts'))
+export const getAlerts = async (options?: { signal?: AbortSignal }): Promise<AlertsResponse> =>
+  alertsResponseSchema.parse(
+    await apiRequest<unknown>('/alerts', { signal: options?.signal, cache: 'no-store' }),
+  )
 
 /** Acknowledge an active alert by its "rule|driver|tag" key (204 on success). */
-export const ackAlert = (key: string) =>
-  apiRequest<void>('/alerts/ack', {
+export const ackAlert = async (key: string) => {
+  const response = await apiRequest<unknown>('/alerts/ack', {
     method: 'POST',
     body: JSON.stringify({ key }),
   })
+  if (response !== undefined) throw new Error('Expected an empty acknowledgement response')
+}
 
 export const getRules = () => apiRequest<RulesListResponse>('/rules')
 // Rule name is the stable identifier across config reloads (an index can
@@ -306,6 +304,7 @@ export const getMetricsText = () => apiRequest<string>('/metrics')
 
 /** Server-side filtered write history. Pass {} for the unfiltered audit trail. */
 export const getWriteHistoryFiltered = async (params: {
+  request_id?: string
   driver?: string
   tag?: string
   since?: string
@@ -314,6 +313,7 @@ export const getWriteHistoryFiltered = async (params: {
   const q = new URLSearchParams()
   if (params.driver) q.set('driver', params.driver)
   if (params.tag) q.set('tag', params.tag)
+  if (params.request_id) q.set('request_id', params.request_id)
   if (params.since) q.set('since', params.since)
   if (params.limit !== undefined) q.set('limit', String(params.limit))
   const qs = q.toString()

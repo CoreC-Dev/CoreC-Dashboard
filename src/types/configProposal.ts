@@ -27,7 +27,7 @@ export const configProposalSchema = z.object({
     kind: z.enum(CONFIG_TARGET_KINDS),
     name: z.string().min(1),
   }),
-  changes: z.array(changeSchema).min(1),
+  changes: z.array(changeSchema),
   unknowns: z.array(z.object({ path: z.string(), question: z.string() })),
   risks: z.array(z.object({ kind: z.string(), detail: z.string() })),
 })

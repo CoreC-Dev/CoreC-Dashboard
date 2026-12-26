@@ -57,6 +57,10 @@ export interface ToolCall {
 export interface ToolResult {
   /** JSON text handed back to the model as the tool message content. */
   content: string
+  /** A failed write must distinguish no dispatch, refusal, and uncertain execution. */
+  outcome?: 'unsent' | 'rejected' | 'unknown'
+  /** False for incomplete reads or an exact point miss. */
+  evidence?: boolean
   /** True when the call failed or was refused; surfaced in the transcript. */
   failed?: boolean
   /**

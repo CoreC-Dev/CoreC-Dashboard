@@ -239,7 +239,7 @@ describe('mutation cache invalidation', () => {
     })
 
     await act(async () => {
-      await result.current.mutateAsync({ 'log-level': 'debug' })
+      await result.current.mutateAsync({ 'log-level': 'debug', ifMatch: '"base"' })
     })
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['configs'] })
@@ -296,6 +296,7 @@ describe('useConfigBackups / useRestoreConfigBackup — config backup timeline',
     expect(api.getConfigBackups).not.toHaveBeenCalled()
   })
 
+  const restore = { name: '1767225600123456789.yaml', ifMatch: '"base"' }
   it('useRestoreConfigBackup invalidates the config surface AND the backup list on success', async () => {
     // A restore reloads the engine (same chain as PUT /configs) and the
     // server snapshots the replaced config — both the runtime views and
@@ -309,10 +310,10 @@ describe('useConfigBackups / useRestoreConfigBackup — config backup timeline',
     })
 
     await act(async () => {
-      await result.current.mutateAsync('1767225600123456789.yaml')
+      await result.current.mutateAsync(restore)
     })
 
-    expect(api.restoreConfigBackup).toHaveBeenCalledWith('1767225600123456789.yaml')
+    expect(api.restoreConfigBackup).toHaveBeenCalledWith(restore)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['configs'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['configsRaw'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['configBackups'] })
@@ -336,7 +337,7 @@ describe('useConfigBackups / useRestoreConfigBackup — config backup timeline',
     })
 
     await act(async () => {
-      await result.current.mutateAsync('1767225600123456789.yaml')
+      await result.current.mutateAsync(restore)
     })
 
     await waitFor(() => expect(result.current.data).toEqual(rejected))
@@ -398,7 +399,7 @@ describe('useConfigBackups / useRestoreConfigBackup — config backup timeline',
     })
 
     await act(async () => {
-      await result.current.mutateAsync('1767225600123456789.yaml').catch(() => {})
+      await result.current.mutateAsync(restore).catch(() => {})
     })
 
     await waitFor(() => expect(result.current.isError).toBe(true))

@@ -32,6 +32,9 @@ export interface WriteCommand {
 }
 
 export interface DriverStatus {
+  can_write?: boolean
+  write_route?: 'driver-tag' | 'device-tag' | 'none'
+  write_revision?: string
   name: string
   type: string
   state: number // 0=Disconnected, 1=Connecting, 2=Connected, 3=Error
@@ -86,6 +89,12 @@ export interface DeadLetterEntry {
 
 export interface EngineStats {
   status: string
+  offline_buffer?: {
+    state: 'disabled' | 'active' | 'degraded' | 'unavailable'
+    requested?: boolean
+    required?: boolean
+    write_errors?: number
+  }
   uptime: number // nanoseconds
   drivers: number
   transports: number
@@ -185,10 +194,14 @@ export interface CoreCInstance {
   notes?: string
   /** Optional grouping tags (e.g. ["车间A"]). */
   tags?: string[]
+  /** Exclude saved-only entries from home polling until the operator connects. */
+  connectLater?: boolean
   /** Last successful connection timestamp (ISO 8601). */
   lastConnectedAt?: string
-  /** Last known server info (cached from GET / + GET /stats). */
+  /** In-memory projection from the latest authenticated probe. */
   lastKnownInfo?: {
+    readiness?: 'ready' | 'not_ready' | 'unknown'
+    buffer?: 'unavailable' | 'degraded'
     name?: string
     version?: string
     status?: string
@@ -197,12 +210,12 @@ export interface CoreCInstance {
     stats?: {
       drivers: number
       transports: number
-      rules: number
-      total_read: number
-      total_publish: number
-      total_errors: number
-      total_dropped: number
-      points_per_sec: number
+      rules?: number
+      total_read?: number
+      total_publish?: number
+      total_errors?: number
+      total_dropped?: number
+      points_per_sec?: number
       tag_count?: number
       driver_stats?: Record<
         string,
@@ -226,7 +239,7 @@ export interface CoreCInstance {
           failed: number
         }
       >
-      /** Compact connection-target summaries (e.g. "192.168.1.1:502", "mqtt://broker:1883") keyed by driver/transport name. Derived from GET /configs/raw by the homepage probe so topology rows can show the address without a ConnectionProvider. */
+      /** Optional display summaries. Home probes omit addresses and configuration. */
       driver_conn?: Record<string, string>
       transport_conn?: Record<string, string>
       rule_list?: {

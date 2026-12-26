@@ -1,11 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import * as api from '@/api/endpoints'
+import { configMutation, readConfigSnapshot, recordReceipt } from '@/api/hooks/configDocument'
 import { CoreCWebSocket, type WSStatus } from '@/api/websocket'
+import { invalidateWriteTargets } from '@/api/writeTarget'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { makeStreamId, useWsStatusStore } from '@/stores/wsStatusStore'
-import type { DriverTestRequest, RulesPreviewRequest } from '@/types/api'
+import type { RulesPreviewRequest } from '@/types/api'
+import type { ConfigPatch, ConfigRestore, ConfigUpdate } from '@/types/configDocument'
 import type { WriteCommand } from '@/types/models'
+
+// A disconnect and reconnect can occur between two React renders.
+useConnectionStore.subscribe((state, previous) => {
+  if (state.isConnected !== previous.isConnected) invalidateWriteTargets()
+})
 
 function useConnectedQuery<T>({
   queryKey,
@@ -110,25 +118,11 @@ export function useConfigs() {
   })
 }
 
-/**
- * Fetches the full active config as raw YAML text from GET /configs/raw.
- * The server returns the config PLAINTEXT, secrets included — there is no
- * masking and no sentinel-merge on submit. The editor and every PUT
- * therefore round-trip real secret values; the endpoint is authenticated.
- *
- * Not polled (no refetchInterval): the raw config only changes via PUT
- * /configs, and useUpdateConfig invalidates ['configsRaw'] on success.
- */
+/** Sensitive editor source with the exact version, capabilities and persistence receipt. */
 export function useConfigSnapshot() {
   return useConnectedQuery({
     queryKey: ['configsRaw'],
-    queryFn: async () => {
-      let etag: string | undefined
-      const yaml = await api.getConfigsRaw((version) => {
-        etag = version
-      })
-      return { yaml, etag }
-    },
+    queryFn: readConfigSnapshot,
   })
 }
 
@@ -140,7 +134,7 @@ export function useConfigRaw() {
 
 /**
  * Dead-letter queue view. `source` selects the queue: 'engine' (default)
- * is the write pipeline's retry-exhausted commands; 'ingress' is the
+ * is the write pipeline's failed commands; 'ingress' is the
  * transport command-channel drops (GET /write/failed?source=ingress),
  * whose entries carry the extra `transport` field.
  */
@@ -157,7 +151,10 @@ export function useWriteTag() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (cmd: WriteCommand) => api.writeTag(cmd),
-    onSuccess: (_data, variables) => {
+    retry: false,
+    // Never queue a physical command to resume after an offline interval.
+    networkMode: 'always',
+    onSettled: (_data, _error, variables) => {
       queryClient.invalidateQueries({ queryKey: ['tags'] })
       queryClient.invalidateQueries({ queryKey: ['deadLetters'] })
       // The write audit trail must reflect the write immediately rather
@@ -185,13 +182,12 @@ export function useToggleRule() {
 export function usePatchConfig() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (data: { 'log-level'?: string }) => api.patchConfigs(data),
-    onSuccess: () => {
-      // PATCH mutates the active config (log-level is a global field), so the
-      // raw config view goes stale too — invalidate both caches for parity
-      // with useUpdateConfig.
+    ...configMutation((data: ConfigPatch) => api.patchConfigs(data)),
+    onSuccess: (receipt) => {
+      recordReceipt(queryClient, receipt)
       queryClient.invalidateQueries({ queryKey: ['configs'] })
-      queryClient.invalidateQueries({ queryKey: ['configsRaw'] })
+      // Verify the PATCH against this one fresh read before rebasing edits.
+      return queryClient.invalidateQueries({ queryKey: ['configsRaw'] })
     },
   })
 }
@@ -199,17 +195,15 @@ export function usePatchConfig() {
 export function useUpdateConfig() {
   const queryClient = useQueryClient()
   return useMutation({
-    retry: false,
-    mutationFn: (data: { path?: string; payload: string; ifMatch?: string }) =>
-      api.updateConfigs(data),
-    onSuccess: () => {
+    ...configMutation((data: ConfigUpdate) => api.updateConfigs(data)),
+    onSuccess: (receipt) => {
+      recordReceipt(queryClient, receipt)
       // After a successful reload, the active config changed — invalidate both
       // the summary and the raw config view so the editor reflects the new
       // state on next read.
       queryClient.invalidateQueries({ queryKey: ['configs'] })
       queryClient.invalidateQueries({ queryKey: ['configsRaw'] })
-      // Every reload also snapshots the replaced on-disk config server-side
-      // (hub/executor/backups.go), so a new backup may have appeared.
+      // A successful disk write may have added a rollback snapshot.
       queryClient.invalidateQueries({ queryKey: ['configBackups'] })
       // A config reload restarts the engine, so runtime state (drivers,
       // transports, rules, stats, tags, dead letters) may all change.
@@ -253,14 +247,7 @@ export function useMetrics(refetchInterval: number | false = 12_000) {
   })
 }
 
-/**
- * Send one test point through a transport (POST /transports/{name}/test).
- */
-export function useTransportTest() {
-  return useMutation({
-    mutationFn: (name: string) => api.testTransport(name),
-  })
-}
+export { useDriverTest, useTransportTest } from '@/api/hooks/probes'
 
 /**
  * Write operation history (GET /write/history) — the audit trail of every
@@ -268,6 +255,7 @@ export function useTransportTest() {
  * server-side (writeAuditCapacity). Polls at the 15s diagnostic cadence.
  */
 export function useWriteHistory(params?: {
+  request_id?: string
   driver?: string
   tag?: string
   since?: string
@@ -276,7 +264,14 @@ export function useWriteHistory(params?: {
   // The query key includes the filter params so a param change refetches
   // rather than serving a stale cached page.
   return useConnectedQuery({
-    queryKey: ['writeHistory', params?.driver, params?.tag, params?.since, params?.limit],
+    queryKey: [
+      'writeHistory',
+      params?.driver,
+      params?.tag,
+      params?.since,
+      params?.limit,
+      params?.request_id,
+    ],
     queryFn: () => api.getWriteHistoryFiltered(params ?? {}),
     refetchInterval: 15000,
   })
@@ -318,22 +313,6 @@ export function useHealthzReady() {
     queryKey: ['healthzReady'],
     queryFn: api.getHealthzReady,
     refetchInterval: 15000,
-  })
-}
-
-/**
- * Driver connectivity test (POST /drivers/test) — spins up a THROWAWAY
- * driver instance server-side with the wizard's current type+settings,
- * measures the connection attempt, and always tears it down. Both
- * outcomes are 200 (connected or not); a rejected request (400) is
- * normalized into { outcome: 'rejected' } by the endpoint wrapper.
- *
- * Intentionally no cache invalidation: the probe registers nothing and
- * persists nothing, so no query can go stale because of it.
- */
-export function useDriverTest() {
-  return useMutation({
-    mutationFn: (req: DriverTestRequest) => api.postDriverTest(req.type, req.settings, req.name),
   })
 }
 
@@ -402,17 +381,18 @@ export function useCreateConfigBackup() {
  * Restore a server-side config backup (POST /configs/backups/{name}/restore).
  * The backend replays the backup through the full PUT /configs reload chain,
  * so a success invalidates the same broad runtime surface as useUpdateConfig
- * — plus the backup list itself, which gains the snapshot the restore took
- * of the replaced config. Rejected restores (400/404/503) resolve with
+ * — plus the backup list, which may gain a snapshot of the replaced
+ * file. Rejected restores (400/404/503) resolve with
  * { outcome: 'rejected' } instead of erroring, so the panel can show the
  * server's message verbatim.
  */
 export function useRestoreConfigBackup() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (name: string) => api.restoreConfigBackup(name),
+    ...configMutation((data: ConfigRestore) => api.restoreConfigBackup(data)),
     onSuccess: (result) => {
       if (result.outcome !== 'restored') return
+      recordReceipt(queryClient, result.receipt)
       // Mirror useUpdateConfig: a restore reloads the engine, so every
       // runtime view may change.
       queryClient.invalidateQueries({ queryKey: ['configs'] })

@@ -45,7 +45,15 @@ export const transportStatusSchema = z.object({
   queue_size: z.number(),
   dropped_commands: z.number(),
   endpoint: z.string().optional(),
+  test_target: z.string().optional(),
+  test_target_id: z.string().optional(),
   delivery: deliverySchema.optional(),
+})
+
+export const transportTestSchema = z.object({
+  ok: z.boolean(),
+  outcome: z.enum(['sent', 'suppressed', 'accepted', 'rejected', 'unknown']).optional(),
+  message: z.string().optional(),
 })
 
 export type TransportStatus = z.infer<typeof transportStatusSchema>

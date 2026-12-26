@@ -6,6 +6,7 @@ export {
 } from '@/types/configProjection'
 
 import { DATA_TYPES } from '@/types/config'
+import type { ConfigReceipt } from '@/types/configDocument'
 import type {
   DataPoint,
   DeadLetterEntry,
@@ -56,10 +57,13 @@ export interface GlobalTagsResponse {
 
 export interface WriteResponse {
   success: boolean
+  outcome_unknown?: boolean
+  request_id?: string
   error?: string
 }
 
 export interface DeadLetterResponse {
+  command_retry_count?: number
   failed_writes: DeadLetterEntry[]
   count: number
 }
@@ -81,7 +85,8 @@ export const writeAuditSourceSchema = z.enum(['api', 'api-batch', 'command'])
  */
 export const writeAuditValueSchema = z.union([z.number(), z.boolean(), z.string(), z.null()])
 
-export const writeAuditEntrySchema = z.object({
+const writeAuditFields = z.object({
+  request_id: z.string().optional(),
   /** RFC3339 with nanoseconds, e.g. "2024-01-01T12:00:00.123456789Z". */
   timestamp: z.string(),
   driver: z.string(),
@@ -92,6 +97,7 @@ export const writeAuditEntrySchema = z.object({
   /** Same DataType vocabulary as tag configs (core/types.go). */
   type: z.enum(DATA_TYPES),
   success: z.boolean(),
+  outcome_unknown: z.boolean().optional(),
   /** Present on failed writes. */
   error: z.string().optional(),
   source: writeAuditSourceSchema,
@@ -105,7 +111,16 @@ export const writeAuditEntrySchema = z.object({
   raw: z.boolean().optional(),
 })
 
+export const writeAuditEntrySchema = writeAuditFields.refine(
+  (row) => !(row.success && (row.outcome_unknown || row.error)),
+)
+
 export const writeHistoryResponseSchema = z.object({
+  total: z.int().nonnegative().optional(),
+  has_more: z.boolean().optional(),
+  limit: z.int().positive().optional(),
+  capacity: z.int().positive().optional(),
+  persistence_configured: z.boolean().optional(),
   /** Newest-first, server-capped (writeAuditCapacity). */
   writes: z.array(writeAuditEntrySchema),
   /** Entry count, mirroring DeadLetterResponse's shape (hub/route/write_history.go). */
@@ -255,8 +270,9 @@ export interface DriverTestRequest {
 export const driverTestResponseSchema = z.object({
   /** Lifecycle ended connected (equivalent to `connected`). */
   ok: z.boolean(),
-  /** Init + Start (the connection attempt) succeeded. */
+  /** A started driver may still be connecting. Only state=connected confirms it. */
   connected: z.boolean(),
+  state: z.string().optional(),
   /** Connect attempt duration (init+start, no teardown), milliseconds. */
   latency_ms: z.number(),
   /** Echo of the request `type`. */
@@ -373,8 +389,8 @@ export type ConfigBackupsResponse = z.infer<typeof configBackupsResponseSchema>
  * Normalized restore outcome (POST /configs/backups/{name}/restore).
  * `restored` is the 204 success — the backup content went through the
  * exact PUT /configs reload chain (parse → validate → ApplyConfig →
- * persist), and the replaced on-disk state was snapshotted first, so the
- * restore can itself be rolled back. `rejected` covers the statuses whose
+ * persist). Only a receipt confirms persistence and a rollback snapshot.
+ * `rejected` covers the statuses whose
  * body IS the answer: 400 (backup no longer passes validation — nothing
  * was applied), 404 (unknown/pruned backup name), 503 (no persisted
  * config path). Same normalization family as validateConfigs and
@@ -382,7 +398,7 @@ export type ConfigBackupsResponse = z.infer<typeof configBackupsResponseSchema>
  * ApiError from the endpoint wrapper.
  */
 export type ConfigBackupRestoreResult =
-  | { outcome: 'restored' }
+  | { outcome: 'restored'; receipt?: ConfigReceipt; backupSHA256?: string }
   | { outcome: 'rejected'; status: number; error: string }
 
 /**

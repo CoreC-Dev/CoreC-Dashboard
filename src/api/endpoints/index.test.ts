@@ -4,6 +4,7 @@ import { ApiError } from '@/api/client'
 import {
   createConfigBackup,
   getConfigBackupContent,
+  getConfigBackupPreview,
   getConfigBackups,
   getConfigs,
   getConfigsRaw,
@@ -95,7 +96,7 @@ describe('getConfigsRaw (GET /configs/raw)', () => {
     expect(result).toBe(yamlText)
     // Verify the request was shaped correctly.
     const [url, init] = mockFetch.mock.calls[0]
-    expect(url).toBe('/corec-proxy/configs/raw')
+    expect(url).toBe('/corec-proxy/configs/raw?source=1')
     expect(init?.method).toBeUndefined() // GET is the default
     expect(init?.headers.get('X-CoreC-Target')).toBe('http://127.0.0.1:9090')
     expect(init?.headers.get('Authorization')).toBe('Bearer test-secret-token')
@@ -300,10 +301,11 @@ describe('patchConfigs (PATCH /configs)', () => {
     mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
 
     const data = { 'log-level': 'debug' }
-    const result = await patchConfigs(data)
+    const result = await patchConfigs({ ...data, ifMatch: '"before"' })
 
     expect(result).toBeUndefined()
     const init = expectCorecRequest('/corec-proxy/configs', 'PATCH')
+    expect(new Headers(init?.headers).get('If-Match')).toBe('"before"')
     expect((init!.headers as Headers).get('Content-Type')).toBe('application/json')
     expect(JSON.parse(init?.body as string)).toEqual(data)
   })
@@ -316,7 +318,9 @@ describe('patchConfigs (PATCH /configs)', () => {
       }),
     )
 
-    await expect(patchConfigs({ 'log-level': 'debug' })).rejects.toThrow(ApiError)
+    await expect(patchConfigs({ 'log-level': 'debug', ifMatch: '"before"' })).rejects.toThrow(
+      ApiError,
+    )
   })
 })
 
@@ -523,7 +527,10 @@ describe('writeTag (POST /write)', () => {
     expect(result).toEqual(writeResponse)
     const init = expectCorecRequest('/corec-proxy/write', 'POST')
     expect((init!.headers as Headers).get('Content-Type')).toBe('application/json')
-    expect(JSON.parse(init?.body as string)).toEqual(cmd)
+    expect(JSON.parse(init?.body as string)).toEqual({
+      ...cmd,
+      request_id: expect.stringMatching(/^[a-f0-9]{32}$/),
+    })
   })
 
   it('throws ApiError on a 500 server error', async () => {
@@ -754,6 +761,19 @@ describe('getConfigBackupContent (GET /configs/backups/{name})', () => {
     expect((init!.headers as Headers).get('Accept')).toBe('application/yaml')
   })
 
+  it('binds the preview to the digest of that response only', async () => {
+    const digest = 'a'.repeat(64)
+    const yaml = '# keep line endings\r\nglobal: {}\r\n'
+    for (const proof of [digest, '', 'bad', `${digest}, ${digest}`]) {
+      mockFetch.mockResolvedValueOnce(new Response(yaml, { headers: { 'X-Backup-SHA256': proof } }))
+      await expect(getConfigBackupPreview('123.yaml')).resolves.toEqual({
+        yaml,
+        backupSHA256: proof === digest ? digest : undefined,
+      })
+    }
+    expect(mockFetch.mock.calls[0][1].cache).toBe('no-store')
+  })
+
   it('encodes the backup name into the path', async () => {
     mockFetch.mockResolvedValueOnce(
       new Response('node:\n', {
@@ -841,16 +861,32 @@ describe('createConfigBackup (POST /configs/backups)', () => {
 })
 
 describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
-  it('resolves { outcome: restored } on a 204', async () => {
-    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const request = {
+    name: '1767225600123456789.yaml',
+    ifMatch: '"before"',
+    backupSHA256: 'a'.repeat(64),
+  }
+  it('binds restore to both the active version and the reviewed bytes', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(null, {
+        status: 204,
+        headers: { ETag: '"after"', 'X-Backup-SHA256': request.backupSHA256 },
+      }),
+    )
 
-    const result = await restoreConfigBackup('1767225600123456789.yaml')
+    const result = await restoreConfigBackup(request)
 
-    expect(result).toEqual({ outcome: 'restored' })
+    expect(result).toMatchObject({
+      outcome: 'restored',
+      receipt: { etag: '"after"' },
+      backupSHA256: request.backupSHA256,
+    })
     const init = expectCorecRequest(
-      '/corec-proxy/configs/backups/1767225600123456789.yaml/restore',
+      '/corec-proxy/configs/backups/1767225600123456789.yaml/restore?reviewed=1',
       'POST',
     )
+    expect(new Headers(init?.headers).get('If-Match')).toBe(request.ifMatch)
+    expect(new Headers(init?.headers).get('If-Backup-SHA256')).toBe(request.backupSHA256)
     // No request body — the server reads the backup file itself.
     expect(init?.body).toBeUndefined()
   })
@@ -865,7 +901,7 @@ describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
       ),
     )
 
-    const result = await restoreConfigBackup('1767225600123456789.yaml')
+    const result = await restoreConfigBackup(request)
 
     expect(result).toEqual({
       outcome: 'rejected',
@@ -882,7 +918,7 @@ describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
       }),
     )
 
-    const result = await restoreConfigBackup('999.yaml')
+    const result = await restoreConfigBackup({ ...request, name: '999.yaml' })
 
     expect(result).toEqual({
       outcome: 'rejected',
@@ -899,7 +935,7 @@ describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
       }),
     )
 
-    const result = await restoreConfigBackup('1767225600123456789.yaml')
+    const result = await restoreConfigBackup(request)
 
     expect(result).toEqual({
       outcome: 'rejected',
@@ -916,7 +952,50 @@ describe('restoreConfigBackup (POST /configs/backups/{name}/restore)', () => {
       }),
     )
 
-    await expect(restoreConfigBackup('1767225600123456789.yaml')).rejects.toThrow(ApiError)
+    await expect(restoreConfigBackup(request)).rejects.toThrow(ApiError)
+  })
+
+  it.each(['*', 'W/"before"', '"a", "b"', ''])(
+    'refuses an ambiguous version: %s',
+    async (ifMatch) => {
+      await expect(restoreConfigBackup({ ...request, ifMatch })).rejects.toMatchObject({
+        status: 428,
+      })
+      expect(mockFetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([undefined, '', '*', 'abc', 'A'.repeat(64)])(
+    'does not send a restore without a valid digest (%s)',
+    async (backupSHA256) => {
+      await expect(restoreConfigBackup({ ...request, backupSHA256 })).rejects.toMatchObject({
+        status: 428,
+      })
+      expect(mockFetch).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['', '"after"'],
+    ['b'.repeat(64), '"after"'],
+    [request.backupSHA256, ''],
+    [request.backupSHA256, 'W/"after"'],
+    [request.backupSHA256, request.ifMatch],
+  ])('withholds an unverified restore receipt (%s, %s)', async (proof, version) => {
+    const headers = new Headers({ ETag: version })
+    if (proof) headers.set('X-Backup-SHA256', proof)
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204, headers }))
+    await expect(restoreConfigBackup(request)).resolves.toMatchObject({
+      outcome: 'restored',
+      receipt: undefined,
+      backupSHA256: undefined,
+    })
+  })
+
+  it('does not turn a stale restore into a retryable refusal', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 412 }))
+    await expect(restoreConfigBackup(request)).rejects.toMatchObject({ status: 412 })
+    expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 })
 
