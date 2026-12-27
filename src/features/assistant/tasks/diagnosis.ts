@@ -1,53 +1,43 @@
-/**
- * features/assistant/tasks/diagnosis.ts — "why has this driver stopped?" as a
- * bounded task.
- *
- * One snapshot, one model call, one validated structure. The model never sees a
- * raw config, never runs a tool, and never produces free text that the UI
- * renders as truth: every fact must cite an evidence id from the snapshot, and
- * facts that cite nothing are dropped before they reach the operator.
- */
+/** Read a bounded snapshot first. The model can only prioritize supported checks on that snapshot. */
 import { getDiagnosticsSnapshot } from '@/api/endpoints'
 import { DELIVERY_GUIDANCE } from '@/features/assistant/delivery'
 import type { ProviderSendOptions } from '@/features/assistant/provider'
-import { estimateChatRequestBytes, streamChat } from '@/features/assistant/provider'
+import { streamChat } from '@/features/assistant/provider'
+import { REVIEW_PROMPT } from '@/features/assistant/tasks/reviewPrompt'
 import { isAbortError } from '@/lib/abort'
-import { classifyEndpoint, recordEgress, taskDataCategories } from '@/lib/aiEgress'
-import type { AiTaskRequest } from '@/types/aiTask'
-import type { AssistantMessage, AssistantProvider } from '@/types/assistant'
-import { type Diagnosis, type DiagnosisResult, diagnosisSchema } from '@/types/diagnosis'
-import type { DiagnosticsSnapshot } from '@/types/diagnostics'
+import { taskDataCategories } from '@/lib/aiEgress'
+import { reviewOptions, validateReview } from '@/lib/evidenceReview'
+import type { AiTaskAnswer, AiTaskRequest } from '@/types/aiTask'
+import type { AssistantProvider } from '@/types/assistant'
+import type { Diagnosis, DiagnosisResult } from '@/types/diagnosis'
+import type { DiagnosticsEvidence, DiagnosticsSnapshot } from '@/types/diagnostics'
 
 export type { Diagnosis, DiagnosisResult } from '@/types/diagnosis'
 
-/** Snapshot serialization budget; beyond it the prompt is trimmed by priority. */
 const MAX_PROMPT_CHARS = 96_000
-
-const SYSTEM_PROMPT = `You diagnose industrial data acquisition and delivery problems for a plant operator.
-You will receive one JSON object: the target under investigation, the observation window, and a snapshot of collected evidence. Each evidence item has an id, a kind, a subject and values.
-
-Rules:
-- Answer with a single JSON object, no prose outside it, matching this shape:
-  {"summary": string,
-   "facts": [{"statement": string, "evidence_ids": string[]}],
-   "hypotheses": [{"cause": string, "supporting": string[], "contradicting": string[], "confidence": "low"|"medium"|"high"}],
-   "missing_evidence": [{"what": string, "why_needed": string, "how_to_get": string}],
-   "next_steps": [{"action": string, "where": string}]}
-- Every fact must cite at least one evidence id that exists in the snapshot. A fact you cannot cite is not a fact; put the gap in missing_evidence instead.
-- "supporting" and "contradicting" are short sentences that refer to what the evidence shows, not new claims.
-- If the evidence is insufficient to name a cause, say so and confine yourself to missing_evidence and next_steps.
-- Do not propose restarting, pausing, resuming or writing to a device. You produce an explanation and a checklist, nothing else.
-- Values in the snapshot are observations at captured_at, not live readings. Do not describe them as current.
+const SYSTEM_PROMPT = `${REVIEW_PROMPT}
+Review a diagnostic snapshot for the supplied target at captured_at, not a live reading. Respect target, related and instance scope. A paused schedule and a working connection may coexist. Check quality and sample time before interpreting a measurement.
 ${DELIVERY_GUIDANCE}`
+
+interface ReviewOptions {
+  signal: AbortSignal
+  beforeSend?: ProviderSendOptions['beforeSend']
+}
+
+function matchesTarget(request: AiTaskRequest, item: DiagnosticsEvidence) {
+  const { kind, name } = request.target
+  if (item.truncated || (item.scope && item.scope !== 'target')) return false
+  if (kind === 'driver' || kind === 'transport') {
+    return item.kind === `${kind}_status` && item.subject === name
+  }
+  if (kind === 'tag') return item.kind === 'tag_value' && item.values.tag === name
+  return false
+}
 
 export async function runDiagnosis(
   request: AiTaskRequest,
-  provider: AssistantProvider,
-  options: {
-    signal: AbortSignal
-    beforeSend?: ProviderSendOptions['beforeSend']
-    snapshot?: DiagnosticsSnapshot
-  },
+  provider: AssistantProvider | undefined,
+  options: ReviewOptions & { snapshot?: DiagnosticsSnapshot },
 ): Promise<DiagnosisResult> {
   options.signal.throwIfAborted()
   const snapshot =
@@ -59,214 +49,112 @@ export async function runDiagnosis(
       ...(request.window ? { since: request.window.since, until: request.window.until } : {}),
     }))
   options.signal.throwIfAborted()
-
-  const budgeted = budgetSnapshot(snapshot, request.target.kind)
-  const messages: AssistantMessage[] = [
-    { role: 'system', content: SYSTEM_PROMPT },
-    {
-      role: 'user',
-      content: JSON.stringify({
-        target: request.target,
-        window: budgeted.window ?? null,
-        captured_at: budgeted.captured_at,
-        evidence: budgeted.evidence,
-        unavailable: budgeted.unavailable,
-        truncated: budgeted.truncated,
-      }),
-    },
-  ]
-
-  const evidenceIds = budgeted.evidence.map((item) => item.id)
-  let parsed: Diagnosis | null
+  const available = snapshot.evidence.some((item) => matchesTarget(request, item))
+  if (!available || request.evidenceOnly || !provider) {
+    return { diagnosis: null, snapshot, ...(!available ? { missingTarget: true } : {}) }
+  }
+  const sent = budgetSnapshot(snapshot, request)
+  const base = { snapshot, sentEvidenceCount: sent.evidence.length }
+  if (!sent.evidence.some((item) => matchesTarget(request, item))) {
+    return { ...base, diagnosis: null, failure: 'invalid_model_output' }
+  }
   try {
-    const raw = await callModel(
-      provider,
-      messages,
-      options.signal,
-      evidenceIds,
-      options.beforeSend,
-      request.taskId,
-      'diagnose',
-      budgeted,
-    )
-    const checked = diagnosisSchema.safeParse(tryParse(raw))
-    parsed = checked.success ? checked.data : null
+    const diagnosis = await reviewSnapshot(provider, request, options, sent)
+    return diagnosis
+      ? { ...base, diagnosis }
+      : { ...base, diagnosis: null, failure: 'invalid_model_output' }
   } catch (error) {
     if (options.signal.aborted || isAbortError(error)) throw error
-    return {
-      diagnosis: null,
-      snapshot: budgeted,
-      unsupportedFacts: 0,
-      failure: 'model_request_failed',
-    }
-  }
-  if (!parsed) {
-    return {
-      diagnosis: null,
-      snapshot: budgeted,
-      unsupportedFacts: 0,
-      failure: 'invalid_model_output',
-    }
-  }
-
-  const knownIds = new Set(budgeted.evidence.map((e) => e.id))
-  const facts = parsed.facts.filter(
-    (f) => f.evidence_ids.length > 0 && f.evidence_ids.every((id) => knownIds.has(id)),
-  )
-  const unsupportedFacts = parsed.facts.length - facts.length
-
-  return {
-    diagnosis: { ...parsed, facts },
-    snapshot: budgeted,
-    unsupportedFacts,
+    return { ...base, diagnosis: null, failure: 'model_request_failed' }
   }
 }
 
-/** One follow-up question about an existing result, bounded to the same snapshot. */
+/** Follow-ups select evidence again; neither the question nor the model can supply a new reading. */
 export async function runFollowUp(
   task: {
     request: AiTaskRequest
     result: DiagnosisResult
-    answers?: { question: string; answer: string }[]
+    answers?: Pick<AiTaskAnswer, 'question' | 'answer'>[]
   },
   question: string,
   provider: AssistantProvider,
-  options: { signal: AbortSignal; beforeSend?: ProviderSendOptions['beforeSend'] },
-): Promise<string> {
-  if (!task.result.diagnosis)
-    throw new Error('follow-up unavailable because no validated diagnosis exists')
-  const messages: AssistantMessage[] = [
-    {
-      role: 'system',
-      content: `You answer one follow-up question about a diagnosis you already produced.
-You have the same evidence snapshot and the two most recent earlier question-and-answer pairs. Answer in at most four sentences.
-Refer to evidence by its id when you rely on it. If the evidence does not answer the question, say what is missing instead of guessing.
-Do not propose device actions. Observations are from captured_at, not live.
-${DELIVERY_GUIDANCE}`,
-    },
-    {
-      role: 'user',
-      content: JSON.stringify({
-        target: task.request.target,
-        window: task.result.snapshot.window ?? null,
-        captured_at: task.result.snapshot.captured_at,
-        truncated: task.result.snapshot.truncated,
-        diagnosis: task.result.diagnosis,
-        evidence: task.result.snapshot.evidence,
-        unavailable: task.result.snapshot.unavailable,
-        recent_answers: (task.answers ?? [])
-          .slice(-2)
-          .map(({ question: priorQuestion, answer }) => ({
-            question: priorQuestion,
-            answer,
-          })),
-        question,
-      }),
-    },
-  ]
-  const raw = await callModel(
-    provider,
-    messages,
-    options.signal,
-    task.result.snapshot.evidence.map((item) => item.id),
-    options.beforeSend,
-    task.request.taskId,
-    'diagnose-follow-up',
-    task.result.snapshot,
-    Boolean(task.answers?.length),
-  )
-  return filterFollowUpEvidence(raw, new Set(task.result.snapshot.evidence.map((item) => item.id)))
-}
-
-function filterFollowUpEvidence(raw: string, knownIds: Set<string>): string {
-  const sentences = raw.split(/(?<=[.!?])\s+|\n+/u)
-  const kept = sentences.filter((sentence) => {
-    const references = sentence.match(/\bev-[A-Za-z0-9_-]+\b/g) ?? []
-    return references.every((id) => knownIds.has(id))
-  })
-  return (
-    kept
-      .map((sentence) => sentence.trim())
-      .filter(Boolean)
-      .join(' ') || 'No answer was retained because it cited evidence that was not in the snapshot.'
-  )
-}
-
-/** Sends one completion and records the egress metadata (never the content). */
-async function callModel(
-  provider: AssistantProvider,
-  messages: AssistantMessage[],
-  signal: AbortSignal,
-  evidenceIds: string[],
-  beforeSend: ProviderSendOptions['beforeSend'],
-  taskId: string,
-  kind: string,
-  snapshot: DiagnosticsSnapshot,
-  hasAnswers = false,
-): Promise<string> {
-  const { host } = classifyEndpoint(provider.baseUrl)
-  const bytes = estimateChatRequestBytes(provider, messages, [])
-  try {
-    const categories = [
-      ...new Set([
-        ...taskDataCategories(kind),
-        ...snapshot.evidence.map((item) => item.kind),
-        ...(hasAnswers ? ['recent_answers'] : []),
-      ]),
-    ]
-    const turn = await streamChat(provider, messages, [], () => {}, signal, {
-      beforeSend,
-      categories,
-    })
-    recordEgress({
-      at: new Date().toISOString(),
-      host,
-      taskId,
-      kind,
-      bytes,
-      evidenceIds,
-      status: 'sent',
-    })
-    return turn.content
-  } catch (err) {
-    recordEgress({
-      at: new Date().toISOString(),
-      host,
-      taskId,
-      kind,
-      bytes,
-      evidenceIds,
-      status: 'failed',
-    })
-    throw err
+  options: ReviewOptions,
+): Promise<Diagnosis> {
+  const { request, result, answers } = task
+  const snapshot = budgetSnapshot(result.snapshot, request)
+  if (!result.diagnosis || !snapshot.evidence.some((item) => matchesTarget(request, item))) {
+    throw new Error('No validated diagnosis for this target')
   }
+  const answer = await reviewSnapshot(provider, request, options, snapshot, {
+    question,
+    diagnosis: result.diagnosis,
+    recent_answers: (answers ?? []).slice(-2).map(({ question, answer }) => ({ question, answer })),
+  })
+  if (!answer) throw new Error('Invalid evidence selection')
+  return answer
 }
 
-function tryParse(raw: string): unknown {
-  const trimmed = raw
-    .trim()
-    .replace(/^```(?:json)?/i, '')
-    .replace(/```$/, '')
-    .trim()
+async function reviewSnapshot(
+  provider: AssistantProvider,
+  request: AiTaskRequest,
+  { signal, beforeSend }: ReviewOptions,
+  snapshot: DiagnosticsSnapshot,
+  followUp?: {
+    question: string
+    diagnosis: Diagnosis
+    recent_answers: Pick<AiTaskAnswer, 'question' | 'answer'>[]
+  },
+): Promise<Diagnosis | null> {
+  const kind = followUp ? 'diagnose-follow-up' : 'diagnose'
+  const categories = [
+    ...new Set([
+      ...taskDataCategories(kind),
+      ...snapshot.evidence.map((item) => item.kind),
+      ...(followUp?.recent_answers.length ? ['recent_answers'] : []),
+    ]),
+  ]
+  const content = JSON.stringify({
+    target: request.target,
+    window: snapshot.window ?? null,
+    captured_at: snapshot.captured_at,
+    evidence: snapshot.evidence,
+    review_options: reviewOptions(snapshot.evidence),
+    unavailable: snapshot.unavailable,
+    truncated: snapshot.truncated,
+    tag_values_complete: snapshot.tag_values_complete,
+    truncated_reasons: snapshot.truncated_reasons,
+    ...followUp,
+  })
+  const turn = await streamChat(
+    provider,
+    [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content },
+    ],
+    [],
+    () => {},
+    signal,
+    { beforeSend, categories, taskId: request.taskId, kind },
+  )
+  signal.throwIfAborted()
+  if (turn.toolCalls.length || turn.content.length > 4096) return null
   try {
-    return JSON.parse(trimmed)
+    const raw: unknown = JSON.parse(
+      turn.content
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```$/, ''),
+    )
+    return validateReview(raw, snapshot.evidence)
   } catch {
     return null
   }
 }
 
-/**
- * budgetSnapshot trims evidence to the prompt budget by priority: status
- * evidence first (it explains "no data"), history last (it is bulky). The
- * trimming is visible to the model through `truncated`.
- */
 function budgetSnapshot(
   snapshot: DiagnosticsSnapshot,
-  targetType: AiTaskRequest['target']['kind'],
+  request: AiTaskRequest,
 ): DiagnosticsSnapshot {
-  const size = JSON.stringify(snapshot).length
-  if (size <= MAX_PROMPT_CHARS) return snapshot
-
   const priority = [
     'engine_stats',
     'driver_status',
@@ -277,34 +165,25 @@ function budgetSnapshot(
     'dead_letters',
     'write_history',
   ]
-  const targetPriority: Partial<Record<AiTaskRequest['target']['kind'], string>> = {
-    driver: 'driver_status',
-    transport: 'transport_status',
-    tag: 'tag_value',
-    alert: 'alerts',
-    config: 'engine_stats',
-    rule: 'alerts',
+  const rank = (item: DiagnosticsEvidence) => {
+    if (matchesTarget(request, item)) return -1
+    const index = priority.indexOf(item.kind)
+    return index < 0 ? priority.length : index
   }
-  const targetKind = targetPriority[targetType]
-  const orderedKinds = targetKind
-    ? [targetKind, ...priority.filter((kind) => kind !== targetKind)]
-    : priority
-  const rank = (kind: string) => {
-    const index = orderedKinds.indexOf(kind)
-    return index < 0 ? orderedKinds.length : index
-  }
-  const ranked = [...snapshot.evidence].sort((a, b) => rank(a.kind) - rank(b.kind))
-  const kept: DiagnosticsSnapshot['evidence'] = []
-  let used = 0
+  const ranked = [...snapshot.evidence].sort((a, b) => rank(a) - rank(b))
+  const kept: DiagnosticsEvidence[] = []
+  let used = JSON.stringify({ ...snapshot, evidence: [] }).length
   for (const item of ranked) {
-    const len = JSON.stringify(item).length
-    if (used + len > MAX_PROMPT_CHARS) break
+    const len = JSON.stringify(item).length + JSON.stringify(reviewOptions([item])).length + 1
+    if (used + len > MAX_PROMPT_CHARS) continue
     kept.push(item)
     used += len
   }
+  if (kept.length === snapshot.evidence.length) return snapshot
   return {
     ...snapshot,
     evidence: kept,
+    tag_values_complete: false,
     truncated: true,
     truncated_note: `evidence trimmed to ${kept.length} of ${snapshot.evidence.length} items for the prompt budget`,
   }

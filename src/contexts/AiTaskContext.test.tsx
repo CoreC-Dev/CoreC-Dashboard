@@ -17,13 +17,7 @@ import type { AssistantProvider } from '@/types/assistant'
 
 function diagnosisResult(age = 0) {
   return {
-    diagnosis: {
-      summary: 'observed error',
-      facts: [],
-      hypotheses: [],
-      missing_evidence: [],
-      next_steps: [],
-    },
+    diagnosis: { focus: [] },
     snapshot: {
       captured_at: new Date(Date.now() - age).toISOString(),
       schema_version: '1',
@@ -32,7 +26,6 @@ function diagnosisResult(age = 0) {
       unavailable: [],
       truncated: false,
     },
-    unsupportedFacts: 0,
   }
 }
 
@@ -77,7 +70,7 @@ function Nav() {
 
 function renderProvider(
   runner: AiTaskRunner,
-  followUp: AiTaskFollower = async () => 'answer',
+  followUp: AiTaskFollower = async () => ({ focus: [] }),
   path = '/corec/inst-a/monitor',
 ) {
   return render(
@@ -261,7 +254,9 @@ describe('AiTaskProvider', () => {
   })
 
   it('answers a follow-up and records it on the task', async () => {
-    const followUp = vi.fn(async () => 'the switch port is down')
+    const followUp = vi.fn<AiTaskFollower>(async () => ({
+      focus: [{ id: 'ev-1', check: 'connection' }],
+    }))
     renderProvider(async () => diagnosisResult(), followUp)
 
     await act(async () => {
@@ -276,12 +271,12 @@ describe('AiTaskProvider', () => {
     expect(task?.followUps).toBe(1)
     expect(task?.answers?.[0]).toMatchObject({
       question: 'is the cable the problem?',
-      answer: 'the switch port is down',
+      answer: { focus: [{ id: 'ev-1', check: 'connection' }] },
     })
   })
 
   it('refuses a follow-up past the budget and on a task that is not done', async () => {
-    const followUp = vi.fn(async () => 'answer')
+    const followUp = vi.fn(async () => ({ focus: [] }))
     renderProvider(async () => diagnosisResult(), followUp)
 
     // Not started: nothing to follow up on.
@@ -302,7 +297,7 @@ describe('AiTaskProvider', () => {
   })
 
   it('requires an explicit old-snapshot choice before spending or sending a follow-up', async () => {
-    const followUp = vi.fn(async () => 'answer')
+    const followUp = vi.fn(async () => ({ focus: [] }))
     renderProvider(async () => diagnosisResult(SNAPSHOT_MAX_AGE_MS + 1), followUp)
     await act(async () => {
       await api?.start(request())
@@ -324,7 +319,7 @@ describe('AiTaskProvider', () => {
     const followUp: AiTaskFollower = async (_task, _question, options) => {
       await options.beforeSend?.({ host: 'model.test', external: true, requestBytes: 123 })
       sent()
-      return 'answer'
+      return { focus: [] }
     }
     renderProvider(async () => diagnosisResult(), followUp)
     await act(async () => {
@@ -345,7 +340,7 @@ describe('AiTaskProvider', () => {
       headers: { 'X-Test': 'original' },
     }
     const runner = vi.fn<AiTaskRunner>(async () => diagnosisResult())
-    const followUp = vi.fn<AiTaskFollower>(async () => 'answer')
+    const followUp = vi.fn<AiTaskFollower>(async () => ({ focus: [] }))
     renderProvider(runner, followUp)
     await act(async () => {
       await api?.start(request(), provider)

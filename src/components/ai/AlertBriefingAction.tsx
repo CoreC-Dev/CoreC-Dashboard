@@ -1,4 +1,4 @@
-import { Sparkles } from 'lucide-react'
+import { ClipboardList } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getActiveConnection } from '@/api/activeConnection'
@@ -21,6 +21,7 @@ export function AlertBriefingAction() {
     setRequest({
       taskId: `briefing-${createRequestId()}`,
       kind: 'briefing',
+      evidenceOnly: true,
       instanceId: connection.instanceId,
       connectionId: connection.baseUrl,
       target: { kind: 'alert', name: 'all' },
@@ -49,14 +50,21 @@ export function AlertBriefingAction() {
           <option value="60">{t('aiTask.briefLast1h')}</option>
           <option value="1440">{t('aiTask.briefLast24h')}</option>
         </select>
-        <Button size="sm" variant="outline" disabled={!getActiveConnection()} onClick={start}>
-          <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-          {t('aiTask.briefStart')}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!getActiveConnection()}
+          onClick={start}
+        >
+          <ClipboardList aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />
+          {t('aiBrief.start')}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">{t('aiTask.briefReadOnly')}</p>
+      <p className="text-xs text-muted-foreground">{t('aiBrief.scope')}</p>
       {request ? (
         <AiTaskPanel
+          key={request.taskId}
           open={open}
           onOpenChange={setOpen}
           request={request}

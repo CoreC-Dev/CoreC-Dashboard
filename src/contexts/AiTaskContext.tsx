@@ -9,6 +9,7 @@ import { isDiagnosisSnapshotExpired } from '@/lib/aiTaskSnapshot'
 import { loadSelectedProvider } from '@/lib/assistantStorage'
 import { useAiTaskStore } from '@/stores/aiTaskStore'
 import {
+  type AiTaskAnswer,
   type AiTaskKind,
   type AiTaskRecord,
   type AiTaskRequest,
@@ -16,6 +17,7 @@ import {
   MAX_FOLLOW_UPS,
 } from '@/types/aiTask'
 import type { AssistantProvider } from '@/types/assistant'
+import type { BriefingResult, BriefingSnapshot } from '@/types/briefing'
 import type { DiagnosisResult } from '@/types/diagnosis'
 import type { DiagnosticsSnapshot } from '@/types/diagnostics'
 
@@ -42,13 +44,13 @@ interface TaskOptions {
 }
 export type AiTaskRunner = (
   request: AiTaskRequest,
-  options: TaskOptions & { snapshot?: DiagnosticsSnapshot },
+  options: TaskOptions & { snapshot?: DiagnosticsSnapshot; briefingSnapshot?: BriefingSnapshot },
 ) => Promise<unknown>
 export type AiTaskFollower = (
   task: AiTaskRecord,
   question: string,
   options: TaskOptions,
-) => Promise<string>
+) => Promise<AiTaskAnswer['answer']>
 
 interface AiTaskContextValue {
   start: (
@@ -185,27 +187,36 @@ export function AiTaskProvider({
         throw new Error('task connection changed; start a new task against the active instance')
       const store = useAiTaskStore.getState()
       const previous = store.tasks[taskId]
-      const prior = retrySnapshot ? (previous?.result as DiagnosisResult | undefined) : undefined
+      const prior = retrySnapshot
+        ? (previous?.result as DiagnosisResult | BriefingResult | undefined)
+        : undefined
       if (
         retrySnapshot &&
         (!prior?.snapshot ||
-          prior.diagnosis ||
-          kind !== 'diagnose' ||
+          (kind !== 'diagnose' && kind !== 'briefing') ||
+          (kind === 'briefing') !== 'brief' in prior ||
+          previous.request.window?.since !== parsed.window?.since ||
+          previous.request.window?.until !== parsed.window?.until ||
+          previous.request.instanceId !== parsed.instanceId ||
+          previous.request.connectionId !== parsed.connectionId ||
           previous.request.kind !== kind ||
           previous.request.target.kind !== parsed.target.kind ||
           previous.request.target.name !== parsed.target.name ||
           previous.state === 'stale' ||
           pinnedTasks.current.get(taskId)?.generation !== generation)
       ) {
-        throw new Error('Cannot retry a diagnosis outside its captured target')
+        throw new Error('Cannot reuse observations outside their captured target')
       }
       cancel(taskId)
-      const selected = provider ?? loadSelectedProvider()
+      const selected = parsed.evidenceOnly ? undefined : (provider ?? loadSelectedProvider())
       const pinned = selected
         ? { ...selected, ...(selected.headers ? { headers: { ...selected.headers } } : {}) }
         : undefined
       pinnedTasks.current.set(taskId, { provider: pinned, authorizeEgress, generation })
       store.create(parsed, prior)
+      const retained = useAiTaskStore.getState().tasks
+      for (const key of pinnedTasks.current.keys())
+        if (!Object.hasOwn(retained, key)) pinnedTasks.current.delete(key)
       const controller = new AbortController()
       const { signal } = controller
       const checkBoundary = () => {
@@ -227,7 +238,11 @@ export function AiTaskProvider({
           signal,
           provider: pinned,
           beforeSend,
-          ...(prior ? { snapshot: prior.snapshot } : {}),
+          ...(prior
+            ? 'brief' in prior
+              ? { briefingSnapshot: prior.snapshot }
+              : { snapshot: prior.snapshot }
+            : {}),
         })
         checkBoundary()
         store.finish(taskId, result)

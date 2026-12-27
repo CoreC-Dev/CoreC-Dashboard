@@ -39,18 +39,27 @@ export const useAiTaskStore = create<AiTaskStoreState>((set, get) => ({
   tasks: {},
 
   create: (request, retainedResult) =>
-    set((s) => ({
-      tasks: {
-        ...s.tasks,
-        [request.taskId]: {
-          request,
-          ...(retainedResult ? { result: retainedResult } : {}),
-          state: 'running',
-          followUps: 0,
-          startedAt: now(),
+    set((s) => {
+      const tasks = { ...s.tasks }
+      delete tasks[request.taskId]
+      const completed = Object.values(tasks).filter(
+        (task) => task.state !== 'running' && task.request.instanceId === request.instanceId,
+      )
+      for (const old of completed.slice(0, Math.max(0, completed.length - 19)))
+        delete tasks[old.request.taskId]
+      return {
+        tasks: {
+          ...tasks,
+          [request.taskId]: {
+            request,
+            ...(retainedResult ? { result: retainedResult } : {}),
+            state: 'running',
+            followUps: 0,
+            startedAt: now(),
+          },
         },
-      },
-    })),
+      }
+    }),
 
   finish: (taskId, result) => {
     const task = get().tasks[taskId]

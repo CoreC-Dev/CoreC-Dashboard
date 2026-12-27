@@ -7,6 +7,7 @@
  * time, and the result is a structured payload an operator accepts or ignores.
  */
 import { z } from 'zod'
+import type { EvidenceReview } from '@/types/evidenceReview'
 
 export const AI_TASK_KINDS = ['diagnose', 'config-proposal', 'rule-cases', 'briefing'] as const
 export type AiTaskKind = (typeof AI_TASK_KINDS)[number]
@@ -46,7 +47,15 @@ export const aiTaskRequestSchema = z
       name: z.string().min(1),
     }),
     window: aiTaskWindowSchema.optional(),
-    /** Bounded free-text intent for drafts/cases, e.g. the rule expression. */
+    /** Operator intent and exact rule source have independent budgets. */
+    evidenceOnly: z.boolean().optional(),
+    ruleExpression: z
+      .string()
+      .refine(
+        (value) => new TextEncoder().encode(value).length <= 16 * 1024,
+        'Rule expression exceeds 16 KiB',
+      )
+      .optional(),
     instruction: z.string().max(2000).optional(),
     createdAt: z.string().min(1),
   })
@@ -85,7 +94,7 @@ export type AiTaskState = 'running' | 'done' | 'error' | 'cancelled' | 'stale'
 /** One answered follow-up: the question asked and the model's bounded answer. */
 export interface AiTaskAnswer {
   question: string
-  answer: string
+  answer: EvidenceReview
   askedAt: string
 }
 

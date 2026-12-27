@@ -1,17 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
 import { collectBriefingEvidence } from '@/api/briefing'
+import { apiRequest } from '@/api/client'
 import { streamChat } from '@/features/assistant/provider'
 import { runBriefing } from '@/features/assistant/tasks/briefing'
 import { loadEgressLog } from '@/lib/aiEgress'
+import { briefingRecords } from '@/lib/briefingRecords'
+import { validateReview } from '@/lib/evidenceReview'
 import type { AiTaskRequest } from '@/types/aiTask'
-import { type BriefingSnapshot, validateBrief } from '@/types/briefing'
 
-vi.mock('@/api/briefing', () => ({ collectBriefingEvidence: vi.fn() }))
-vi.mock('@/features/assistant/provider', () => ({
-  streamChat: vi.fn(),
-  estimateChatRequestBytes: vi.fn(() => 100),
+vi.mock('@/api/client', async (original) => ({
+  ...(await original<typeof import('@/api/client')>()),
+  apiRequest: vi.fn(),
 }))
+vi.mock('@/features/assistant/provider', () => ({ streamChat: vi.fn() }))
 const request: AiTaskRequest = {
   taskId: 'brief-1',
   kind: 'briefing',
@@ -21,192 +23,218 @@ const request: AiTaskRequest = {
   createdAt: '2026-11-29T10:00:00Z',
   window: { since: '2026-11-29T09:00:00Z', until: '2026-11-29T10:00:00Z' },
 }
+const connection = {
+  instanceId: request.instanceId,
+  baseUrl: request.connectionId,
+  secret: 'private',
+}
 const at = '2026-11-29T09:30:00Z'
 const provider = { name: 'local', baseUrl: 'http://127.0.0.1/v1', model: 'test' }
-const snapshot: BriefingSnapshot = {
-  captured_at: '2026-11-29T10:00:00Z',
-  window: request.window!,
-  complete: false,
-  truncated: false,
-  coverage: [
-    {
-      source: 'alerts',
-      available: true,
-      received: 1,
-      in_window: 1,
-      included: 1,
-      limit: 100,
-      capped: false,
-      invalid_timestamps: 0,
-      history_bounded: true,
-    },
-  ],
-  evidence: [
-    {
-      id: 'alerts:1',
-      source: 'alerts',
-      kind: 'alert_acked',
-      at,
-      subject: 'plc/temp',
-      values: { rule: 'r' },
-    },
-    {
-      id: 'write_history:1',
-      source: 'write_history',
-      kind: 'write',
-      at: '2026-11-29T09:00:00Z',
-      subject: 'plc/temp',
-      values: { success: false, error: 'timeout' },
-    },
-  ],
+const alert = {
+  key: 'r|plc-A|temp',
+  rule: 'r',
+  driver: 'plc-A',
+  tag: 'temp',
+  quality: 0,
+  first_fired: at,
+  last_fired: at,
+  count: 1,
+  acked: true,
 }
-const brief = {
-  summary: 'Retained records show an acknowledged alert and an earlier failed write.',
-  affected_objects: [
-    { name: 'plc/temp', statement: 'An alert was recorded.', evidence_ids: ['alerts:1'] },
-  ],
-  timeline: [
-    { at, statement: 'Alert acknowledged.', evidence_ids: ['alerts:1'] },
-    { at: '2026-11-29T09:00:00Z', statement: 'Write failed.', evidence_ids: ['write_history:1'] },
-  ],
-  common_errors: [{ statement: 'A timeout was recorded.', evidence_ids: ['write_history:1'] }],
-  known_actions: [{ statement: 'An acknowledgement was recorded.', evidence_ids: ['alerts:1'] }],
-  follow_up_checks: [{ what: 'Check the device log.', why_needed: 'The history is bounded.' }],
+const brief = { focus: [{ id: 'alerts:1', check: 'alert' }] }
+const beforeSend = vi.fn(async () => 'once' as const)
+const options = { signal: new AbortController().signal, beforeSend }
+const run = () => runBriefing(request, provider, options)
+
+function empty(path: string) {
+  if (path === '/alerts') return { alerts: [], history: [], active_count: 0, acked_count: 0 }
+  if (path.startsWith('/write/history')) return { writes: [], count: 0, has_more: false }
+  if (path.startsWith('/write/failed')) return { failed_writes: [], count: 0 }
+  if (path === '/configs/audit') return { changes: [], count: 0 }
+  throw new Error(`unexpected path ${path}`)
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  setActiveConnection({ instanceId: 'i1', baseUrl: 'http://corec.local', secret: '' })
-  vi.mocked(collectBriefingEvidence).mockResolvedValue(snapshot)
+  setActiveConnection(connection)
+  vi.mocked(apiRequest).mockImplementation(async (path) =>
+    path === '/alerts' ? { ...empty(path), history: [{ type: 'acked', alert, at }] } : empty(path),
+  )
   vi.mocked(streamChat).mockResolvedValue({ content: JSON.stringify(brief), toolCalls: [] })
 })
 
-const run = () => runBriefing(request, provider, { signal: new AbortController().signal })
+afterEach(() => setActiveConnection(null))
 
 describe('runBriefing', () => {
-  it('calls the model once without tools, keeps coverage, and orders the validated sequence', async () => {
-    const result = await run()
-    expect(streamChat).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(streamChat).mock.calls[0][2]).toEqual([])
-    expect(vi.mocked(streamChat).mock.calls[0][5]?.categories).toEqual([
-      'target_window',
-      'alerts',
-      'write_history',
-      'coverage',
+  it('collects without consent, then explains the exact snapshot without a second read or audit', async () => {
+    const result = await runBriefing({ ...request, evidenceOnly: true }, provider, options)
+    expect(result).toMatchObject({ brief: null, skipped: 'evidence_only' })
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(briefingRecords(result.snapshot.evidence).actions).toMatchObject([
+      { kind: 'alert_acked', subject: 'plc-A/temp' },
     ])
-    expect(result.brief.timeline.map((item) => item.at)).toEqual(['2026-11-29T09:00:00Z', at])
-    expect(result.snapshot).toBe(snapshot)
-    expect(vi.mocked(streamChat).mock.calls[0][1][1].content).toContain('"complete":false')
-    expect(loadEgressLog()[0]).toMatchObject({
-      kind: 'briefing',
-      host: '127.0.0.1',
-      status: 'sent',
-      evidenceIds: ['alerts:1', 'write_history:1'],
+    const explained = await runBriefing(request, provider, {
+      ...options,
+      snapshot: result.snapshot,
     })
-    expect(JSON.stringify(loadEgressLog())).not.toContain(brief.summary)
+    expect(apiRequest).toHaveBeenCalledTimes(5)
+    expect(explained.snapshot).toBe(result.snapshot)
+    expect(explained.brief).toEqual(brief)
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    const [, messages, tools, , signal, send] = vi.mocked(streamChat).mock.calls[0]
+    expect(tools).toEqual([])
+    expect(signal).toBe(options.signal)
+    expect(send).toEqual({
+      taskId: request.taskId,
+      kind: request.kind,
+      beforeSend,
+      categories: [
+        'target_window',
+        'alerts',
+        'write_history',
+        'dead_letters_engine',
+        'dead_letters_ingress',
+        'config_audit',
+        'coverage',
+      ],
+    })
+    expect(JSON.parse(messages[1].content)).toMatchObject({
+      complete: false,
+      evidence: result.snapshot.evidence,
+      coverage: result.snapshot.coverage,
+    })
+    expect(messages[1].content).not.toMatch(/generation|private|corec\.local/)
+    expect(loadEgressLog()).toEqual([])
   })
 
-  it('accepts a fenced JSON result and rejects unusable output without retrying indefinitely', async () => {
+  it.each([undefined, null, { ...provider, model: '' }])(
+    'retains records with no configured provider (%j)',
+    async (missing) => {
+      const result = await runBriefing(request, missing, options)
+      expect(result).toMatchObject({ brief: null, skipped: 'no_provider' })
+      expect(result.snapshot.evidence).toHaveLength(1)
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(beforeSend).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([false, true])(
+    'never requests interpretation without observations (unavailable=%s)',
+    async (unavailable) => {
+      vi.mocked(apiRequest).mockImplementation(async (path) => {
+        if (unavailable) throw new Error('private backend error')
+        return empty(path)
+      })
+      const result = await run()
+      expect(result).toMatchObject({
+        brief: null,
+        skipped: 'no_observations',
+        snapshot: { partial: unavailable, evidence: [] },
+      })
+      expect(result.snapshot.coverage).toHaveLength(5)
+      expect(result.snapshot.coverage.every((item) => item.available === !unavailable)).toBe(true)
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(beforeSend).not.toHaveBeenCalled()
+    },
+  )
+
+  it('accepts fenced JSON, keeps the original snapshot on transport or validation failure, and never retries', async () => {
     vi.mocked(streamChat).mockResolvedValueOnce({
       content: `\`\`\`json\n${JSON.stringify(brief)}\n\`\`\``,
       toolCalls: [],
     })
-    await expect(run()).resolves.toMatchObject({ brief: { summary: brief.summary } })
-    vi.mocked(streamChat).mockResolvedValueOnce({ content: 'not JSON', toolCalls: [] })
-    await expect(run()).rejects.toThrow()
-    expect(streamChat).toHaveBeenCalledTimes(2)
+    await expect(run()).resolves.toMatchObject({ brief })
+    const snapshot = await collectBriefingEvidence(request, options)
+    vi.mocked(streamChat).mockRejectedValueOnce(new Error('private model error'))
+    const failed = await runBriefing(request, provider, { ...options, snapshot })
+    expect(failed).toEqual({ snapshot, brief: null, failure: 'model_request_failed' })
+    expect(failed.snapshot).toBe(snapshot)
+    expect(loadEgressLog()).toEqual([])
+    for (const content of [
+      'not JSON',
+      'x'.repeat(48_001),
+      JSON.stringify({ ...brief, summary: '' }),
+    ]) {
+      vi.mocked(streamChat).mockResolvedValueOnce({ content, toolCalls: [] })
+      await expect(runBriefing(request, provider, { ...options, snapshot })).resolves.toEqual({
+        snapshot,
+        brief: null,
+        failure: 'invalid_model_output',
+      })
+    }
+    expect(streamChat).toHaveBeenCalledTimes(5)
   })
 
-  it('does not ask a model to reconstruct an incident when all evidence sources failed', async () => {
-    vi.mocked(collectBriefingEvidence).mockResolvedValue({
-      ...snapshot,
-      evidence: [],
-      coverage: snapshot.coverage.map((source) => ({ ...source, available: false })),
+  it('rejects an invented action even when its citation really is an acknowledgement', async () => {
+    const invented = { statement: 'B was replayed and recovered.', evidence_ids: ['alerts:1'] }
+    vi.mocked(streamChat).mockResolvedValueOnce({
+      content: JSON.stringify({ ...brief, known_actions: [invented] }),
+      toolCalls: [],
     })
-    await expect(run()).rejects.toThrow(/No recap sources/)
+    const result = await run()
+    expect(result).toMatchObject({ brief: null, failure: 'invalid_model_output' })
+    expect(JSON.stringify(result)).not.toContain(invented.statement)
+    expect(briefingRecords(result.snapshot.evidence).actions).toMatchObject([
+      { kind: 'alert_acked', at, subject: 'plc-A/temp', values: { key: alert.key } },
+    ])
+  })
+
+  it('rejects reuse across targets, windows, site changes and even identical reconnects', async () => {
+    const snapshot = await collectBriefingEvidence(request, options)
+    for (const changed of [
+      { ...request, target: { kind: 'alert' as const, name: 'other' } },
+      { ...request, window: { ...request.window!, since: at } },
+      { ...request, instanceId: 'other' },
+      { ...request, connectionId: 'http://other.local' },
+    ]) {
+      await expect(runBriefing(changed, provider, { ...options, snapshot })).rejects.toThrow()
+    }
+    setActiveConnection(connection)
+    await expect(runBriefing(request, provider, { ...options, snapshot })).rejects.toThrow(
+      /connection changed/,
+    )
+    expect(apiRequest).toHaveBeenCalledTimes(5)
     expect(streamChat).not.toHaveBeenCalled()
   })
 
-  it('does not send evidence after cancellation or a changed connection', async () => {
+  it('propagates cancellation and rejects late model responses after switching sites', async () => {
     const controller = new AbortController()
-    vi.mocked(collectBriefingEvidence).mockImplementationOnce(async () => {
-      controller.abort()
-      return snapshot
+    controller.abort()
+    await expect(
+      runBriefing(request, provider, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(apiRequest).not.toHaveBeenCalled()
+    vi.mocked(streamChat).mockRejectedValueOnce(new DOMException('declined', 'AbortError'))
+    await expect(run()).rejects.toMatchObject({ name: 'AbortError' })
+    vi.mocked(streamChat).mockImplementationOnce(async () => {
+      setActiveConnection(null)
+      return { content: JSON.stringify(brief), toolCalls: [] }
     })
-    await expect(runBriefing(request, provider, { signal: controller.signal })).rejects.toThrow()
-    setActiveConnection({ instanceId: 'i2', baseUrl: 'http://other.local', secret: '' })
     await expect(run()).rejects.toThrow(/connection changed/)
-    expect(streamChat).not.toHaveBeenCalled()
-  })
-
-  it('records failed egress without retaining operational content', async () => {
-    vi.mocked(streamChat).mockRejectedValueOnce(new Error('model offline'))
-    await expect(run()).rejects.toThrow(/model offline/)
-    expect(loadEgressLog()[0].status).toBe('failed')
-    expect(JSON.stringify(loadEgressLog())).not.toContain('timeout')
   })
 })
 
-describe('brief validation', () => {
-  it('refuses unknown evidence references in every factual section', () => {
-    for (const section of [
-      'affected_objects',
-      'timeline',
-      'common_errors',
-      'known_actions',
-    ] as const) {
-      expect(() =>
-        validateBrief(
-          {
-            ...brief,
-            [section]: brief[section].map((item) => ({ ...item, evidence_ids: ['invented'] })),
-          },
-          snapshot.evidence,
-        ),
-      ).toThrow(/unknown evidence/)
-    }
-  })
-
-  it('requires a supported timestamp and an actual recorded action', () => {
-    expect(() =>
-      validateBrief(
-        {
-          ...brief,
-          timeline: [
-            { at: '2026-11-29T09:45:00Z', statement: 'Invented order', evidence_ids: ['alerts:1'] },
-          ],
-        },
-        snapshot.evidence,
-      ),
-    ).toThrow(/timestamp/)
-    expect(() =>
-      validateBrief(
-        {
-          ...brief,
-          known_actions: [{ statement: 'Write replayed', evidence_ids: ['write_history:1'] }],
-        },
-        snapshot.evidence,
-      ),
-    ).toThrow(/no recorded action/)
-  })
-
-  it('bounds model-generated lists, text, and citations and rejects empty citations', () => {
-    expect(() =>
-      validateBrief({ ...brief, summary: 'x'.repeat(1601) }, snapshot.evidence),
-    ).toThrow()
-    expect(() =>
-      validateBrief(
-        { ...brief, common_errors: Array(13).fill(brief.common_errors[0]) },
-        snapshot.evidence,
-      ),
-    ).toThrow()
-    expect(() =>
-      validateBrief(
-        { ...brief, affected_objects: [{ ...brief.affected_objects[0], evidence_ids: [] }] },
-        snapshot.evidence,
-      ),
-    ).toThrow()
-    expect(() => validateBrief({ ...brief, extra_action: 'ack' }, snapshot.evidence)).toThrow()
+describe('interpretation validation', () => {
+  it('checks all citation lists and forbids model-authored record fields, tools and oversized text', async () => {
+    const { evidence } = await collectBriefingEvidence(request, options)
+    for (const fields of [
+      { focus: [{ id: 'invented', check: 'alert' }] },
+      { focus: [{ id: 'alerts:1', check: 'delivery' }] },
+      { focus: [{ id: 'alerts:1', check: 'alert', statement: 'Issue resolved' }] },
+      { summary: 'Repeat the last write' },
+      { timeline: [] },
+      { affected_objects: [] },
+      { extra_action: 'ack' },
+      { focus: Array(7).fill(brief.focus[0]) },
+      { counterevidence: [{ statement: 'no support', evidence_ids: [] }] },
+    ])
+      expect(() => validateReview({ ...brief, ...fields }, evidence)).toThrow()
+    vi.mocked(streamChat).mockResolvedValueOnce({
+      content: JSON.stringify(brief),
+      toolCalls: [{ id: 'x', name: 'ack', arguments: '{}' }],
+    })
+    await expect(run()).resolves.toMatchObject({ brief: null, failure: 'invalid_model_output' })
   })
 })

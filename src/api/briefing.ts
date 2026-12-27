@@ -1,27 +1,27 @@
 /** Fixed, read-only REST collection. No streams, pagination loops, raw config, or write calls. */
 import { z } from 'zod'
-import { getActiveConnection } from '@/api/activeConnection'
+import { getActiveConnection, getConnectionGeneration } from '@/api/activeConnection'
 import { ApiError, apiRequest } from '@/api/client'
+import {
+  type BriefingBatch,
+  type BriefingObservation,
+  briefingSubject,
+  retainBriefingRecords,
+} from '@/lib/briefingRecords'
+import { tagKey } from '@/lib/tagExplorer'
 import { type AiTaskRequest, aiTaskRequestSchema } from '@/types/aiTask'
 import {
+  type AlertsResponse,
   alertsResponseSchema,
   configAuditResponseSchema,
   writeHistoryResponseSchema,
 } from '@/types/api'
-import {
-  BRIEFING_EVIDENCE_BYTES,
-  BRIEFING_EVIDENCE_LIMIT,
-  BRIEFING_SOURCE_LIMIT,
-  type BriefingCoverage,
-  type BriefingEvidence,
-  type BriefingSnapshot,
-  type BriefingSource,
-} from '@/types/briefing'
+import { BRIEFING_SOURCE_LIMIT, type BriefingSnapshot, type BriefingSource } from '@/types/briefing'
 
 const deadLettersSchema = z.object({
   failed_writes: z.array(
     z.object({
-      command: z.object({ driver: z.string(), tag: z.string() }),
+      command: z.object({ driver: z.string(), device: z.string().optional(), tag: z.string() }),
       error: z.string(),
       failed_at: z.string(),
       attempts: z.number(),
@@ -30,13 +30,63 @@ const deadLettersSchema = z.object({
   ),
 })
 
-const text = (value: string) => value.slice(0, 240)
-
-type Observation = Omit<BriefingEvidence, 'id' | 'source'>
 interface Source {
   source: BriefingSource
   path: string
-  project: (raw: unknown) => Observation[]
+  project: (raw: unknown) => Omit<BriefingBatch, 'source'>
+}
+
+function bounded(item: BriefingObservation): BriefingObservation {
+  const text = (value: string) => {
+    if (value.length <= 240) return value
+    item.clipped = true
+    return `${value.slice(0, 239)}…`
+  }
+  if (typeof item.values.keys === 'string') item.values.keys = text(item.values.keys)
+  if (item.receipt?.error) item.receipt.error = text(item.receipt.error)
+  if (item.receipt?.transport) item.receipt.transport = text(item.receipt.transport)
+  return item
+}
+
+function alertRecord(
+  alert: AlertsResponse['alerts'][number],
+  event?: AlertsResponse['history'][number],
+): BriefingObservation {
+  const { key, rule, driver, tag } = alert
+  return {
+    identity: JSON.stringify([key, rule, driver, tag]),
+    kind: event ? `alert_${event.type}` : 'alert_active',
+    at: event ? event.at : alert.last_fired,
+    subject: briefingSubject(driver, '', tag),
+    values: {
+      key,
+      rule,
+      driver,
+      tag,
+      ...(event
+        ? { event: event.type }
+        : {
+            first_fired: alert.first_fired,
+            last_fired: alert.last_fired,
+            lifecycle_count: alert.count,
+            acked_at_capture: alert.acked,
+            quality: alert.quality,
+          }),
+    },
+  }
+}
+
+/** Free-form errors and transport names can identify the device or caller. */
+function point(
+  { driver, device = '', tag }: { driver: string; device?: string; tag: string },
+  error?: string,
+  transport?: string,
+) {
+  return {
+    identity: tagKey({ driver, device, tag }),
+    subject: briefingSubject(driver, device, tag),
+    receipt: { driver, device, tag, ...(error && { error }), ...(transport && { transport }) },
+  }
 }
 
 function sources(since: string): Source[] {
@@ -45,195 +95,138 @@ function sources(since: string): Source[] {
       source: 'alerts',
       path: '/alerts',
       project: (raw) => {
-        const data = alertsResponseSchema.parse(raw)
-        return [
-          ...data.history.map(
-            (event): Observation => ({
-              kind: `alert_${event.type}`,
-              at: event.at,
-              subject: text(`${event.alert.driver}/${event.alert.tag}`),
-              values: {
-                rule: text(event.alert.rule),
-                driver: text(event.alert.driver),
-                tag: text(event.alert.tag),
-                event: event.type,
-              },
-            }),
-          ),
-          ...data.alerts.map(
-            (alert): Observation => ({
-              kind: 'alert_active',
-              at: alert.last_fired,
-              subject: text(`${alert.driver}/${alert.tag}`),
-              values: {
-                rule: text(alert.rule),
-                driver: text(alert.driver),
-                tag: text(alert.tag),
-                count: alert.count,
-                acked_at_capture: alert.acked,
-              },
-            }),
-          ),
-        ]
+        const { alerts, history, active_count, acked_count } = alertsResponseSchema.parse(raw)
+        return {
+          registry_partial:
+            active_count !== alerts.length ||
+            acked_count !== alerts.filter((alert) => alert.acked).length ||
+            new Set(alerts.map((alert) => alert.key)).size !== alerts.length,
+          observations: [
+            ...alerts.map((alert) => alertRecord(alert)),
+            ...history.map((event) => alertRecord(event.alert, event)),
+          ],
+        }
       },
     },
     {
       source: 'write_history',
       path: `/write/history?${new URLSearchParams({ since, limit: String(BRIEFING_SOURCE_LIMIT) })}`,
-      project: (raw) =>
-        writeHistoryResponseSchema.parse(raw).writes.map((write) => ({
-          kind: 'write',
-          at: write.timestamp,
-          subject: text(`${write.driver}/${write.tag}`),
-          values: {
-            driver: text(write.driver),
-            tag: text(write.tag),
-            success: write.success,
-            ...(write.outcome_unknown ? { outcome_unknown: true } : {}),
-            source: write.source,
-            ...(write.error ? { error: text(write.error) } : {}),
-          },
-        })),
+      project: (raw) => {
+        const { writes, has_more, total, limit } = writeHistoryResponseSchema.parse(raw)
+        return {
+          has_more,
+          total,
+          page_limit: limit,
+          observations: writes.map((write) =>
+            bounded({
+              ...point(write, write.error),
+              kind: 'write',
+              at: write.timestamp,
+              values: {
+                success: write.success,
+                ...(write.outcome_unknown ? { outcome_unknown: true } : {}),
+                source: write.source,
+                ...(write.error ? { has_error: true } : {}),
+              },
+            }),
+          ),
+        }
+      },
     },
     ...(['engine', 'ingress'] as const).map(
       (queue): Source => ({
         source: `dead_letters_${queue}`,
         path: `/write/failed?source=${queue}`,
-        project: (raw) =>
-          deadLettersSchema.parse(raw).failed_writes.map((entry) => ({
-            kind: 'dead_letter',
-            at: entry.failed_at,
-            subject: text(`${entry.command.driver}/${entry.command.tag}`),
-            values: {
-              driver: text(entry.command.driver),
-              tag: text(entry.command.tag),
-              error: text(entry.error),
-              attempts: entry.attempts,
-              queue,
-              ...(entry.transport ? { transport: text(entry.transport) } : {}),
-            },
-          })),
+        project: (raw) => ({
+          observations: deadLettersSchema.parse(raw).failed_writes.map((entry) =>
+            bounded({
+              ...point(entry.command, entry.error, entry.transport),
+              kind: 'dead_letter',
+              at: entry.failed_at,
+              values: {
+                has_error: Boolean(entry.error),
+                attempts: entry.attempts,
+                queue,
+              },
+            }),
+          ),
+        }),
       }),
     ),
     {
       source: 'config_audit',
       path: '/configs/audit',
-      project: (raw) =>
-        configAuditResponseSchema.parse(raw).changes.map((change) => ({
-          kind: 'config_change',
-          at: change.at,
-          subject: 'configuration',
-          values: {
-            action: change.action,
-            keys: text((change.keys ?? []).slice(0, 20).join(', ')),
-          },
-        })),
+      project: (raw) => ({
+        observations: configAuditResponseSchema.parse(raw).changes.map((change) =>
+          bounded({
+            kind: 'config_change',
+            at: change.at,
+            identity: 'configuration',
+            subject: 'configuration',
+            ...(change.keys && change.keys.length > 20 && { clipped: true }),
+            values: { action: change.action, keys: (change.keys ?? []).slice(0, 20).join(', ') },
+          }),
+        ),
+      }),
     },
   ]
 }
 
-function requireConnection(request: AiTaskRequest): void {
+export function checkBriefingScope(request: AiTaskRequest, generation: number) {
   const active = getActiveConnection()
-  if (active?.instanceId !== request.instanceId || active.baseUrl !== request.connectionId) {
+  if (
+    active?.instanceId !== request.instanceId ||
+    active.baseUrl !== request.connectionId ||
+    generation !== getConnectionGeneration()
+  ) {
     throw new Error('briefing connection changed; start a new recap')
   }
+  const parsed = aiTaskRequestSchema.parse(request)
+  if (parsed.kind !== 'briefing' || parsed.target.name !== 'all' || !parsed.window) {
+    throw new Error('an instance-wide briefing window is required')
+  }
+  return parsed.window
 }
 
 export async function collectBriefingEvidence(
   request: AiTaskRequest,
   { signal }: { signal: AbortSignal },
 ): Promise<BriefingSnapshot> {
-  const parsed = aiTaskRequestSchema.parse(request)
-  if (parsed.kind !== 'briefing' || !parsed.window) throw new Error('a briefing window is required')
   signal.throwIfAborted()
-  requireConnection(parsed)
-  const window = parsed.window
-  const since = Date.parse(window.since)
-  const until = Date.parse(window.until)
+  const generation = getConnectionGeneration()
+  const window = checkBriefingScope(request, generation)
   const timeout = new AbortController()
   const timer = setTimeout(() => timeout.abort(), 10_000)
   const abort = () => timeout.abort(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
-  const combined = timeout.signal
 
   try {
-    const collected = await Promise.all(
-      sources(window.since).map(async (source) => {
-        const coverage: BriefingCoverage = {
-          source: source.source,
-          available: true,
-          received: 0,
-          in_window: 0,
-          included: 0,
-          limit: BRIEFING_SOURCE_LIMIT,
-          capped: false,
-          invalid_timestamps: 0,
-          history_bounded: true,
-        }
+    const batches = await Promise.all(
+      sources(window.since).map(async ({ source, path, project }): Promise<BriefingBatch> => {
+        signal.throwIfAborted()
+        checkBriefingScope(request, generation)
         try {
-          const observations = source.project(
-            await apiRequest<unknown>(source.path, { signal: combined }),
-          )
-          coverage.received = observations.length
-          const inWindow = observations
-            .filter((item) => {
-              const at = Date.parse(item.at)
-              if (!Number.isFinite(at)) coverage.invalid_timestamps++
-              return at >= since && at <= until
-            })
-            .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-          coverage.in_window = inWindow.length
-          // A full write page may hide earlier rows even when all returned rows fit the window.
-          coverage.capped =
-            inWindow.length > BRIEFING_SOURCE_LIMIT ||
-            (source.source === 'write_history' && observations.length >= BRIEFING_SOURCE_LIMIT)
-          const evidence = inWindow.slice(0, BRIEFING_SOURCE_LIMIT).map((item, index) => ({
-            ...item,
-            id: `${source.source}:${index + 1}`,
-            source: source.source,
-          }))
-          return { coverage, evidence }
+          const raw = await apiRequest<unknown>(path, { signal: timeout.signal })
+          return { source, ...project(raw) }
         } catch (error) {
           signal.throwIfAborted()
-          coverage.available = false
-          coverage.reason = timeout.signal.aborted
+          const reason = timeout.signal.aborted
             ? 'timeout'
             : error instanceof ApiError
               ? `HTTP ${error.status}`
-              : 'invalid response or request failed'
-          return { coverage, evidence: [] as BriefingEvidence[] }
+              : 'invalid'
+          return { source, observations: [], reason }
         }
       }),
     )
     signal.throwIfAborted()
-    requireConnection(parsed)
-    const candidates = collected
-      .flatMap((item) => item.evidence)
-      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    const evidence: BriefingEvidence[] = []
-    let bytes = 2
-    for (const item of candidates) {
-      const size = new TextEncoder().encode(JSON.stringify(item)).byteLength + 1
-      if (evidence.length >= BRIEFING_EVIDENCE_LIMIT || bytes + size > BRIEFING_EVIDENCE_BYTES)
-        break
-      evidence.push(item)
-      bytes += size
-    }
-    const coverage = collected.map((item) => ({
-      ...item.coverage,
-      included: evidence.filter((entry) => entry.source === item.coverage.source).length,
-      capped:
-        item.coverage.capped ||
-        evidence.filter((entry) => entry.source === item.coverage.source).length <
-          item.evidence.length,
-    }))
+    checkBriefingScope(request, generation)
     return {
+      generation,
       captured_at: new Date().toISOString(),
       window,
-      evidence,
-      coverage,
+      ...retainBriefingRecords(batches, window),
       complete: false,
-      truncated: coverage.some((item) => item.capped || item.invalid_timestamps > 0),
     }
   } finally {
     clearTimeout(timer)

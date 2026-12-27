@@ -15,6 +15,7 @@ export const diagnosticsWindowSchema = z.object({
 export const diagnosticsSubjectSchema = z.object({
   kind: z.string(),
   name: z.string(),
+  device: z.string().optional(),
   state: z.string().optional(),
 })
 
@@ -22,6 +23,8 @@ const evidenceSchema = z.object({
   id: z.string().min(1),
   kind: z.string().min(1),
   subject: z.string().optional(),
+  scope: z.enum(['target', 'related', 'instance']).optional(),
+  relation: z.string().optional(),
   captured_at: z.string(),
   values: z.record(z.string(), z.unknown()),
   truncated: z.boolean().optional(),
@@ -46,9 +49,16 @@ export const diagnosticsSnapshotSchema = z.object({
   captured_at: z.string(),
   window: diagnosticsWindowSchema.optional(),
   subjects: z.array(diagnosticsSubjectSchema),
-  evidence: z.array(diagnosticsEvidenceSchema),
+  evidence: z
+    .array(diagnosticsEvidenceSchema)
+    .refine(
+      (items) => new Set(items.map((e) => e.id)).size === items.length,
+      'Duplicate observation identity',
+    ),
   unavailable: z.array(diagnosticsGapSchema),
   truncated: z.boolean(),
+  tag_values_complete: z.boolean().optional(),
+  truncated_reasons: z.array(z.string()).optional(),
   truncated_note: z.string().optional(),
 })
 

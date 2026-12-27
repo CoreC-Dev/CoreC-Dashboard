@@ -23,19 +23,21 @@ function selectedProvider(): AssistantProvider {
 
 export const runAiTask: AiTaskRunner = async (
   request,
-  { signal, provider: approvedProvider, beforeSend, snapshot },
+  { signal, provider: approvedProvider, beforeSend, snapshot, briefingSnapshot },
 ) => {
-  const provider = approvedProvider ?? selectedProvider()
+  const provider = request.evidenceOnly
+    ? undefined
+    : (approvedProvider ?? loadSelectedProvider() ?? undefined)
 
   switch (request.kind) {
     case 'diagnose':
       return runDiagnosis(request, provider, { signal, beforeSend, snapshot })
     case 'config-proposal':
-      return runConfigProposal(request, provider, { signal, beforeSend })
+      return runConfigProposal(request, provider ?? selectedProvider(), { signal, beforeSend })
     case 'rule-cases':
-      return runRuleCases(request, provider, { signal, beforeSend })
+      return runRuleCases(request, provider ?? selectedProvider(), { signal, beforeSend })
     case 'briefing':
-      return runBriefing(request, provider, { signal, beforeSend })
+      return runBriefing(request, provider, { signal, beforeSend, snapshot: briefingSnapshot })
     default:
       throw new Error(`task kind "${request.kind}" has no runner`)
   }
