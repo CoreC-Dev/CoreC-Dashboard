@@ -513,19 +513,15 @@ describe('getTags (GET /tags)', () => {
 
 describe('writeTag (POST /write)', () => {
   it('sends a POST with the JSON-stringified write command', async () => {
-    const writeResponse = { success: true }
-    mockFetch.mockResolvedValueOnce(
-      new Response(JSON.stringify(writeResponse), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
+    mockFetch.mockImplementationOnce(async (_url, init: RequestInit) =>
+      Response.json({ success: true, request_id: JSON.parse(String(init.body)).request_id }),
     )
 
     const cmd = { driver: 'plc1', tag: 'temp', value: 50, type: 'float32' as const }
     const result = await writeTag(cmd)
 
-    expect(result).toEqual(writeResponse)
     const init = expectCorecRequest('/corec-proxy/write', 'POST')
+    expect(result).toEqual({ success: true, request_id: JSON.parse(String(init?.body)).request_id })
     expect((init!.headers as Headers).get('Content-Type')).toBe('application/json')
     expect(JSON.parse(init?.body as string)).toEqual({
       ...cmd,

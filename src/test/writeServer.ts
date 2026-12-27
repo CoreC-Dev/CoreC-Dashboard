@@ -92,7 +92,7 @@ export function mockWriteServer() {
       quality: 0,
       timestamp: '2026-01-01T00:00:00Z',
     })),
-    post: vi.fn(async () => Response.json({ success: true })),
+    post: vi.fn(async (request_id: string) => Response.json({ success: true, request_id })),
   }
   vi.stubGlobal(
     'fetch',
@@ -112,11 +112,12 @@ export function mockWriteServer() {
         })
       if (pathname.endsWith('/drivers')) return Response.json({ drivers: server.drivers })
       if (pathname.endsWith('/write') && init.method === 'POST') {
+        const body = JSON.parse(String(init.body))
         requests.push({
-          body: JSON.parse(String(init.body)),
+          body,
           target: new Headers(init.headers).get('X-CoreC-Target'),
         })
-        return server.post()
+        return server.post(body.request_id)
       }
       throw new Error('Unexpected HTTP request')
     }),

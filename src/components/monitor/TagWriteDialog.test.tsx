@@ -138,7 +138,9 @@ describe('Tag Explorer write through the real preview, confirmation and API', ()
     'handles %s without success or retry and retains the entered value',
     async (failure) => {
       if (failure === 'refusal')
-        server.post.mockResolvedValueOnce(Response.json({ success: false, error: 'interlocked' }))
+        server.post.mockImplementationOnce(async (request_id) =>
+          Response.json({ success: false, error: 'interlocked', request_id }),
+        )
       if (failure === 'rate limited')
         server.post.mockResolvedValueOnce(Response.json({ error: 'slow down' }, { status: 429 }))
       if (failure === 'malformed')

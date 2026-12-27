@@ -111,7 +111,9 @@ describe('BatchWritePanel', () => {
   })
 
   it('requires explicit confirmation, keeps row order and counts driver refusal separately', async () => {
-    server.post.mockResolvedValueOnce(Response.json({ success: false, error: 'controller busy' }))
+    server.post.mockImplementationOnce(async (request_id) =>
+      Response.json({ success: false, error: 'controller busy', request_id }),
+    )
     renderPanel()
     await previewBatch()
     click('Write All')
@@ -198,7 +200,7 @@ describe('BatchWritePanel', () => {
           view.unmount()
           break
       }
-      release(Response.json({ success: true }))
+      release(Response.json({ success: true, request_id: server.requests[0].body.request_id }))
     })
     await waitFor(() =>
       expect(getReceipts(scope).map((r) => r.state)).toEqual(['confirmed', 'unsent']),
@@ -231,7 +233,9 @@ describe('BatchWritePanel', () => {
     { success: false, outcome_unknown: 'false' },
     { success: true, outcome_unknown: null },
   ])('stops after an unknown acknowledgement %j, without retry', async (response) => {
-    server.post.mockResolvedValueOnce(Response.json(response))
+    server.post.mockImplementationOnce(async (request_id) =>
+      Response.json({ ...response, request_id }),
+    )
     renderPanel()
     await previewBatch()
     click('Write All')
@@ -277,7 +281,9 @@ describe('Replay safety', () => {
   it.each(['alerts', 'engine'] as const)(
     'shows the driver refusal on the original %s record',
     async (surface) => {
-      server.post.mockResolvedValueOnce(Response.json({ success: false, error: 'motor lockout' }))
+      server.post.mockImplementationOnce(async (request_id) =>
+        Response.json({ success: false, error: 'motor lockout', request_id }),
+      )
       renderPanel(surface)
       fireEvent.click(screen.getAllByRole('button', { name: 'Replay Command' })[0])
       fireEvent.click(await screen.findByRole('button', { name: i18n.t('write.replayConfirm') }))
@@ -288,9 +294,9 @@ describe('Replay safety', () => {
     },
   )
   it('stops remaining replays on browser Back during the first request', async () => {
-    server.post.mockImplementationOnce(async () => {
+    server.post.mockImplementationOnce(async (request_id) => {
       window.dispatchEvent(new PopStateEvent('popstate'))
-      return Response.json({ success: true })
+      return Response.json({ success: true, request_id })
     })
     renderPanel('alerts')
     fireEvent.click(screen.getAllByRole('checkbox')[0])

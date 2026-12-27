@@ -37,6 +37,7 @@ export async function writeTag(input: WriteCommand): Promise<WriteResponse> {
   submitted.add(cmd)
   if (!writeRequestId(cmd)) registerWrites(target, [cmd])
   const request_id = writeRequestId(cmd)
+  if (!request_id) throw new WriteFailure('unsent')
   const conn = getActiveConnection()
   try {
     if (!conn) throw new WriteFailure('unsent', 'targetChanged')
@@ -53,7 +54,10 @@ export async function writeTag(input: WriteCommand): Promise<WriteResponse> {
       !result ||
       typeof result.success !== 'boolean' ||
       (result.outcome_unknown !== undefined && result.outcome_unknown !== false) ||
-      (result.request_id !== undefined && result.request_id !== request_id) ||
+      result.request_id !== request_id ||
+      Object.keys(result).some(
+        (key) => !['success', 'request_id', 'outcome_unknown', 'error'].includes(key),
+      ) ||
       (result.error !== undefined && typeof result.error !== 'string') ||
       (result.success && result.error)
     )
@@ -61,7 +65,7 @@ export async function writeTag(input: WriteCommand): Promise<WriteResponse> {
     if (!result.success)
       throw new WriteFailure('rejected', 'invalidCommand', reason(result.error, conn.secret))
     recordWrite(cmd, 'confirmed')
-    return { success: true, ...(result.request_id ? { request_id } : {}) }
+    return { success: true, request_id }
   } catch (error) {
     if (preview && error instanceof ApiError && error.status === 412) {
       const stale = new WriteFailure('unsent', 'routeChanged')

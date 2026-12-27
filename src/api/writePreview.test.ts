@@ -55,15 +55,23 @@ describe('write confirmation and dispatch', () => {
   })
 
   it.each([
-    [200, { success: false, error: 'drive locked' }, 'rejected', 'drive locked'],
-    [200, { success: false }, 'rejected', ''],
+    [
+      200,
+      { success: false, request_id: 'echo', error: 'drive locked' },
+      'rejected',
+      'drive locked',
+    ],
+    [200, { success: false, request_id: 'echo' }, 'rejected', ''],
+    [200, { success: true }, 'unknown'],
+    [200, { success: false }, 'unknown'],
+    [200, { success: true, request_id: 'echo', extra: true }, 'unknown'],
     [429, { error: 'pacing' }, 'rejected', 'pacing'],
     [400, { message: 'no payload' }, 'rejected', 'HTTP 400'],
     [403, { error: 'access denied' }, 'rejected', 'access denied'],
-    [200, { success: 'false' }, 'unknown'],
-    [200, { error: 'missing acknowledgement' }, 'unknown'],
+    [200, { success: 'false', request_id: 'echo' }, 'unknown'],
+    [200, { error: 'missing acknowledgement', request_id: 'echo' }, 'unknown'],
     [200, { success: true, request_id: 'unrelated' }, 'unknown'],
-    [200, { success: true, error: 'conflict' }, 'unknown'],
+    [200, { success: true, error: 'conflict', request_id: 'echo' }, 'unknown'],
     [200, null, 'unknown'],
     [204, null, 'unknown'],
     [408, {}, 'unknown'],
@@ -71,9 +79,11 @@ describe('write confirmation and dispatch', () => {
   ] as const)(
     'classifies %i %j and records %s without retry',
     async (status, response, state, reason?: string) => {
-      server.post.mockResolvedValueOnce(
-        status === 204 ? new Response(null, { status }) : Response.json(response, { status }),
-      )
+      server.post.mockImplementationOnce(async (request_id) => {
+        if (status === 204) return new Response(null, { status })
+        const echo = response && 'request_id' in response && response.request_id === 'echo'
+        return Response.json(echo ? { ...response, request_id } : response, { status })
+      })
       const error = await writeTag(pump).catch((err: unknown) => err)
       expect(writeFailureKind(error)).toBe(state)
       if (reason !== undefined) expect(error).toMatchObject({ reason })
@@ -109,7 +119,9 @@ describe('write confirmation and dispatch', () => {
 
   it('does not disclose credentials, transport bodies or command provenance on refusal', async () => {
     const error = 'busy FAKE-BEARER; token=PRIVATE bearer PRIVATE'
-    server.post.mockResolvedValueOnce(Response.json({ success: false, error }))
+    server.post.mockImplementationOnce(async (request_id) =>
+      Response.json({ success: false, error, request_id }),
+    )
     await expect(writeTag(pump)).rejects.toThrow(/busy/)
     expect(JSON.stringify(getReceipts(writeScope()))).not.toMatch(/FAKE-BEARER|PRIVATE/)
   })
