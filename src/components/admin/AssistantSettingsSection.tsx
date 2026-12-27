@@ -1,19 +1,13 @@
-/**
- * components/admin/AssistantSettingsSection.tsx - the custom-AI form.
- *
- * Edits the provider records the assistant uses (lib/assistantStorage.ts)
- * and states, in the UI and not only in a doc, that the key lands in
- * localStorage in this browser. If that sentence ever stops being true the
- * storage module and this form must change together.
- */
 import { Plus, Trash2 } from 'lucide-react'
 import type React from 'react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { allowHost, loadAllowedHosts, normalizeHost, revokeHost } from '@/lib/aiEgress'
+import { clearEgressLog, type EgressEntry, loadEgressLog, revokeModelGrants } from '@/lib/aiEgress'
+import { isProviderUrl, withProviderIds } from '@/lib/assistantStorage'
+import { createRequestId } from '@/lib/randomId'
 import type { AssistantProvider } from '@/types/assistant'
 
 interface Props {
@@ -22,210 +16,316 @@ interface Props {
   onChange: (providers: AssistantProvider[], selected: string | null) => void
 }
 
-const BLANK: AssistantProvider = {
-  name: '',
-  baseUrl: '',
-  model: '',
+function isComplete(p: AssistantProvider) {
+  return p.name.trim() && p.model.trim() && isProviderUrl(p.baseUrl)
 }
 
 export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChange }) => {
   const { t } = useTranslation()
-  const [draft, setDraft] = useState<AssistantProvider[]>(providers)
-  const [allowedHosts, setAllowedHosts] = useState<string[]>(loadAllowedHosts)
-  const [hostInput, setHostInput] = useState('')
-  const [hostError, setHostError] = useState<string | null>(null)
+  const prefix = useId()
+  const [draft, setDraft] = useState(() => withProviderIds(providers))
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const current = draft.some((p) => p.id === selected) ? selected : null
 
-  const addAllowedHost = () => {
+  const edit = (next: typeof draft) => {
+    setDraft(next)
+    setError('')
+    setNotice('')
+  }
+
+  const update = (id: string, patch: Partial<AssistantProvider>) => {
+    edit(draft.map((p) => (p.id === id ? { ...p, ...patch } : p)))
+  }
+
+  const add = () => edit([...draft, { id: createRequestId(), name: '', baseUrl: '', model: '' }])
+
+  const save = (id: string | null) => {
+    setNotice('')
+    if (!draft.every(isComplete)) {
+      setError('modelPolicy.invalidProvider')
+      return
+    }
     try {
-      const host = normalizeHost(hostInput)
-      allowHost(host)
-      setAllowedHosts(loadAllowedHosts())
-      setHostInput('')
-      setHostError(null)
-    } catch (error) {
-      setHostError(error instanceof Error ? error.message : String(error))
+      onChange(draft, id)
+      setError('')
+      setNotice('modelPolicy.saved')
+    } catch {
+      setError('modelPolicy.saveError')
     }
   }
 
-  const removeAllowedHost = (host: string) => {
-    revokeHost(host)
-    setAllowedHosts(loadAllowedHosts())
-  }
-
-  const update = (idx: number, patch: Partial<AssistantProvider>) => {
-    setDraft((list) => list.map((p, i) => (i === idx ? { ...p, ...patch } : p)))
-  }
-
-  const add = () => setDraft((list) => [...list, { ...BLANK }])
-
-  const remove = (idx: number) => {
-    setDraft((list) => {
-      const next = list.filter((_, i) => i !== idx)
-      if (selected && !next.some((p) => p.name === selected)) {
-        onChange(next, next[0]?.name ?? null)
+  const remove = (id: string) => {
+    // Removing a saved row must not commit unrelated edits or select a replacement.
+    const remaining = providers.filter((p) => p.id !== id)
+    if (remaining.length !== providers.length) {
+      try {
+        onChange(remaining, current === id ? null : current)
+      } catch {
+        setNotice('')
+        setError('modelPolicy.saveError')
+        return
       }
-      return next
-    })
+    }
+    edit(draft.filter((p) => p.id !== id))
+    setNotice('modelPolicy.removed')
   }
 
   return (
     <section className="rounded-3xl squircle border border-border bg-card p-6 space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="font-semibold">{t('assistant.settings.title')}</h2>
           <p className="text-xs text-muted-foreground mt-1">{t('assistant.settings.subtitle')}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={add}>
+        <Button type="button" variant="outline" size="sm" onClick={add}>
           <Plus className="w-3.5 h-3.5 mr-1" />
           {t('assistant.settings.add')}
         </Button>
       </div>
 
-      {/* Disclosure: provider 密钥存于本浏览器 localStorage。 */}
-      <p className="text-xs text-muted-foreground rounded-xl bg-muted/40 px-3 py-2">
-        {t('assistant.settings.secretNotice')}
-      </p>
-
-      {draft.length === 0 && (
+      {draft.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('assistant.settings.empty')}</p>
+      ) : (
+        <>
+          <p
+            id={`${prefix}-notice`}
+            className="text-xs text-muted-foreground rounded-xl bg-muted/40 px-3 py-2"
+          >
+            {t('modelPolicy.secretNotice')}
+          </p>
+          {!current && <p className="text-sm">{t('modelPolicy.selectHelp')}</p>}
+        </>
       )}
 
-      {draft.map((p, idx) => (
-        <div key={idx} className="rounded-2xl border border-border p-4 space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor={`p-name-${idx}`}>{t('assistant.settings.name')}</Label>
-              <Input
-                id={`p-name-${idx}`}
-                value={p.name}
-                onChange={(e) => update(idx, { name: e.target.value })}
-                placeholder="our-vllm"
-              />
+      {draft.map((p, idx) => {
+        const row = `${prefix}-${idx}`
+        return (
+          <fieldset key={p.id} className="min-w-0 rounded-2xl border border-border p-4 space-y-3">
+            <legend className="sr-only">
+              {p.name || t('assistant.settings.add')} · {idx + 1}
+            </legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={`${row}-name`}>{t('assistant.settings.name')}</Label>
+                <Input
+                  id={`${row}-name`}
+                  required
+                  value={p.name}
+                  onChange={(e) => update(p.id, { name: e.target.value })}
+                  placeholder="our-vllm"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`${row}-model`}>{t('assistant.settings.model')}</Label>
+                <Input
+                  id={`${row}-model`}
+                  required
+                  value={p.model}
+                  onChange={(e) => update(p.id, { model: e.target.value })}
+                  placeholder="qwen2.5-72b-instruct"
+                />
+              </div>
             </div>
             <div className="space-y-1">
-              <Label htmlFor={`p-model-${idx}`}>{t('assistant.settings.model')}</Label>
+              <Label htmlFor={`${row}-url`}>{t('assistant.settings.baseUrl')}</Label>
               <Input
-                id={`p-model-${idx}`}
-                value={p.model}
-                onChange={(e) => update(idx, { model: e.target.value })}
-                placeholder="qwen2.5-72b-instruct"
+                id={`${row}-url`}
+                type="url"
+                required
+                aria-describedby={`${row}-url-help`}
+                value={p.baseUrl}
+                onChange={(e) => update(p.id, { baseUrl: e.target.value })}
+                placeholder="http://10.0.0.7:8000/v1"
+                className="font-mono text-xs"
+              />
+              <p id={`${row}-url-help`} className="text-xs text-muted-foreground">
+                {t('assistant.settings.baseUrlHelp')}
+              </p>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor={`${row}-key`}>{t('assistant.settings.apiKey')}</Label>
+              <Input
+                id={`${row}-key`}
+                type="password"
+                autoComplete="off"
+                aria-describedby={`${prefix}-notice`}
+                value={p.apiKey ?? ''}
+                onChange={(e) => update(p.id, { apiKey: e.target.value || undefined })}
+                placeholder={t('assistant.settings.apiKeyOptional')}
+                className="font-mono text-xs"
               />
             </div>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`p-url-${idx}`}>{t('assistant.settings.baseUrl')}</Label>
-            <Input
-              id={`p-url-${idx}`}
-              value={p.baseUrl}
-              onChange={(e) => update(idx, { baseUrl: e.target.value })}
-              placeholder="http://10.0.0.7:8000/v1"
-              className="font-mono text-xs"
-            />
-            <p className="text-xs text-muted-foreground">{t('assistant.settings.baseUrlHelp')}</p>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`p-key-${idx}`}>{t('assistant.settings.apiKey')}</Label>
-            <Input
-              id={`p-key-${idx}`}
-              type="password"
-              value={p.apiKey ?? ''}
-              onChange={(e) => update(idx, { apiKey: e.target.value || undefined })}
-              placeholder={t('assistant.settings.apiKeyOptional')}
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="flex items-center justify-between pt-1">
-            <Button
-              variant={selected === p.name ? 'default' : 'outline'}
-              size="sm"
-              disabled={!p.name}
-              onClick={() => onChange(draft, p.name)}
-            >
-              {selected === p.name
-                ? t('assistant.settings.selected')
-                : t('assistant.settings.select')}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => remove(idx)}>
-              <Trash2 className="w-3.5 h-3.5 mr-1" />
-              {t('assistant.settings.remove')}
-            </Button>
-          </div>
-        </div>
-      ))}
-
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                aria-describedby={`${prefix}-notice`}
+                checked={p.persistSecrets === true}
+                onChange={(e) => update(p.id, { persistSecrets: e.target.checked })}
+              />
+              {t('modelPolicy.remember')}
+            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <Button
+                type="button"
+                variant={current === p.id ? 'default' : 'outline'}
+                size="sm"
+                disabled={!isComplete(p)}
+                aria-pressed={current === p.id}
+                onClick={() => save(p.id)}
+              >
+                {current === p.id
+                  ? t('assistant.settings.selected')
+                  : t('assistant.settings.select')}
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => remove(p.id)}>
+                <Trash2 className="w-3.5 h-3.5 mr-1" />
+                {t('assistant.settings.remove')}
+              </Button>
+            </div>
+          </fieldset>
+        )
+      })}
       {draft.length > 0 && (
-        <Button
-          size="sm"
-          onClick={() =>
-            onChange(
-              draft.filter((p) => p.name.trim() && p.baseUrl.trim() && p.model.trim()),
-              selected ?? draft[0]?.name ?? null,
-            )
-          }
-        >
+        <Button type="button" size="sm" onClick={() => save(current)}>
           {t('assistant.settings.save')}
         </Button>
       )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {t(error)}
+        </p>
+      )}
+      {notice && (
+        <p role="status" className="text-sm">
+          {t(notice)}
+        </p>
+      )}
+      <ModelPermissions />
+    </section>
+  )
+}
 
-      <div className="space-y-3 border-t border-border pt-4">
-        <div>
-          <h3 className="text-sm font-medium">{t('assistant.settings.allowedHosts')}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t('assistant.settings.allowedHostsHelp')}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Input
-            aria-label={t('assistant.settings.hostInput')}
-            value={hostInput}
-            onChange={(event) => setHostInput(event.target.value)}
-            placeholder="api.example.com"
-            onKeyDown={(event) => {
-              if (
-                event.key === 'Enter' &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
-                event.preventDefault()
-                addAllowedHost()
-              }
-            }}
-          />
-          <Button type="button" variant="outline" size="sm" onClick={addAllowedHost}>
-            <Plus className="mr-1 h-3.5 w-3.5" />
-            {t('assistant.settings.addHost')}
+function ModelPermissions() {
+  const { t } = useTranslation()
+  const [log, setLog] = useState(loadEgressLog)
+  const [feedback, setFeedback] = useState('')
+
+  function reset() {
+    revokeModelGrants()
+    setFeedback('modelPolicy.grantsRevoked')
+  }
+
+  function clear() {
+    try {
+      clearEgressLog()
+      setLog([])
+      setFeedback('modelPolicy.logCleared')
+    } catch {
+      setFeedback('modelPolicy.clearError')
+    }
+  }
+
+  return (
+    <div className="space-y-3 border-t border-border pt-4">
+      <h3 className="text-sm font-medium">{t('modelPolicy.grants')}</h3>
+      <p className="text-xs text-muted-foreground">{t('modelPolicy.grantsHelp')}</p>
+      <Button type="button" variant="outline" size="sm" onClick={reset}>
+        {t('modelPolicy.revokeGrants')}
+      </Button>
+      <h3 className="text-sm font-medium">{t('modelPolicy.log')}</h3>
+      <p className="text-xs text-muted-foreground">{t('modelPolicy.logHelp')}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={() => setLog(loadEgressLog())}>
+          {t('common.refresh')}
+        </Button>
+        {log.length > 0 && (
+          <Button type="button" variant="outline" size="sm" onClick={clear}>
+            {t('modelPolicy.clearLog')}
           </Button>
-        </div>
-        {hostError ? (
-          <p role="alert" className="text-xs text-destructive">
-            {hostError}
-          </p>
-        ) : null}
-        {allowedHosts.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t('assistant.settings.noAllowedHosts')}</p>
-        ) : (
-          <ul className="space-y-2">
-            {allowedHosts.map((host) => (
-              <li
-                key={host}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
-              >
-                <code className="break-all text-xs">{host}</code>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={t('assistant.settings.removeHost', { host })}
-                  onClick={() => removeAllowedHost(host)}
-                >
-                  <Trash2 className="mr-1 h-3.5 w-3.5" />
-                  {t('assistant.settings.revokeHost')}
-                </Button>
-              </li>
-            ))}
-          </ul>
         )}
       </div>
-    </section>
+      {feedback && (
+        <p role="status" className="text-sm">
+          {t(feedback)}
+        </p>
+      )}
+      {log.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t('modelPolicy.emptyLog')}</p>
+      ) : (
+        <ol className="space-y-2 max-h-96 overflow-y-auto">
+          {log.map((entry, idx) => (
+            <RequestRecord key={entry.requestId ?? idx} entry={entry} />
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+function RequestRecord({ entry }: { entry: EgressEntry }) {
+  const { t, i18n } = useTranslation()
+  const {
+    at,
+    host,
+    model,
+    siteId,
+    kind,
+    status,
+    bytes,
+    categories,
+    providerId,
+    taskId,
+    requestId,
+  } = entry
+  return (
+    <li className="space-y-1 rounded-xl bg-muted/40 p-3 text-xs [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap justify-between gap-1">
+        <strong>{t(`modelPolicy.status.${status}`)}</strong>
+        <time dateTime={at}>{new Date(at).toLocaleString(i18n.language)}</time>
+      </div>
+      <p>
+        {host}
+        {model && ` · ${model}`}
+      </p>
+      {siteId && (
+        <p>
+          {t('modelPolicy.site')}: {siteId}
+        </p>
+      )}
+      <p>
+        {t('modelPolicy.kind')}: {kind} · {t('aiTask.egressBytes', { bytes })}
+      </p>
+      {!!categories?.length && (
+        <p>
+          {t('aiTask.egressCategories', {
+            categories: categories
+              .map((k) => t(`aiTask.data.${k}`, { defaultValue: k }))
+              .join(', '),
+          })}
+        </p>
+      )}
+      {(providerId || taskId || requestId) && (
+        <details>
+          <summary className="cursor-pointer py-1">{t('modelPolicy.identifiers')}</summary>
+          {providerId && (
+            <p>
+              {t('modelPolicy.providerId')}: {providerId}
+            </p>
+          )}
+          {taskId && (
+            <p>
+              {t('modelPolicy.taskId')}: {taskId}
+            </p>
+          )}
+          {requestId && (
+            <p>
+              {t('modelPolicy.requestId')}: {requestId}
+            </p>
+          )}
+        </details>
+      )}
+    </li>
   )
 }

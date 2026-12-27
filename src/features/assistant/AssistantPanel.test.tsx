@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
 import { AssistantPanel } from '@/features/assistant/AssistantPanel'
 import i18n from '@/i18n'
-import { isHostAllowed } from '@/lib/aiEgress'
 import { useAssistantStore } from '@/stores/assistantStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 
@@ -31,7 +30,10 @@ function loadStore(providers: { name: string; baseUrl: string; model: string }[]
   localStorage.clear()
   useAssistantStore.setState({ providers: [], selected: null, allowWrite: false })
   if (providers.length > 0) {
-    useAssistantStore.getState().setProviders(providers, providers[0]?.name ?? null)
+    useAssistantStore.getState().setProviders(
+      providers.map((p, i) => ({ ...p, id: `p${i}` })),
+      'p0',
+    )
   }
 }
 
@@ -130,7 +132,7 @@ describe('AssistantPanel', () => {
       expect(screen.getByText(/llm.test/)).toBeTruthy()
       fireEvent.click(
         screen.getByRole('button', {
-          name: t(approve ? 'aiTask.egressAllow' : 'aiTask.egressCancel'),
+          name: t(approve ? 'aiTask.egressOnce' : 'aiTask.egressCancel'),
         }),
       )
       await waitFor(() => expect(screen.queryByText(t('aiTask.egressTitle'))).toBeNull())
@@ -139,7 +141,7 @@ describe('AssistantPanel', () => {
           (screen.getByLabelText(t('assistant.placeholder')) as HTMLInputElement).disabled,
         ).toBe(false),
       )
-      expect(isHostAllowed('llm.test')).toBe(approve)
+      expect(screen.queryByText(t('aiTask.egressAllow'))).toBeNull()
       expect((input as HTMLInputElement).value).toBe(approve ? '' : 'synthetic question')
       if (approve) expect(screen.getByText(t('assistant.unverified'))).toBeTruthy()
     },

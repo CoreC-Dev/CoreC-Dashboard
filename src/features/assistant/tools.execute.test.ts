@@ -60,7 +60,10 @@ let ApiErrorCtor: typeof import('@/api/client').ApiError
 beforeEach(async () => {
   setActiveConnection({ instanceId: 'test', baseUrl: 'http://corec.test', secret: '' })
   useConnectionStore.getState().setConnected(true)
-  post.mockReset().mockResolvedValue({ success: true })
+  post.mockReset().mockImplementation(async (_, init) => ({
+    success: true,
+    request_id: JSON.parse(String(init.body)).request_id,
+  }))
   apiRequestMock.mockReset()
   const mod = await import('@/features/assistant/tools')
   assistantTools = mod.assistantTools
@@ -507,7 +510,9 @@ describe('tool execution: writes', () => {
       driver: 'plc1',
       tag: 'sp',
       type: 'bool',
-      value: ' true ',
+      value: true,
+      raw: false,
+      write_revision: 'plcA',
     })
     expect(result.failed).toBeUndefined()
     expect(apiRequestMock.mock.calls.filter(([path]) => path === '/drivers')).toHaveLength(2)
@@ -519,17 +524,28 @@ describe('tool execution: writes', () => {
       tag: 'sp',
       type: 'bool',
       value: true,
+      raw: false,
       write_revision: 'plcA',
       request_id: expect.any(String),
     })
   })
 
-  it('write_tag passes raw through only when it was asked for', async () => {
+  it('write_tag distinguishes explicit engineering and raw units, and refuses omitted or stale fields', async () => {
     inventory('d', 't', 'int16')
-    await spec('write_tag').execute({ driver: 'd', tag: 't', type: 'int16', value: 5 })
-    expect(JSON.parse(String(post.mock.calls[0][1].body))).not.toHaveProperty('raw')
-    await spec('write_tag').execute({ driver: 'd', tag: 't', type: 'int16', value: 5, raw: true })
-    expect(JSON.parse(String(post.mock.calls[1][1].body))).toHaveProperty('raw', true)
+    const base = { driver: 'd', tag: 't', type: 'int16', value: 5 }
+    for (const args of [
+      { ...base, raw: false },
+      { ...base, write_revision: 'plcA' },
+      { ...base, raw: true, write_revision: 'plcB' },
+    ]) {
+      expect(await spec('write_tag').execute(args)).toMatchObject({ outcome: 'unsent' })
+    }
+    expect(post).not.toHaveBeenCalled()
+    for (const raw of [false, true]) {
+      await spec('write_tag').execute({ ...base, raw, write_revision: 'plcA' })
+      expect(JSON.parse(String(post.mock.calls.at(-1)?.[1].body))).toHaveProperty('raw', raw)
+    }
+    expect(post).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -538,7 +554,13 @@ describe('tool execution: writes', () => {
     { type: 'bool', value: 'neither' },
     { type: 'bool', value: true, raw: 'true' },
   ])('rejects invalid arguments before a preview: %j', async (input) => {
-    const result = await spec('write_tag').execute({ driver: 'd', tag: 'sp', ...input })
+    const result = await spec('write_tag').execute({
+      driver: 'd',
+      tag: 'sp',
+      raw: false,
+      write_revision: 'plcA',
+      ...input,
+    })
     expect(result).toMatchObject({ failed: true, outcome: 'unsent' })
     expect(apiRequestMock).not.toHaveBeenCalled()
     expect(post).not.toHaveBeenCalled()
@@ -553,12 +575,18 @@ describe('tool execution: writes', () => {
   ] as const)('does not claim success for %j', async (response, outcome) => {
     inventory()
     if (response instanceof DOMException) post.mockRejectedValueOnce(response)
-    else post.mockResolvedValueOnce(response)
+    else
+      post.mockImplementationOnce(
+        async (_, init) =>
+          response && { ...response, request_id: JSON.parse(String(init.body)).request_id },
+      )
     const result = await spec('write_tag').execute({
       driver: 'd',
       tag: 'sp',
       type: 'bool',
-      value: '1 ',
+      value: true,
+      raw: false,
+      write_revision: 'plcA',
     })
     expect(result).toMatchObject({ failed: true, outcome })
     expect(body(result).outcome).toBe(outcome)
@@ -581,10 +609,9 @@ describe('tool execution: writes', () => {
   })
 })
 
-describe('tool execution: refusals reach the model intact', () => {
+describe('tool execution: refusals reach the independent receipt intact', () => {
   it('a read-only rejection arrives as the engine worded it, not "failed"', async () => {
-    // The engine's refusal wording must reach the model verbatim; run() must
-    // not wrap it.
+    // Keep the engine refusal wording in the independent operation receipt.
     const engineSaid = 'tag "sp" is read-only (protect: read-only)'
     // Constructed the way apiRequest constructs it: the transport summary is
     // .message, the engine's sentence is the response body.
@@ -602,6 +629,8 @@ describe('tool execution: refusals reach the model intact', () => {
       tag: 'sp',
       type: 'bool',
       value: true,
+      raw: false,
+      write_revision: 'plcA',
     })
 
     expect(res.failed).toBe(true)
@@ -625,6 +654,8 @@ describe('tool execution: refusals reach the model intact', () => {
       tag: 'sp',
       type: 'bool',
       value: true,
+      raw: false,
+      write_revision: 'plcA',
     })
 
     expect(res.failed).toBe(true)

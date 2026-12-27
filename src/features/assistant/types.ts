@@ -31,5 +31,6 @@ export interface AssistantToolSpec {
   rest?: { method: 'GET' | 'POST'; path: string }
   /** Resolve unit, route and normalized value before the operator sees a write. */
   prepare?: (args: Record<string, unknown>, target: WriteTarget) => Promise<WriteCommand>
+  inspect?: (args: Record<string, unknown>, target: WriteTarget) => Promise<Record<string, unknown>>
   execute: (args: Record<string, unknown>, command?: WriteCommand) => Promise<ToolResult>
 }

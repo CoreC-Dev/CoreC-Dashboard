@@ -5,6 +5,7 @@ import { useModelConsent } from '@/components/ai/useModelConsent'
 import { type ConfirmRequest, runTurn } from '@/features/assistant/runtime'
 import { assistantTools } from '@/features/assistant/tools'
 import { isAbortError } from '@/lib/abort'
+import { isSiteWriteAllowed } from '@/stores/assistantStore'
 import type { AssistantMessage, AssistantProvider } from '@/types/assistant'
 
 export interface TranscriptEntry {
@@ -12,6 +13,7 @@ export interface TranscriptEntry {
   text: string
   truncated?: boolean
   unverified?: boolean
+  controlReceipt?: boolean
 }
 
 interface AssistantState {
@@ -108,6 +110,7 @@ export function useAssistant(
           staged,
           assistantTools(allowWrite),
           {
+            canWrite: () => current() && allowWrite && isSiteWriteAllowed(),
             onDispatch: showQuestion,
             onDelta: (delta) => {
               if (!current()) return
@@ -126,7 +129,13 @@ export function useAssistant(
         showQuestion()
         // An unanswered tool round has not been approved for egress. Neither it
         // nor a failed/cancelled turn can be replayed implicitly in a later request.
-        if (!turn.truncated) historyRef.current = [...staged, ...turn.messages]
+        // Only text from recent, completed Q&A pairs is reusable. Tool bodies and
+        // control receipts stay local after the question that requested them.
+        if (!turn.truncated && !turn.controlReceipt)
+          historyRef.current = [
+            ...staged,
+            { role: 'assistant' as const, content: turn.text },
+          ].slice(-8)
         setState((s) => ({
           ...s,
           entries: [
@@ -136,6 +145,7 @@ export function useAssistant(
               text: turn.text,
               truncated: turn.truncated,
               unverified: turn.unverified,
+              controlReceipt: turn.controlReceipt,
             },
           ],
         }))
@@ -145,6 +155,8 @@ export function useAssistant(
         }
       } finally {
         if (abortRef.current === ctrl) {
+          resolveConfirm.current?.(false)
+          resolveConfirm.current = null
           abortRef.current = null
           setState((s) => ({ ...s, streaming: false, draft: '', pending: null }))
         }

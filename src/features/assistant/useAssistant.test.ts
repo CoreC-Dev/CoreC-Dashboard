@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getConnectionGeneration, setActiveConnection } from '@/api/activeConnection'
 import { useAssistant } from '@/features/assistant/useAssistant'
 import type { ProviderSendInfo } from '@/lib/aiEgress'
-import { isHostAllowed } from '@/lib/aiEgress'
+import { consumeSendGrant } from '@/lib/aiEgress'
 import { useConnectionStore } from '@/stores/connectionStore'
 import type { AssistantProvider } from '@/types/assistant'
 
@@ -120,10 +120,18 @@ describe('useAssistant', () => {
           _delta,
           signal: AbortSignal,
           options: {
-            beforeSend: (info: ProviderSendInfo, signal: AbortSignal) => Promise<void>
+            beforeSend: (
+              info: ProviderSendInfo,
+              signal: AbortSignal,
+            ) => Promise<import('@/lib/aiEgress').SendGrant>
           },
         ) => {
-          await options.beforeSend({ host: 'llm.test', external: true, requestBytes: 123 }, signal)
+          const grant = await options.beforeSend(
+            { host: 'llm.test', external: true, requestBytes: 123 },
+            signal,
+          )
+          expect(consumeSendGrant(grant)).toBe(true)
+          expect(consumeSendGrant(grant)).toBe(false)
           return { content: 'approved', toolCalls: [] }
         },
       )
@@ -137,12 +145,12 @@ describe('useAssistant', () => {
       )
       await act(async () => {
         if (action === 'stop') result.current.stop()
-        else result.current.answerEgress(action === 'approve' ? 'remember' : false)
+        else result.current.answerEgress(action === 'approve' ? 'once' : false)
         await pending
       })
       expect(result.current.pendingEgress).toBeNull()
       expect(result.current.streaming).toBe(false)
-      expect(isHostAllowed('llm.test')).toBe(action === 'approve')
+      expect(result.current.entries.length).toBe(action === 'approve' ? 2 : 0)
       expect(result.current.error).toBeNull()
     },
   )
@@ -162,10 +170,10 @@ describe('useAssistant', () => {
     setActiveConnection({ instanceId: 'a', baseUrl: 'http://corec.test', secret: '' })
     expect(getConnectionGeneration()).not.toBe(generation)
     await act(async () => {
-      result.current.answerEgress('remember')
+      result.current.answerEgress('once')
       await pending
     })
-    expect(isHostAllowed('llm.test')).toBe(false)
+    expect(result.current.pendingEgress).toBeNull()
     expect(result.current.entries).toEqual([])
   })
 

@@ -1,13 +1,14 @@
 /**
  * types/assistant.ts — the instance-scoped AI assistant's data model.
  *
- * Provider 设置（含 apiKey）存 localStorage，设置 UI 须明示披露。
- * 实例元数据存 localStorage，实例密钥默认存 sessionStorage（仅显式勾选记住时写 localStorage）。
+ * 提供方和实例的密钥默认只存 sessionStorage，显式选择记住时才存 localStorage。
  */
 
 /** A provider the user can point the assistant at. */
 export interface AssistantProvider {
-  /** Display name; unique enough to identify the record in the settings UI. */
+  /** Stable identity assigned on save or migration, independent of the display name. */
+  readonly id?: string
+  /** Display name; not a selection or authorization key. */
   name: string
   /**
    * OpenAI-compatible base URL WITHOUT the trailing /chat/completions, e.g.
@@ -15,11 +16,9 @@ export interface AssistantProvider {
    */
   baseUrl: string
   model: string
-  /**
-   * Bearer key. Optional: local gateways (vLLM without --api-key) do not
-   * authenticate. Stored in localStorage（provider 设置）— the settings UI
-   * must disclose this.
-   */
+  /** Explicit opt-in to keep the key and gateway headers beyond this tab's session. */
+  persistSecrets?: boolean
+  /** Bearer key. Optional for gateways that do not authenticate. */
   apiKey?: string
   /** Extra headers for gateways that need them (e.g. X-Org-Id). */
   headers?: Record<string, string>

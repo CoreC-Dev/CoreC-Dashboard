@@ -7,8 +7,8 @@ const provider: AssistantProvider = { name: 't', baseUrl: 'http://llm.test/v1', 
  * importRuntime loads runtime with a stubbed provider module. Two guarantees
  * live only in runtime and cannot be observed from outside a mild fake:
  *  - the step budget stops a tool-calling model instead of looping forever;
- *  - a write-class tool reaches the model as "declined" when the operator says
- *    no, so it does not retry or claim success.
+ *  - a write-class tool ends the question at its separate receipt without a
+ *    second model round, even if more actions were proposed.
  */
 async function importRuntime(
   turnFactory: () => {
@@ -33,6 +33,7 @@ function tool(name: string): {
   description: string
   schema: Record<string, unknown>
   toolClass: 'read' | 'write'
+  inspect: () => Promise<Record<string, unknown>>
   execute: (a: Record<string, unknown>) => Promise<{ content: string }>
 } {
   return {
@@ -42,6 +43,7 @@ function tool(name: string): {
     toolClass: ['write_tag', 'pause_driver', 'resume_driver', 'ack_alert'].includes(name)
       ? 'write'
       : 'read',
+    inspect: async () => ({ name }),
     execute: vi.fn(async () => ({ content: '{"ok":true}' })),
   }
 }
@@ -91,7 +93,7 @@ describe('runTurn', () => {
     expect(confirm).not.toHaveBeenCalled()
     expect(tools[0].execute).toHaveBeenCalledTimes(1)
     expect(res.text).toBe('there are 3')
-    expect(res.unverified).toBe(false)
+    expect(res.unverified).toBe(true)
   })
 
   it('asks before a write tool and reports a refusal truthfully', async () => {
@@ -102,7 +104,11 @@ describe('runTurn', () => {
       return call === 1
         ? {
             content: '',
-            toolCalls: [{ id: 'w', name: 'write_tag', arguments: '{"driver":"d","tag":"t"}' }],
+            toolCalls: ['w', 'w2'].map((id) => ({
+              id,
+              name: 'write_tag',
+              arguments: '{"driver":"d","tag":"t"}',
+            })),
           }
         : { content: '', toolCalls: [] }
     })
@@ -115,6 +121,7 @@ describe('runTurn', () => {
       tools,
       {
         onDelta: () => {},
+        canWrite: () => true,
         confirm,
       },
       signal(),
@@ -123,7 +130,8 @@ describe('runTurn', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(tools[0].execute).not.toHaveBeenCalled()
     toolMessage = res.messages.find((m) => m.role === 'tool')?.content ?? ''
-    // The model must be told it was refused, in terms it cannot spin into success.
+    expect(res.controlReceipt).toBe(true)
+    expect(call).toBe(1)
     expect(toolMessage).toContain('declined')
     expect(res.messages.find((m) => m.role === 'tool')?.toolError).toBeTruthy()
   })
@@ -146,11 +154,30 @@ describe('runTurn', () => {
     )
 
     expect(res.truncated).toBe(true)
-    // Bounded, not "until the model stops": the exact number is the budget.
-    expect(vi.mocked(tools[0].execute).mock.calls.length).toBeLessThanOrEqual(8)
-    // 预算耗尽即停，UI 显示 truncated 标记（assistant.truncated），不再追加一轮。
-    expect(vi.mocked(tools[0].execute).mock.calls.length).toBe(8)
-    expect(call).toBe(8)
+    expect(tools[0].execute).toHaveBeenCalledTimes(2)
+    expect(call).toBe(3)
+  })
+
+  it('limits tool calls within a single model round and returns earlier observations', async () => {
+    const { runTurn } = await importRuntime(() => ({
+      content: '',
+      toolCalls: Array.from({ length: 10 }, (_, i) => ({
+        id: `c${i}`,
+        name: 'driver_status',
+        arguments: JSON.stringify({ name: `plc${i}` }),
+      })),
+    }))
+    const read = tool('driver_status')
+    const res = await runTurn(
+      provider,
+      [],
+      [read],
+      { onDelta: vi.fn(), confirm: vi.fn() },
+      signal(),
+    )
+    expect(read.execute).toHaveBeenCalledTimes(8)
+    expect(res.messages.filter((m) => m.role === 'tool')).toHaveLength(8)
+    expect(res.truncated).toBe(true)
   })
 
   it('reports an unknown tool instead of throwing', async () => {
@@ -208,6 +235,7 @@ describe('runTurn', () => {
       [tools[1]],
       {
         onDelta: () => {},
+        canWrite: () => true,
         confirm: async () => {
           secondController.abort()
           return true

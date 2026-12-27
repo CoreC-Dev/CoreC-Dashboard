@@ -1,110 +1,209 @@
 // @vitest-environment jsdom
-// The provider form is where CJ AI credentials are typed and saved. It renders a
-// list the panel later reads, so its contract is: what the operator types is
-// what onChange hands back, and nothing that cannot work is handed back at all.
-import { cleanup, configure, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProviderSettings } from '@/components/admin/AssistantSettingsSection'
 import i18n from '@/i18n'
+import { type EgressEntry, loadEgressLog, modelGrantEpoch, recordEgress } from '@/lib/aiEgress'
 import type { AssistantProvider } from '@/types/assistant'
 
-configure({ asyncUtilTimeout: 4000 })
-
 const t = (key: string) => i18n.t(key)
+const button = (key: string) => screen.getByRole('button', { name: t(key) })
+const full = { id: 'first', name: 'p', baseUrl: 'http://llm.test/v1', model: 'm' }
+const second = { ...full, id: 'second', baseUrl: 'https://other.test/v1', model: 'm2' }
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
 })
 
 function setup(providers: AssistantProvider[] = [], selected: string | null = null) {
   const onChange = vi.fn<(list: AssistantProvider[], sel: string | null) => void>()
   render(<ProviderSettings providers={providers} selected={selected} onChange={onChange} />)
-  return { onChange }
+  return onChange
 }
 
-const full = { name: 'p', baseUrl: 'http://llm.test/v1', model: 'm' }
+function change(key: string, value: string) {
+  fireEvent.change(screen.getByLabelText(t(`assistant.settings.${key}`)), { target: { value } })
+}
 
 describe('ProviderSettings', () => {
-  it('lists what it was given and offers no save when empty', () => {
-    render(<ProviderSettings providers={[]} selected={null} onChange={vi.fn()} />)
-    expect(screen.getByText(t('assistant.settings.empty'))).toBeTruthy()
+  it('adds an unsaved row and saves by stable ID without automatically selecting it', () => {
+    const onChange = setup()
+    expect(screen.getByText(t('assistant.settings.empty'))).toBeVisible()
     expect(screen.queryByRole('button', { name: t('assistant.settings.save') })).toBeNull()
-  })
-
-  it('adds a blank row on Add without immediately persisting it', () => {
-    const { onChange } = setup([])
-    fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.add') }))
-    // A blank row cannot work and must not be written: pressing "add provider"
-    // is an intent to type, not a provider.
+    fireEvent.click(button('assistant.settings.add'))
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.getByLabelText(t('assistant.settings.name'))).toHaveValue('')
+    expect(button('assistant.settings.select')).toBeDisabled()
+    change('name', 'local')
+    change('model', 'qwen')
+    change('baseUrl', 'http://10.0.0.7/v1')
+    fireEvent.click(button('assistant.settings.save'))
+    const [list, selection] = onChange.mock.calls[0]
+    expect(list).toEqual([
+      { id: expect.any(String), name: 'local', baseUrl: 'http://10.0.0.7/v1', model: 'qwen' },
+    ])
+    expect(selection).toBeNull()
+    fireEvent.click(button('assistant.settings.select'))
+    expect(onChange).toHaveBeenLastCalledWith(list, list[0].id)
   })
 
-  it('saves a complete provider with what was typed', () => {
-    const { onChange } = setup()
-    fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.add') }))
-    fireEvent.change(screen.getByLabelText(t('assistant.settings.name')), {
-      target: { value: 'local' },
-    })
-    fireEvent.change(screen.getByLabelText(t('assistant.settings.model')), {
-      target: { value: 'qwen' },
-    })
-    fireEvent.change(screen.getByLabelText(t('assistant.settings.baseUrl')), {
-      target: { value: 'http://10.0.0.7/v1' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.save') }))
-
-    expect(onChange).toHaveBeenCalledTimes(1)
-    const [list, sel] = onChange.mock.calls[0]
-    expect(list).toEqual([{ name: 'local', baseUrl: 'http://10.0.0.7/v1', model: 'qwen' }])
-    expect(sel).toBe('local')
+  it('keeps a selected ID on rename and preserves both credentials and opt-in on that row', () => {
+    const headers = { 'X-Org': 'fixture-only' }
+    const onChange = setup(
+      [{ ...full, headers, persistSecrets: true, apiKey: 'local-key' }],
+      full.id,
+    )
+    change('name', 'renamed')
+    expect(button('assistant.settings.selected')).toHaveAttribute('aria-pressed', 'true')
+    const remember = screen.getByRole('checkbox', { name: t('modelPolicy.remember') })
+    expect(remember).toBeChecked()
+    fireEvent.click(remember)
+    fireEvent.click(button('assistant.settings.save'))
+    expect(onChange).toHaveBeenCalledWith(
+      [{ ...full, name: 'renamed', apiKey: 'local-key', headers, persistSecrets: false }],
+      full.id,
+    )
   })
 
-  it('does not authorize an external host with IME confirmation Enter', () => {
-    localStorage.clear()
+  it('keeps the key and explicit opt-in on the chosen row even for duplicate names', () => {
+    const onChange = setup([full, second])
+    const group = within(screen.getAllByRole('group')[1])
+    const key = group.getByLabelText(t('assistant.settings.apiKey'))
+    expect(key).toHaveAttribute('type', 'password')
+    expect(key).toHaveAccessibleDescription(t('modelPolicy.secretNotice'))
+    const remember = group.getByRole('checkbox', { name: t('modelPolicy.remember') })
+    expect(remember).not.toBeChecked()
+    expect(remember).toHaveAccessibleDescription(t('modelPolicy.secretNotice'))
+    fireEvent.change(key, { target: { value: 'sk-second' } })
+    fireEvent.click(remember)
+    fireEvent.click(group.getByRole('button', { name: t('assistant.settings.select') }))
+    expect(onChange).toHaveBeenCalledWith(
+      [full, { ...second, apiKey: 'sk-second', persistSecrets: true }],
+      second.id,
+    )
+  })
+
+  it('removes the selected row without selecting its namesake or committing other drafts', () => {
+    const onChange = setup([full, second], full.id)
+    fireEvent.change(screen.getAllByLabelText(t('assistant.settings.apiKey'))[1], {
+      target: { value: 'still-a-draft' },
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: t('assistant.settings.remove') })[0])
+    expect(onChange).toHaveBeenCalledWith([second], null)
+    expect(screen.getByLabelText(t('assistant.settings.apiKey'))).toHaveValue('still-a-draft')
+    expect(button('assistant.settings.select')).toBeEnabled()
+  })
+
+  it('removes the last saved provider even when it was not selected', () => {
+    const onChange = setup([full])
+    fireEvent.click(button('assistant.settings.remove'))
+    expect(onChange).toHaveBeenCalledWith([], null)
+    expect(screen.getByText(t('assistant.settings.empty'))).toBeVisible()
+  })
+
+  it('keeps invalid drafts visible without silently removing an existing provider', () => {
+    const onChange = setup([full], full.id)
+    change('baseUrl', 'https://gateway.test/v1?token=fake')
+    expect(button('assistant.settings.selected')).toBeDisabled()
+    fireEvent.click(button('assistant.settings.save'))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(t('modelPolicy.invalidProvider'))
+    change('baseUrl', '')
+    fireEvent.click(button('assistant.settings.save'))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByLabelText(t('assistant.settings.name'))).toHaveValue(full.name)
+  })
+
+  it('keeps the draft and allows retry after a failed save or removal', () => {
+    const onChange = setup([full], full.id)
+    change('name', 'new name')
+    onChange.mockImplementation(() => {
+      throw new Error('private data')
+    })
+    for (const action of ['save', 'remove']) {
+      fireEvent.click(button(`assistant.settings.${action}`))
+      expect(screen.getByRole('alert')).toHaveTextContent(t('modelPolicy.saveError'))
+      expect(screen.getByLabelText(t('assistant.settings.name'))).toHaveValue('new name')
+      expect(screen.queryByText(/private data/)).toBeNull()
+    }
+    onChange.mockReset()
+    fireEvent.click(button('assistant.settings.save'))
+    expect(screen.getByRole('status')).toHaveTextContent(t('modelPolicy.saved'))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+const entry: EgressEntry = {
+  at: '2026-10-10T11:12:13.000Z',
+  host: 'gateway.test',
+  bytes: 342,
+  status: 'attempted',
+  kind: 'assistant-chat',
+  model: 'demo-model',
+  siteId: 'fixture-site',
+  categories: ['conversation'],
+  providerId: 'provider-id',
+  taskId: 'task-id',
+  requestId: 'request-id',
+}
+
+describe('Model request permissions', () => {
+  it('resets grants independently of the log, with no host allowlist controls', () => {
+    localStorage.setItem('corec_ai_allowed_hosts', JSON.stringify(['legacy.test']))
+    recordEgress(entry)
+    const before = modelGrantEpoch()
+    const onChange = setup()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByText(/legacy\.test/)).toBeNull()
+    fireEvent.click(button('modelPolicy.revokeGrants'))
+    expect(modelGrantEpoch()).toBe(before + 1)
+    expect(screen.getByRole('status')).toHaveTextContent(t('modelPolicy.grantsRevoked'))
+    expect(loadEgressLog()).toEqual([entry])
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('shows only request metadata, refreshes outcomes and clears history without revoking', () => {
+    const before = modelGrantEpoch()
+    const row = { ...entry, headers: { Auth: 'secret value' }, payload: 'private prompt' }
+    localStorage.setItem('corec_ai_egress', JSON.stringify([row]))
     setup()
-    const input = screen.getByLabelText(t('assistant.settings.hostInput'))
-    fireEvent.change(input, { target: { value: 'gateway.example' } })
-    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
-    expect(input).toHaveValue('gateway.example')
-    expect(localStorage.getItem('corec_ai_allowed_hosts')).toBeNull()
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(input).toHaveValue('')
-    expect(localStorage.getItem('corec_ai_allowed_hosts')).toContain('gateway.example')
-    localStorage.clear()
+    const item = screen.getByRole('listitem')
+    expect(item).toHaveTextContent(t('modelPolicy.status.attempted'))
+    expect(item).toHaveTextContent(t('aiTask.data.conversation'))
+    for (const text of [
+      'gateway.test',
+      '342',
+      'demo-model',
+      'fixture-site',
+      'assistant-chat',
+      'provider-id',
+      'task-id',
+      'request-id',
+    ]) {
+      expect(item).toHaveTextContent(text)
+    }
+    expect(item).not.toHaveTextContent(/secret value|private prompt/)
+    recordEgress({ ...entry, status: 'completed' })
+    fireEvent.click(button('common.refresh'))
+    expect(screen.getByRole('listitem')).toHaveTextContent(t('modelPolicy.status.completed'))
+    fireEvent.click(button('modelPolicy.clearLog'))
+    expect(loadEgressLog()).toEqual([])
+    expect(screen.queryByRole('listitem')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(t('modelPolicy.logCleared'))
+    expect(modelGrantEpoch()).toBe(before)
   })
 
-  it('never saves a provider that cannot work', () => {
-    const { onChange } = setup()
-    fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.add') }))
-    // name + model, but no base URL: nothing can be called.
-    fireEvent.change(screen.getByLabelText(t('assistant.settings.name')), {
-      target: { value: 'x' },
+  it('does not report a successful clear on a storage error', () => {
+    recordEgress(entry)
+    setup()
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('blocked')
     })
-    fireEvent.change(screen.getByLabelText(t('assistant.settings.model')), {
-      target: { value: 'y' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: t('assistant.settings.save') }))
-
-    expect(onChange.mock.calls[0][0]).toEqual([])
-  })
-
-  it('keeps the key on the record it was typed into, not the first one', () => {
-    // Two providers: editing the second must not write the key into the first.
-    // This is the one mistake here that leaks a credential to a gateway the
-    // operator did not intend.
-    const { onChange } = setup([full, { name: 'other', baseUrl: 'http://other/v1', model: 'm2' }])
-    const keyFields = screen.getAllByLabelText(t('assistant.settings.apiKey'))
-    expect(keyFields).toHaveLength(2)
-
-    fireEvent.change(keyFields[1], { target: { value: 'sk-second' } })
-    // One select button per row; choose the second record's.
-    fireEvent.click(screen.getAllByRole('button', { name: t('assistant.settings.select') })[1])
-
-    const list = onChange.mock.calls[0][0] as AssistantProvider[]
-    expect(list[0].apiKey).toBeUndefined()
-    expect(list[1].apiKey).toBe('sk-second')
+    fireEvent.click(button('modelPolicy.clearLog'))
+    expect(screen.getByRole('status')).toHaveTextContent(t('modelPolicy.clearError'))
+    expect(screen.getByRole('listitem')).toBeVisible()
   })
 })

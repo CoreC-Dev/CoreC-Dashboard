@@ -1,4 +1,4 @@
-import { prepareWrite } from '@/api/writePreview'
+import { prepareWrite, writePreview } from '@/api/writePreview'
 import type { WriteTarget } from '@/api/writeTarget'
 import { WriteFailure, writeFailureKind } from '@/lib/writeValidation'
 import type { ToolResult } from '@/types/assistant'
@@ -13,14 +13,27 @@ export async function prepareToolWrite(args: Record<string, unknown>, target: Wr
     !type ||
     typeof driver !== 'string' ||
     typeof tag !== 'string' ||
-    (raw !== undefined && typeof raw !== 'boolean') ||
-    (device !== undefined && typeof device !== 'string')
+    typeof raw !== 'boolean' ||
+    typeof args.write_revision !== 'string' ||
+    !args.write_revision.trim() ||
+    Object.keys(args).some(
+      (k) => !['driver', 'device', 'tag', 'value', 'type', 'raw', 'write_revision'].includes(k),
+    ) ||
+    (type === 'bool'
+      ? typeof value !== 'boolean'
+      : type === 'string' || type === 'bytes'
+        ? typeof value !== 'string'
+        : typeof value !== 'number') ||
+    (device !== undefined && (typeof device !== 'string' || !device.trim()))
   )
     throw new WriteFailure('unsent')
   const command: WriteCommand = { driver, tag, type, value }
   if (device !== undefined) command.device = device
-  if (raw !== undefined) command.raw = raw
-  return prepareWrite(command, target)
+  command.raw = raw
+  const prepared = await prepareWrite(command, target)
+  if (writePreview(prepared)?.destination.revision !== args.write_revision)
+    throw new WriteFailure('unsent', 'routeChanged')
+  return prepared
 }
 
 export function failedTool(error: unknown, reason: string, write: boolean): ToolResult {

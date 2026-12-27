@@ -143,7 +143,10 @@ describe('configured catalog and rule preview tools', () => {
   })
 
   it('accepts the maximum batch without invoking actions or config writes', async () => {
-    apiRequestMock.mockResolvedValue({ results: [], errors: 0 })
+    apiRequestMock.mockResolvedValue({
+      results: Array.from({ length: 20 }, (_, index) => ({ index, matched: true, ok: true })),
+      errors: 0,
+    })
     const cases = Array.from({ length: 20 }, () => ({ point: {} }))
     const result = await tool('preview_rules_batch').execute({ match: 'ALL', cases })
     expect(result.failed).toBeUndefined()
@@ -154,7 +157,7 @@ describe('configured catalog and rule preview tools', () => {
   it('returns compile and per-case errors as normal verdicts', async () => {
     const response = {
       compile_error: 'unexpected token',
-      results: [{ index: 0, matched: false, ok: false, error: 'unexpected token' }],
+      results: [{ index: 0, matched: false, ok: false }],
       errors: 1,
     }
     apiRequestMock.mockResolvedValue(response)
@@ -164,7 +167,19 @@ describe('configured catalog and rule preview tools', () => {
     })
     expect(result.failed).toBeUndefined()
     expect(JSON.parse(result.content)).toEqual(response)
-    expect(result.summary).toContain('1 error')
+    expect(result.summary).toContain('1 compile error')
+    expect(result.summary).toContain('0 mismatch')
+    expect(result.summary).toContain('0 error')
+    apiRequestMock.mockResolvedValue({
+      errors: 1,
+      results: [{ index: 0, matched: false, ok: false, error: 'bad type', expected: true }],
+    })
+    const evaluated = await tool('preview_rules_batch').execute({
+      match: 'value > 90',
+      cases: [{ point: { value: 'abc' }, expected: true }],
+    })
+    expect(evaluated.summary).toContain('1 error')
+    expect(evaluated.summary).toContain('0 mismatch')
   })
 
   it.each([

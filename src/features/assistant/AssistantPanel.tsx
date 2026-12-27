@@ -50,9 +50,11 @@ const ConfirmCard: React.FC<{
         {t('assistant.confirm.title', { tool: pending.tool.name })}
       </p>
       <p className="text-xs">{pending.target}</p>
-      <p className="text-xs text-muted-foreground">{pending.tool.description}</p>
+      <p className="text-xs text-muted-foreground">
+        {t(`assistant.confirm.${pending.tool.name}`, { defaultValue: pending.tool.description })}
+      </p>
       <pre className="text-[11px] font-mono overflow-x-auto rounded-lg bg-card px-2 py-1">
-        {JSON.stringify(pending.args, null, 2)}
+        {JSON.stringify(pending.review ?? pending.args, null, 2)}
       </pre>
       <div className="flex gap-2">
         <Button size="sm" variant="outline" onClick={() => answerConfirm(false)}>
@@ -86,6 +88,14 @@ function Receipts() {
             <p className="text-muted-foreground">
               {new Date(receipt.time).toLocaleString()} · {receipt.target} {receipt.requestId}
             </p>
+            {receipt.partial && <strong>{t('assistant.partial')}</strong>}
+            {receipt.detail && (
+              <details>
+                <summary className="cursor-pointer py-1.5">{t('assistant.details')}</summary>
+                <pre className="whitespace-pre-wrap break-all">{receipt.detail}</pre>
+              </details>
+            )}
+            {receipt.status === 'unknown' && <p>{t('assistant.verifyUnknown')}</p>}
             {receipt.command && receipt.requestId && <WriteHistoryLink command={receipt.command} />}
           </li>
         ))}
@@ -154,10 +164,12 @@ const Conversation: React.FC<{
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
                 {entry.role === 'user' ? t('assistant.you') : t('assistant.model')}
               </p>
-              {entry.unverified && (
+              {entry.unverified && !entry.controlReceipt && (
                 <p className="text-xs font-semibold">{t('assistant.unverified')}</p>
               )}
-              <p className="text-sm whitespace-pre-wrap">{entry.text}</p>
+              <p className="text-sm whitespace-pre-wrap">
+                {entry.controlReceipt ? t('assistant.controlReceipt') : entry.text}
+              </p>
               {entry.truncated && (
                 <p className="text-xs text-muted-foreground">{t('assistant.truncated')}</p>
               )}
@@ -200,7 +212,7 @@ const Conversation: React.FC<{
             onCancel={() => answerEgress(false)}
           />
           <Link className="text-xs underline" to="/settings">
-            {t('aiTask.assistantManageHost')}
+            {t('assistant.settingsLink')}
           </Link>
         </div>
       ) : null}
@@ -276,7 +288,7 @@ const NoProvider: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
 export const AssistantPanel: React.FC = () => {
   const { t } = useTranslation()
   const { id: instanceId } = useParams<{ id: string }>()
-  const { provider, allowWrite } = useAssistantSettings()
+  const { provider, allowWrite, siteAllowWrite, setSiteAllowWrite } = useAssistantSettings()
   const [open, setOpen] = useState(false)
 
   return (
@@ -297,11 +309,26 @@ export const AssistantPanel: React.FC = () => {
           <SheetContent side="right" className="w-full sm:w-[26rem] p-0 flex flex-col">
             <SheetTitle className="sr-only">{t('assistant.title')}</SheetTitle>
             <div className="flex-1 min-h-0 flex flex-col">
+              {provider && allowWrite && (
+                <label className="flex items-start gap-2 px-4 pt-3 pr-10 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={siteAllowWrite}
+                    onChange={(event) => setSiteAllowWrite(event.target.checked)}
+                  />
+                  <span>
+                    {t('modelPolicy.siteWrite')} · {instanceId}
+                    <span className="block text-muted-foreground">
+                      {t('modelPolicy.siteWriteHelp')}
+                    </span>
+                  </span>
+                </label>
+              )}
               {provider ? (
                 <Conversation
                   key={instanceId}
                   provider={provider}
-                  allowWrite={allowWrite}
+                  allowWrite={siteAllowWrite}
                   instanceId={instanceId}
                   onClose={() => setOpen(false)}
                 />

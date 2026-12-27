@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { streamChat } from '@/features/assistant/provider'
-import { allowHost, revokeHost } from '@/lib/aiEgress'
+import { loadEgressLog, modelGrantEpoch, revokeModelGrants } from '@/lib/aiEgress'
 import type { AssistantProvider } from '@/types/assistant'
 
 const provider: AssistantProvider = {
@@ -28,8 +28,8 @@ afterEach(() => {
 })
 
 describe('streamChat external-host approval boundary', () => {
-  it('rechecks an already-approved host after the asynchronous pre-send boundary', async () => {
-    allowHost('llm.example')
+  it('rechecks task authorization after the asynchronous pre-send boundary', async () => {
+    const epoch = modelGrantEpoch()
     let releaseBoundary: (() => void) | undefined
     let enteredBoundary: (() => void) | undefined
     const boundary = new Promise<void>((resolve) => {
@@ -50,16 +50,17 @@ describe('streamChat external-host approval boundary', () => {
         beforeSend: async () => {
           enteredBoundary?.()
           await boundary
-          return undefined
+          return { consume: () => modelGrantEpoch() === epoch }
         },
       },
     )
 
     await entered
-    revokeHost('llm.example')
+    revokeModelGrants()
     releaseBoundary?.()
 
-    await expect(pending).rejects.toThrow(/host is not approved/i)
+    await expect(pending).rejects.toThrow(/not approved/i)
+    expect(loadEgressLog()).toMatchObject([{ status: 'not_sent', host: 'llm.example' }])
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

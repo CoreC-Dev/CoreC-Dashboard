@@ -39,12 +39,14 @@ import {
 } from '@/api/endpoints'
 import { getTagsCatalog } from '@/api/endpoints/tagCatalog'
 import { captureWriteTarget } from '@/api/writeTarget'
+import { inspectControl } from '@/features/assistant/controlReview'
 import contract from '@/features/assistant/tools.contract.json'
 import { filterArg, tagResults } from '@/features/assistant/toolTags'
 import { failedTool, prepareToolWrite } from '@/features/assistant/toolWrite'
 import type { AssistantToolSpec, ToolResult } from '@/features/assistant/types'
 import { clip } from '@/lib/clipText'
 import { WriteFailure } from '@/lib/writeValidation'
+import { summarizeRulePreview } from '@/types/ruleCases'
 import { rulePreviewBatchInputSchema } from '@/types/rulePreview'
 import { tagCatalogParamsSchema } from '@/types/tagCatalog'
 
@@ -108,6 +110,9 @@ const executors: Record<string, Executor> = {
         type: d.type,
         state: d.state,
         last_error: d.last_error,
+        write_revision: d.write_revision,
+        write_route: d.write_route,
+        can_write: d.can_write,
         tag_count: d.tag_count,
       }))
       return {
@@ -127,6 +132,9 @@ const executors: Record<string, Executor> = {
           name: d.name,
           type: d.type,
           state: d.state,
+          write_revision: d.write_revision,
+          write_route: d.write_route,
+          can_write: d.can_write,
           last_read: d.last_read,
           last_error: d.last_error,
           tag_count: d.tag_count,
@@ -153,10 +161,15 @@ const executors: Record<string, Executor> = {
     run(async () => {
       const { match, cases } = rulePreviewBatchInputSchema.parse(args)
       const res = await previewRulesBatch(match, cases)
-      const mismatches = res.results.filter((r) => !r.ok && !r.error).length
+      if (
+        res.results.length !== cases.length ||
+        res.results.some((r, i) => r.index !== i || r.expected !== cases[i].expected)
+      )
+        throw new Error('Preview response does not match submitted cases')
+      const counts = summarizeRulePreview(res)
       return {
         content: JSON.stringify(res),
-        summary: `${res.results.length} case(s), ${mismatches} mismatch(es), ${res.errors} error(s)`,
+        summary: `${res.results.length} case(s), ${counts.compile} compile error(s), ${counts.errors} error(s), ${counts.mismatch} mismatch(es), ${counts.unset} unset, ${counts.ok} passed`,
       }
     }),
 
@@ -188,6 +201,7 @@ const executors: Record<string, Executor> = {
       const name = argStr(args, 'name')
       if (!name.trim()) throw new Error('transport_status requires a non-empty name')
       const t = await getTransport(name)
+      if (t.name !== name) throw new Error('Unexpected transport identity')
       return { content: JSON.stringify(t), summary: `${name}: state ${t.state}` }
     }),
 
@@ -205,6 +219,10 @@ const executors: Record<string, Executor> = {
         match: r.match,
         action: r.action,
         target: r.target,
+        targets: r.targets,
+        continue: r.continue,
+        index: r.index,
+        type: r.type,
         priority: r.priority,
         disabled: r.disabled,
         hit_count: r.hit_count,
@@ -246,6 +264,11 @@ const executors: Record<string, Executor> = {
     run(async () => {
       const include = filterArg(args, 'include')
       const limit = typeof args.limit === 'number' ? args.limit : undefined
+      if (
+        args.limit !== undefined &&
+        (!Number.isInteger(limit) || !limit || limit < 1 || limit > 200)
+      )
+        throw new Error('Invalid evidence limit')
       const snapshot = await getDiagnosticsSnapshot({
         driver: filterArg(args, 'driver') || undefined,
         transport: filterArg(args, 'transport') || undefined,
@@ -263,7 +286,8 @@ const executors: Record<string, Executor> = {
       return {
         content: JSON.stringify(snapshot),
         evidence:
-          snapshot.evidence.length > 0 && !snapshot.truncated && !snapshot.unavailable.length,
+          snapshot.evidence.some((e) => e.scope === 'target' && !e.truncated) ||
+          (!snapshot.truncated && snapshot.evidence.length > 0 && !snapshot.unavailable.length),
         summary: `${snapshot.evidence.length} evidence item(s), ${snapshot.unavailable.length} gap(s)`,
       }
     }),
@@ -344,7 +368,10 @@ const executors: Record<string, Executor> = {
       const res = await writeTag(cmd)
       if (res?.success === false) throw new WriteFailure('rejected', 'invalidCommand', res.error)
       if (res?.success !== true || res.error) throw new WriteFailure('unknown')
-      return { content: JSON.stringify(res), summary: `${cmd.driver}/${cmd.tag}` }
+      return {
+        content: JSON.stringify({ ...res, outcome: 'confirmed', readback: false }),
+        summary: `${cmd.driver}/${cmd.tag}`,
+      }
     }, true),
 
   pause_driver: (args) =>
@@ -397,7 +424,16 @@ export function assistantTools(allowWrite: boolean): AssistantToolSpec[] {
       toolClass: t.class,
       danger: t.danger,
       rest: t.rest,
-      ...(t.name === 'write_tag' ? { prepare: prepareToolWrite } : {}),
+      ...(t.name === 'write_tag'
+        ? { prepare: prepareToolWrite }
+        : t.class === 'write'
+          ? {
+              inspect: (
+                args: Record<string, unknown>,
+                target: ReturnType<typeof captureWriteTarget>,
+              ) => inspectControl(t.name, args, target),
+            }
+          : {}),
       execute: executors[t.name],
     }))
 }

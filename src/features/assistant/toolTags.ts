@@ -26,13 +26,30 @@ export async function tagResults(args: Record<string, unknown>, exact: boolean) 
   const driver = filterArg(args, 'driver')
   const tag = filterArg(args, 'tag')
   if (exact && (!driver || !tag)) throw new Error('read_tag requires non-empty driver and tag')
+  const device = filterArg(args, 'device')
+  if (
+    (args.device !== undefined && !device) ||
+    Object.keys(args).some((key) => !['driver', 'device', 'tag'].includes(key))
+  )
+    throw new Error('Invalid point filter')
   const { points, complete } = await getTagSnapshot(driver)
-  const entries = points.map((p): [string, DataPoint] => [p.tag, p])
+  const entries = points
+    .filter((p) => !device || p.device === device)
+    .map((p): [string, DataPoint] => [p.tag, p])
   const matches = filterPoints(entries, tag, exact)
   const matched = matches.length
   if (exact && matched > 1)
     throw new Error('Ambiguous point: multiple devices match this driver and tag')
   const rows = matches.slice(0, MAX_LISTED_TAGS)
+  if (
+    rows.some(
+      ([, p]) =>
+        typeof p.value === 'number' &&
+        (!Number.isFinite(p.value) ||
+          (Number.isInteger(p.value) && !Number.isSafeInteger(p.value))),
+    )
+  )
+    throw new Error('Point exceeds browser precision; use an exact source.')
   // Keep name keys for unique results. With duplicates every key includes the
   // full identity, so a point can never overwrite another point in the map.
   const unique = new Set(rows.map(([name]) => name)).size === rows.length
@@ -58,7 +75,7 @@ export async function tagResults(args: Record<string, unknown>, exact: boolean) 
       tags,
     }),
     summary: exact
-      ? `${driver}/${tag}${matched ? '' : ': no such point in snapshot'}`
+      ? `${[driver, device, tag].filter(Boolean).join('/')}${matched ? '' : ': no such point in snapshot'}`
       : `${matched} tag(s)`,
     evidence:
       complete &&

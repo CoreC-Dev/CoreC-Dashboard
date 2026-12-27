@@ -9,8 +9,17 @@
  * again.
  */
 import { getActiveConnection, getConnectionGeneration } from '@/api/activeConnection'
+import { readStream } from '@/features/assistant/completionStream'
 import type { ProviderSendInfo, SendGrant } from '@/lib/aiEgress'
-import { assertNoSecrets, classifyEndpoint, isHostAllowed } from '@/lib/aiEgress'
+import {
+  assertNoSecrets,
+  ConsentDeclined,
+  classifyEndpoint,
+  consumeSendGrant,
+  type EgressEntry,
+  recordEgress,
+} from '@/lib/aiEgress'
+import { createRequestId } from '@/lib/randomId'
 import type { AssistantMessage, AssistantProvider, ToolCall } from '@/types/assistant'
 
 /** One outbound tool description, in OpenAI function-calling shape. */
@@ -70,13 +79,20 @@ function toWire(messages: AssistantMessage[]): WireMessage[] {
 
 function endpoint(baseUrl: string): string {
   const parsed = new URL(baseUrl)
-  if (parsed.username || parsed.password) {
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    baseUrl.includes('?') ||
+    baseUrl.includes('#')
+  ) {
     throw new Error('Provider URLs must not contain embedded credentials.')
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('Provider URLs must use HTTP or HTTPS.')
   }
-  return `${baseUrl.trim().replace(/\/+$/, '')}/chat/completions`
+  return `${parsed.href.replace(/\/+$/, '')}/chat/completions`
 }
 
 function requestBody(
@@ -99,6 +115,8 @@ function requestBody(
 export interface ProviderSendOptions {
   beforeSend?: (info: ProviderSendInfo, signal: AbortSignal) => Promise<SendGrant>
   categories?: string[]
+  taskId?: string
+  kind?: string
   onDispatch?: () => void
 }
 
@@ -151,38 +169,81 @@ export async function streamChat(
   const body = requestBody(provider, messages, tools)
   const serializedBody = JSON.stringify(body)
   const requestBytes = new TextEncoder().encode(serializedBody).byteLength
-  const { host, external } = classifyEndpoint(provider.baseUrl)
+  const destination = endpoint(provider.baseUrl)
+  const { host, external } = classifyEndpoint(destination)
   const generation = getConnectionGeneration()
-  const connectionSecret = getActiveConnection()?.secret
-  assertNoSecrets(body, [
-    provider.apiKey ?? '',
-    ...Object.values(provider.headers ?? {}),
-    connectionSecret ?? '',
-  ])
-  signal.throwIfAborted()
-
-  if (external && !isHostAllowed(host) && !options.beforeSend) {
-    throw new Error('This external model host is not approved. Add it in Settings before sending.')
+  const connection = getActiveConnection()
+  const requestId = createRequestId()
+  const metadata = {
+    requestId,
+    siteId: connection?.instanceId,
+    taskId: options.taskId,
+    host,
+    providerId: provider.id,
+    model: provider.model,
+    kind: options.kind ?? 'assistant-chat',
+    categories: options.categories,
+    bytes: requestBytes,
   }
+  const log = (status: EgressEntry['status']) =>
+    recordEgress({ ...metadata, at: new Date().toISOString(), status })
   const usedTools = [...new Set(messages.flatMap((m) => (m.toolName ? [m.toolName] : [])))]
-  const grant = await options.beforeSend?.(
-    {
-      host,
-      external,
-      requestBytes,
-      origin: new URL(provider.baseUrl).origin,
-      categories: options.categories,
-      tools: usedTools,
-    },
-    signal,
-  )
-  signal.throwIfAborted()
-  if (generation !== getConnectionGeneration())
-    throw new DOMException('Connection changed', 'AbortError')
-  if (external && grant !== 'once' && !isHostAllowed(host)) {
-    throw new Error('This external model host is not approved. Add it in Settings before sending.')
+  let dispatched = false
+  try {
+    signal.throwIfAborted()
+    assertNoSecrets(body, [
+      provider.apiKey ?? '',
+      ...Object.values(provider.headers ?? {}),
+      connection?.secret ?? '',
+    ])
+    if (requestBytes > 512 * 1024)
+      throw new Error(
+        'Model request exceeds 512 KiB. Narrow the question or clear the conversation.',
+      )
+    const grant = await options.beforeSend?.(
+      {
+        host,
+        external,
+        requestBytes,
+        origin: new URL(destination).origin,
+        endpoint: destination,
+        model: provider.model,
+        providerId: provider.id,
+        kind: metadata.kind,
+        taskId: metadata.taskId,
+        categories: options.categories,
+        tools: usedTools,
+      },
+      signal,
+    )
+    signal.throwIfAborted()
+    if (generation !== getConnectionGeneration())
+      throw new DOMException('Connection changed', 'AbortError')
+    if (!consumeSendGrant(grant)) throw new Error('This model request is not approved.')
+    const result = await dispatch(provider, serializedBody, onDelta, signal, () => {
+      options.onDispatch?.()
+      signal.throwIfAborted()
+      if (generation !== getConnectionGeneration())
+        throw new DOMException('Connection changed', 'AbortError')
+      dispatched = true
+      log('attempted')
+    })
+    log('completed')
+    return result
+  } catch (error) {
+    if (dispatched) log(signal.aborted ? 'cancelled' : 'failed')
+    else log(error instanceof ConsentDeclined ? 'declined' : 'not_sent')
+    throw error
   }
+}
 
+async function dispatch(
+  provider: AssistantProvider,
+  serializedBody: string,
+  onDelta: (text: string) => void,
+  signal: AbortSignal,
+  onDispatch: () => void,
+) {
   const controller = new AbortController()
   const timeoutMs =
     typeof provider.timeoutMs === 'number' &&
@@ -204,7 +265,7 @@ export async function streamChat(
   const onAbort = () => rejectAbort?.(controller.signal.reason)
   controller.signal.addEventListener('abort', onAbort, { once: true })
   try {
-    options.onDispatch?.()
+    onDispatch()
     return await Promise.race([
       readCompletion(provider, serializedBody, onDelta, controller.signal),
       aborted,
@@ -226,6 +287,8 @@ async function readCompletion(
   const res = await fetch(endpoint(provider.baseUrl), {
     method: 'POST',
     redirect: 'error',
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
     headers: headers(provider),
     body: serializedBody,
     signal,
@@ -234,90 +297,5 @@ async function readCompletion(
     throw new ProviderError(res.status, await errorText(res))
   }
 
-  const reader = res.body.getReader()
-  const cancelReader = () => {
-    void reader.cancel().catch(() => undefined)
-  }
-  signal.addEventListener('abort', cancelReader, { once: true })
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let content = ''
-  // Tool-call fragments stream in by index; each carries part of the JSON args.
-  const partial = new Map<number, { id: string; name: string; arguments: string }>()
-
-  const consume = (line: string): boolean => {
-    const trimmed = line.trim()
-    if (!trimmed?.startsWith('data:')) return false
-    const data = trimmed.slice(5).trim()
-    if (data === '[DONE]') return true
-    let chunk: {
-      choices?: {
-        delta?: {
-          content?: string
-          tool_calls?: {
-            index: number
-            id?: string
-            function?: { name?: string; arguments?: string }
-          }[]
-        }
-      }[]
-    }
-    try {
-      chunk = JSON.parse(data)
-    } catch {
-      return false // a keep-alive or a comment line; ignore
-    }
-    const delta = chunk.choices?.[0]?.delta
-    if (!delta) return false
-    if (delta.content) {
-      content += delta.content
-      onDelta(delta.content)
-    }
-    for (const tc of delta.tool_calls ?? []) {
-      const cur = partial.get(tc.index) ?? { id: '', name: '', arguments: '' }
-      if (tc.id) cur.id = tc.id
-      if (tc.function?.name) cur.name = tc.function.name
-      if (tc.function?.arguments) cur.arguments += tc.function.arguments
-      partial.set(tc.index, cur)
-    }
-    return false
-  }
-
-  try {
-    for (;;) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      signal.throwIfAborted()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      // SSE events are newline-delimited; keep the trailing partial line.
-      let nl: number
-      while ((nl = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, nl)
-        buffer = buffer.slice(nl + 1)
-        if (consume(line)) {
-          reader.cancel().catch(() => undefined)
-          return { content, toolCalls: toToolCalls(partial) }
-        }
-      }
-    }
-    if (buffer) consume(buffer)
-    return { content, toolCalls: toToolCalls(partial) }
-  } finally {
-    signal.removeEventListener('abort', cancelReader)
-    reader.releaseLock()
-  }
-}
-
-function toToolCalls(
-  partial: Map<number, { id: string; name: string; arguments: string }>,
-): ToolCall[] {
-  return [...partial.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([idx, p], n) => ({
-      id: p.id || `call_${idx}_${n}`,
-      name: p.name,
-      arguments: p.arguments,
-    }))
-    .filter((tc) => tc.name !== '')
+  return readStream(res.body, onDelta, signal)
 }

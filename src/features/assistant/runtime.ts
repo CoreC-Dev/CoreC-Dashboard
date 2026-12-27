@@ -16,21 +16,27 @@ import type {
   ToolCall,
   ToolResult,
 } from '@/features/assistant/types'
-import { classifyEndpoint, recordEgress } from '@/lib/aiEgress'
+import { createRequestId } from '@/lib/randomId'
 import { WriteFailure } from '@/lib/writeValidation'
 import type { WriteCommand } from '@/types/models'
+import { parseRulePreviewJson } from '@/types/rulePreview'
 
 const MAX_STEPS = 8
+const MAX_TOOL_CALLS = 8
+const MAX_TURN_BYTES = 1024 * 1024
+const MAX_TURN_MS = 90_000
 
 export interface ConfirmRequest {
   tool: AssistantToolSpec
   args: Record<string, unknown>
   target: string
+  review?: Record<string, unknown>
   command?: WriteCommand
 }
 
 export interface TurnCallbacks extends Pick<ProviderSendOptions, 'beforeSend' | 'onDispatch'> {
   onDelta: (text: string) => void
+  canWrite?: () => boolean
   confirm: (req: ConfirmRequest) => Promise<boolean>
 }
 
@@ -39,6 +45,7 @@ export interface TurnResult {
   truncated: boolean
   messages: AssistantMessage[]
   unverified: boolean
+  controlReceipt?: boolean
 }
 
 function outbound(tools: AssistantToolSpec[]): OutboundTool[] {
@@ -50,7 +57,7 @@ function outbound(tools: AssistantToolSpec[]): OutboundTool[] {
 
 function parseArgs(raw: string): Record<string, unknown> | null {
   try {
-    const v: unknown = JSON.parse(raw || '{}')
+    const v = parseRulePreviewJson(raw)
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
   } catch {
     return null
@@ -78,11 +85,23 @@ async function perform(
     if (!spec) throw new Error(`unknown tool ${call.name}`)
     if (!args) throw new Error('Invalid tool arguments')
     if (write) {
+      if (!cb.canWrite?.() || !(spec.prepare || spec.inspect))
+        throw new WriteFailure('unsent', 'cannotVerify')
       if (spec.prepare) command = await spec.prepare(args, target)
+      const review = await spec.inspect?.(args, target)
       checkTarget(target)
-      const approved = await cb.confirm({ tool: spec, args, target: target.label, command })
+      if (!cb.canWrite()) throw new WriteFailure('unsent', 'cannotVerify')
+      const approved = await cb.confirm({ tool: spec, args, target: target.label, command, review })
       if (!approved)
         throw new WriteFailure('unsent', 'invalidCommand', 'the operator declined this write')
+      checkTarget(target)
+      if (!cb.canWrite()) throw new WriteFailure('unsent', 'cannotVerify')
+      if (
+        spec.inspect &&
+        JSON.stringify(review) !== JSON.stringify(await spec.inspect(args, target))
+      )
+        throw new WriteFailure('unsent', 'routeChanged')
+      if (!cb.canWrite()) throw new WriteFailure('unsent', 'cannotVerify')
     }
     checkTarget(target)
     receipt.start(command)
@@ -135,22 +154,7 @@ export function chatDataCategories(messages: AssistantMessage[], hasTools: boole
   return [...categories]
 }
 
-/** No previous turn, static projection, validation, or write proves a fresh read. */
-const liveReads = new Set([
-  'list_drivers',
-  'driver_status',
-  'list_tags',
-  'read_tag',
-  'list_transports',
-  'transport_status',
-  'get_stats',
-  'list_rules',
-  'failed_writes',
-  'diagnostics_snapshot',
-  'list_alerts',
-  'list_paused_drivers',
-])
-
+/** One question has a shared deadline and a single control proposal, regardless of SSE rounds. */
 export async function runTurn(
   provider: AssistantProvider,
   history: AssistantMessage[],
@@ -158,8 +162,44 @@ export async function runTurn(
   cb: TurnCallbacks,
   signal: AbortSignal,
 ): Promise<TurnResult> {
-  const target = captureWriteTarget(signal)
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  signal.throwIfAborted()
+  signal.addEventListener('abort', stop, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
   const appended: AssistantMessage[] = []
+  const partial = (): TurnResult => ({
+    text: '',
+    truncated: true,
+    messages: appended,
+    unverified: true,
+  })
+  const deadline = new Promise<TurnResult>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(partial())
+      stop()
+    }, MAX_TURN_MS)
+  })
+  try {
+    return await Promise.race([
+      deadline,
+      runRounds(provider, history, tools, cb, controller.signal, appended, partial),
+    ])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
+async function runRounds(
+  provider: AssistantProvider,
+  history: AssistantMessage[],
+  tools: AssistantToolSpec[],
+  cb: TurnCallbacks,
+  signal: AbortSignal,
+  appended: AssistantMessage[],
+  partial: () => TurnResult,
+): Promise<TurnResult> {
+  const target = captureWriteTarget(signal)
   const working: AssistantMessage[] = [
     {
       role: 'system',
@@ -168,17 +208,21 @@ export async function runTurn(
     ...history,
   ]
   const defs = outbound(tools)
-  const { host } = classifyEndpoint(provider.baseUrl)
-  let evidence = false
-  let incomplete = false
+  const taskId = createRequestId()
+  let remaining = MAX_TURN_BYTES
+  let calls = 0
+  const repeats = new Map<string, number>()
   for (let step = 0; step < MAX_STEPS; step++) {
     if (signal.aborted) break
     checkTarget(target)
     let turn: ChatTurn
     const bytes = estimateChatRequestBytes(provider, working, defs)
-    let dispatched = false
+    remaining -= bytes
+    if (remaining < 0 || bytes > 512 * 1024) break
     try {
       turn = await streamChat(provider, working, defs, cb.onDelta, signal, {
+        taskId,
+        kind: 'assistant-chat',
         beforeSend: async (info) => {
           checkTarget(target)
           const grant = await cb.beforeSend?.(info, signal)
@@ -188,28 +232,10 @@ export async function runTurn(
         categories: chatDataCategories(working, defs.length > 0),
         onDispatch: () => {
           checkTarget(target)
-          dispatched = true
           cb.onDispatch?.()
         },
       })
-      recordEgress({
-        at: new Date().toISOString(),
-        host,
-        kind: 'assistant-chat',
-        bytes,
-        evidenceIds: [],
-        status: 'sent',
-      })
     } catch (err) {
-      if (dispatched)
-        recordEgress({
-          at: new Date().toISOString(),
-          host,
-          kind: 'assistant-chat',
-          bytes,
-          evidenceIds: [],
-          status: 'failed',
-        })
       if (signal.aborted) break
       throw err
     }
@@ -227,16 +253,22 @@ export async function runTurn(
         text: turn.content,
         truncated: false,
         messages: appended,
-        unverified: !evidence || incomplete,
+        unverified: true,
       }
     }
     for (const call of turn.toolCalls) {
       if (signal.aborted) break
       checkTarget(target)
       const spec = tools.find((t) => t.name === call.name)
+      const args = parseArgs(call.arguments)
+      const fingerprint = JSON.stringify([
+        call.name,
+        args ? Object.entries(args).sort(([a], [b]) => a.localeCompare(b)) : null,
+      ])
+      const count = (repeats.get(fingerprint) ?? 0) + 1
+      if (++calls > MAX_TOOL_CALLS || count > 2) return partial()
+      repeats.set(fingerprint, count)
       const result = await perform(call, spec, target, cb, signal)
-      if (result.failed || result.evidence === false) incomplete = true
-      else if (spec?.toolClass === 'read' && liveReads.has(call.name)) evidence = true
       const toolMsg: AssistantMessage = {
         role: 'tool',
         toolCallId: call.id,
@@ -246,7 +278,17 @@ export async function runTurn(
       }
       appended.push(toolMsg)
       working.push(toolMsg)
+      // The independent receipt is the only answer about a control. No implicit
+      // retry, second proposal or automatic disclosure of its outcome to the model.
+      if (spec?.toolClass === 'write')
+        return {
+          text: '',
+          truncated: false,
+          unverified: true,
+          controlReceipt: true,
+          messages: appended,
+        }
     }
   }
-  return { text: '', truncated: true, messages: appended, unverified: true }
+  return partial()
 }

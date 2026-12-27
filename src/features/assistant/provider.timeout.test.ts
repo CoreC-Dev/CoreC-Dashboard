@@ -10,7 +10,9 @@ const provider: AssistantProvider = {
   timeoutMs: 100,
 }
 const send = (signal = new AbortController().signal) =>
-  streamChat(provider, [{ role: 'user', content: 'synthetic' }], [], () => {}, signal)
+  streamChat(provider, [{ role: 'user', content: 'synthetic' }], [], () => {}, signal, {
+    beforeSend: async () => 'once' as const,
+  })
 
 afterEach(() => {
   vi.useRealTimers()

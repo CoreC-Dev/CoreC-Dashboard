@@ -13,6 +13,8 @@ export interface ToolReceipt {
   status: Status
   summary?: string
   command?: WriteCommand
+  detail?: string
+  partial?: boolean
   requestId?: string
 }
 
@@ -48,7 +50,12 @@ export function trackTool(
     .filter((v) => typeof v === 'string')
     .join('/')
     .slice(0, 200)
-  const publish = (status: Status, summary?: string, command?: WriteCommand) => {
+  const publish = (
+    status: Status,
+    summary?: string,
+    command?: WriteCommand,
+    result?: ToolResult,
+  ) => {
     const row: ToolReceipt = {
       id,
       name,
@@ -59,6 +66,8 @@ export function trackTool(
         .filter(Boolean)
         .join(' · '),
       command,
+      detail: !write && result && !result.failed ? result.content : undefined,
+      partial: result?.evidence === false,
       requestId: command && writeRequestId(command),
     }
     const previous = byScope.get(target.scope) ?? []
@@ -84,7 +93,7 @@ export function trackTool(
         : write
           ? 'executed'
           : 'read'
-      publish(status, result.toolError ?? result.summary, command)
+      publish(status, result.toolError ?? result.summary, command, result)
     },
   }
 }

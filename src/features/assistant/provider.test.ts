@@ -32,6 +32,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+const approved = { beforeSend: async () => 'once' as const }
+
 describe('streamChat', () => {
   it('posts to /chat/completions with the bearer key and streams prose', async () => {
     const spy = mockStream([
@@ -46,6 +48,7 @@ describe('streamChat', () => {
       [],
       (d) => seen.push(d),
       new AbortController().signal,
+      approved,
     )
 
     expect(seen).toEqual(['Hel', 'lo'])
@@ -65,6 +68,7 @@ describe('streamChat', () => {
       [],
       () => {},
       new AbortController().signal,
+      approved,
     )
     const [, init] = spy.mock.calls[0] as [string, RequestInit]
     expect((init.headers as Headers).get('Authorization')).toBeNull()
@@ -94,6 +98,7 @@ describe('streamChat', () => {
       [{ type: 'function', function: { name: 'x', description: '', parameters: {} } }],
       () => {},
       new AbortController().signal,
+      approved,
     )
     expect(turn.toolCalls).toEqual([
       { id: 'call_a', name: 'list_drivers', arguments: '{}' },
@@ -101,12 +106,27 @@ describe('streamChat', () => {
     ])
   })
 
+  it.each([
+    '',
+    'data: {"choices":[{"finish_reason":"length"}]}\ndata: [DONE]\n',
+    'data: {"error":{}}\ndata: [DONE]\n',
+    'data: bad\ndata: [DONE]\n',
+  ])('rejects tool fragments with unsafe termination %s', async (tail) => {
+    mockStream([
+      toolChunk({ index: 0, id: 'a', name: 'pause_driver', args: '{"name":"plc"}' }),
+      tail,
+    ])
+    await expect(
+      streamChat(provider, [], [], () => {}, new AbortController().signal, approved),
+    ).rejects.toThrow(/incomplete/i)
+  })
+
   it('surfaces the provider error body rather than a bare status', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 }),
     )
     await expect(
-      streamChat(provider, [], [], () => {}, new AbortController().signal),
+      streamChat(provider, [], [], () => {}, new AbortController().signal, approved),
     ).rejects.toThrow(/404 model not found/)
   })
 })

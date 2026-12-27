@@ -4,12 +4,13 @@
  * The assistant talks to a user-configured endpoint, which may be outside the
  * plant network. Two facts must be knowable before and after a task:
  *   - is this endpoint local (loopback/private) or external?
- *   - when we sent something, to which host, how large, and which evidence?
+ *   - which scoped request was approved, attempted or completed?
  *
  * Only metadata is recorded; the payload and the answer are never stored here.
  */
 
-const ALLOWED_HOSTS_KEY = 'corec_ai_allowed_hosts'
+import { z } from 'zod'
+
 const EGRESS_LOG_KEY = 'corec_ai_egress'
 const MAX_LOG_ENTRIES = 50
 
@@ -27,10 +28,28 @@ export interface ProviderSendInfo {
   categories?: string[]
   tools?: string[]
   origin?: string
+  endpoint?: string
+  providerId?: string
+  model?: string
+  taskId?: string
+  kind?: string
 }
 
-/** A single-use grant is returned only to the waiting HTTP request. */
-export type SendGrant = 'once' | undefined
+/** Short-lived capabilities never leave the browser tab. */
+export type SendGrant = 'once' | { consume: () => boolean } | undefined
+export function consumeSendGrant(grant: SendGrant) {
+  return grant === 'once' || grant?.consume() === true
+}
+let epoch = 0
+export function revokeModelGrants() {
+  epoch++
+}
+export const modelGrantEpoch = () => epoch
+export class ConsentDeclined extends DOMException {
+  constructor() {
+    super('Model request declined', 'AbortError')
+  }
+}
 
 /** classifyEndpoint splits a provider base URL into host + locality. */
 export function classifyEndpoint(baseUrl: string): EndpointClass {
@@ -124,94 +143,6 @@ function isLocalHost(host: string): boolean {
   return false
 }
 
-function readHosts(): string[] {
-  try {
-    const raw = localStorage.getItem(ALLOWED_HOSTS_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? parsed.filter((h): h is string => typeof h === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-/** Hosts the operator has explicitly approved for external traffic. */
-export function loadAllowedHosts(): string[] {
-  return [
-    ...new Set(
-      readHosts().flatMap((saved) => {
-        try {
-          return [normalizeHost(saved)]
-        } catch {
-          return []
-        }
-      }),
-    ),
-  ]
-}
-
-export function isHostAllowed(host: string): boolean {
-  try {
-    return loadAllowedHosts().includes(normalizeHost(host))
-  } catch {
-    return false
-  }
-}
-
-/** Accept a hostname only; URLs, credentials, paths, and ports are not host entries. */
-export function normalizeHost(input: string): string {
-  const value = input.trim()
-  if (!value || /[\s/@?#]/.test(value) || value.includes('://')) {
-    throw new Error('Enter a hostname only, without a scheme, port, path, or credentials.')
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(`http://${value}`)
-  } catch {
-    throw new Error('Enter a valid hostname.')
-  }
-  if (
-    parsed.username ||
-    parsed.password ||
-    parsed.port ||
-    parsed.pathname !== '/' ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error('Enter a hostname only, without a scheme, port, path, or credentials.')
-  }
-  return parsed.hostname.toLowerCase().replace(/\.$/, '')
-}
-
-/** Records an explicit approval for one host; it survives reloads. */
-export function allowHost(host: string): void {
-  const normalized = normalizeHost(host)
-  const hosts = readHosts()
-    .map((saved) => {
-      try {
-        return normalizeHost(saved)
-      } catch {
-        return ''
-      }
-    })
-    .filter(Boolean)
-  if (!hosts.includes(normalized)) {
-    localStorage.setItem(ALLOWED_HOSTS_KEY, JSON.stringify([...hosts, normalized]))
-  }
-}
-
-/** Removes an explicit host approval immediately. */
-export function revokeHost(host: string): void {
-  const normalized = normalizeHost(host)
-  const hosts = readHosts().filter((saved) => {
-    try {
-      return normalizeHost(saved) !== normalized
-    } catch {
-      return false
-    }
-  })
-  localStorage.setItem(ALLOWED_HOSTS_KEY, JSON.stringify(hosts))
-}
-
 /** Read-only type descriptions shown before an external request is sent. */
 export function taskDataCategories(kind: string): string[] {
   if (kind === 'diagnose' || kind === 'diagnose-follow-up') {
@@ -297,25 +228,28 @@ export function assertNoSecrets(payload: unknown, knownSecrets: string[] = []): 
   }
 }
 
-export interface EgressEntry {
-  taskId?: string
-  at: string
-  host: string
-  kind: string
-  /** Request size in bytes; the payload itself is not kept. */
-  bytes: number
-  /** Evidence ids the request carried, so a later audit can say what it was about. */
-  evidenceIds: string[]
-  status: 'sent' | 'failed'
-}
+const egressSchema = z.object({
+  at: z.iso.datetime(),
+  host: z.string(),
+  kind: z.string(),
+  bytes: z.number().int().nonnegative(),
+  siteId: z.string().optional(),
+  model: z.string().optional(),
+  providerId: z.string().optional(),
+  categories: z.array(z.string()).optional(),
+  taskId: z.string().optional(),
+  requestId: z.string().optional(),
+  status: z.enum(['not_sent', 'declined', 'attempted', 'completed', 'failed', 'cancelled']),
+})
+export type EgressEntry = z.infer<typeof egressSchema>
 
-/** Appends one call record, keeping the log bounded. */
+/** Replace the dispatch marker on settlement, even when completions arrive out of order. */
 export function recordEgress(entry: EgressEntry): void {
   try {
-    const raw = localStorage.getItem(EGRESS_LOG_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    const log = Array.isArray(parsed) ? (parsed as EgressEntry[]) : []
-    const next = [entry, ...log].slice(0, MAX_LOG_ENTRIES)
+    const log = loadEgressLog().filter(
+      (row) => !entry.requestId || row.requestId !== entry.requestId,
+    )
+    const next = [egressSchema.parse(entry), ...log].slice(0, MAX_LOG_ENTRIES)
     localStorage.setItem(EGRESS_LOG_KEY, JSON.stringify(next))
   } catch {
     // A full or unavailable localStorage must not fail the diagnosis itself.
@@ -326,8 +260,15 @@ export function loadEgressLog(): EgressEntry[] {
   try {
     const raw = localStorage.getItem(EGRESS_LOG_KEY)
     const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? (parsed as EgressEntry[]) : []
+    if (!Array.isArray(parsed)) return []
+    return parsed.slice(0, MAX_LOG_ENTRIES).flatMap((row: unknown) => {
+      const result = egressSchema.safeParse(row)
+      return result.success ? [result.data] : []
+    })
   } catch {
     return []
   }
+}
+export function clearEgressLog() {
+  localStorage.removeItem(EGRESS_LOG_KEY)
 }
