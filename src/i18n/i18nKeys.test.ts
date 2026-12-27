@@ -29,13 +29,17 @@ const REQUIRED_UI_KEYS = [
   'topology.queueSize',
   'topology.droppedCmds',
   'topology.failed',
-  'assistant.settings.allowedHosts',
-  'assistant.settings.allowedHostsHelp',
-  'assistant.settings.hostInput',
-  'assistant.settings.addHost',
-  'assistant.settings.noAllowedHosts',
-  'assistant.settings.removeHost',
-  'assistant.settings.revokeHost',
+  'modelPolicy.grants',
+  'modelPolicy.revokeGrants',
+  'modelPolicy.siteWrite',
+  'modelPolicy.remember',
+  'modelPolicy.status.declined',
+  'aiTask.egressRemember',
+  'aiTask.observations',
+  'aiTask.interpretation',
+  'aiRules.predictions',
+  'aiBrief.records',
+  'configReview.goal',
   'aiTask.proposalSelectChange',
   'aiTask.proposalNoSelection',
 ] as const
@@ -51,7 +55,19 @@ describe('i18n packs — defaultValue-only keys', () => {
   })
 
   it('zh and en are key-symmetric in the defaultValue-only namespaces', () => {
-    const namespaces = ['dashboard', 'tags', 'alerts', 'diagnostics', 'topology'] as const
+    const namespaces = [
+      'dashboard',
+      'tags',
+      'alerts',
+      'diagnostics',
+      'topology',
+      'assistant',
+      'aiTask',
+      'modelPolicy',
+      'aiRules',
+      'aiBrief',
+      'configReview',
+    ] as const
     for (const ns of namespaces) {
       const section = zhCN[ns] as unknown as Record<string, unknown>
       const enSection = en[ns] as unknown as Record<string, unknown>
