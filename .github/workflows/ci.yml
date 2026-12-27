@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: CoreC-Dev/CoreC
-          ref: 7f8ca290c291aca60133bb4ad90c9e4779ac579b
+          ref: 4e7310a124bc32bc0106e651d6de8166ef5f4e82
           path: CoreC
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
