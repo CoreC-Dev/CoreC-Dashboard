@@ -4,7 +4,6 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
 import { getStats, getTransports } from '@/api/endpoints'
-import { streamChat } from '@/features/assistant/provider'
 import { runDiagnosis } from '@/features/assistant/tasks/diagnosis'
 import { DashboardTransports } from '@/features/monitor/DashboardTransports'
 import i18n from '@/i18n'
@@ -13,11 +12,6 @@ import { diagnosticsSnapshotSchema } from '@/types/diagnostics'
 // The Go outage drill writes real authenticated responses. Keep local UI tests
 // usable without a sibling checkout or a Go toolchain.
 const dir = import.meta.env.COREC_DELIVERY_FIXTURES
-
-vi.mock('@/features/assistant/provider', () => ({
-  streamChat: vi.fn(),
-  estimateChatRequestBytes: () => 100,
-}))
 
 afterEach(() => {
   cleanup()
@@ -33,12 +27,28 @@ it.skipIf(!dir).each([
   const root = phase === 'replay' ? `${dir}/replay` : dir
   const read = (name: string): string => readFileSync(`${root}/${name}.json`, 'utf8')
   const snapshot = diagnosticsSnapshotSchema.parse(JSON.parse(read('diagnostics')))
-  const evidence = snapshot.evidence.find((e) => e.subject === 'primary')
+  const instance = diagnosticsSnapshotSchema.parse(JSON.parse(read('diagnostics-instance')))
+  const evidence = snapshot.evidence.find(
+    (e) => e.subject === 'primary' && e.kind === 'transport_status' && e.scope === 'target',
+  )
   if (!evidence) throw new Error('No primary transport evidence in the drill')
   const connection = { instanceId: 'drill', baseUrl: 'http://localhost', secret: '' }
   setActiveConnection({ ...connection, useProxy: 'direct' })
-  vi.stubGlobal('fetch', async (url: string) => {
-    const path = new URL(url).pathname
+  const prompts: string[] = []
+  const queries: string[] = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === 'https://model.invalid/v1/chat/completions' && init?.method === 'POST') {
+      prompts.push(JSON.parse(String(init.body)).messages[1].content)
+      const content = JSON.stringify({
+        focus: [{ id: evidence.id, check: 'delivery' }],
+      })
+      const chunk = { choices: [{ delta: { content }, finish_reason: 'stop' }] }
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    }
+    const { pathname: path, search } = new URL(url)
+    if (path === '/diagnostics/snapshot') queries.push(search)
     const name = path === '/diagnostics/snapshot' ? 'diagnostics' : path.slice(1)
     return new Response(read(name), { headers: { 'content-type': 'application/json' } })
   })
@@ -58,32 +68,38 @@ it.skipIf(!dir).each([
     expect(label.nextElementSibling).toHaveTextContent(String(count))
   }
 
-  // Only the model is simulated. Check the actual serialized evidence and
-  // citation handling rather than assuming fields survive the prompt budget.
-  vi.mocked(streamChat).mockResolvedValue({
-    content: JSON.stringify({
-      summary: phase,
-      facts: [{ statement: `replayed: ${counts.replayed}`, evidence_ids: [evidence.id] }],
-      hypotheses: [],
-      missing_evidence: [],
-      next_steps: [],
-    }),
-    toolCalls: [],
-  })
-  const result = await runDiagnosis(
-    {
-      taskId: phase,
-      kind: 'diagnose',
-      instanceId: connection.instanceId,
-      connectionId: connection.baseUrl,
-      target: { kind: 'transport', name: 'primary' },
-      createdAt: snapshot.captured_at,
-    },
-    { name: 'drill', model: 'test', baseUrl: 'http://localhost/v1' },
-    { signal: new AbortController().signal },
+  const request = {
+    taskId: phase,
+    kind: 'diagnose',
+    instanceId: connection.instanceId,
+    connectionId: connection.baseUrl,
+    target: { kind: 'transport', name: 'primary' },
+    createdAt: snapshot.captured_at,
+  } as const
+  const provider = { name: 'drill', model: 'test', baseUrl: 'https://model.invalid/v1' }
+  const signal = new AbortController().signal
+  const beforeSend = vi.fn(async () => 'once' as const)
+  expect(instance.evidence.some((e) => e.subject === 'primary' && e.scope === 'instance')).toBe(
+    true,
   )
-  expect(streamChat).toHaveBeenCalledOnce()
-  const prompt = vi.mocked(streamChat).mock.calls[0][1][1].content
-  expect(JSON.parse(prompt).evidence).toContainEqual(evidence)
-  expect(result.diagnosis?.facts[0].evidence_ids).toEqual([evidence.id])
+  const unrelated = await runDiagnosis(request, provider, {
+    signal,
+    beforeSend,
+    snapshot: instance,
+  })
+  expect(unrelated.missingTarget).toBe(true)
+  expect(beforeSend).not.toHaveBeenCalled()
+  const unapproved = await runDiagnosis(request, provider, { signal, snapshot })
+  expect(unapproved.failure).toBe('model_request_failed')
+  expect(prompts).toHaveLength(0)
+
+  const result = await runDiagnosis(request, provider, { signal, beforeSend })
+  expect(queries).toEqual(['?transport=primary'])
+  expect(beforeSend).toHaveBeenCalledOnce()
+  expect(prompts).toHaveLength(1)
+  expect(JSON.parse(prompts[0]).evidence).toContainEqual(evidence)
+  expect(result.diagnosis?.focus).toEqual([{ id: evidence.id, check: 'delivery' }])
+  expect(
+    result.snapshot.evidence.find((item) => item.id === evidence.id)?.values.delivery,
+  ).toMatchObject(counts)
 })
