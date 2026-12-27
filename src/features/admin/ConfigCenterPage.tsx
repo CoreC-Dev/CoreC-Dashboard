@@ -14,6 +14,7 @@ import {
 import { ChangeHistoryCard, DiffPreview, YamlEditorCard } from '@/components/admin/ConfigCenterYaml'
 import { ConfigReceiptPanel } from '@/components/admin/ConfigReceiptPanel'
 import { EventLogTerminal } from '@/components/admin/EventLogTerminal'
+import { ConfigReviewDraft } from '@/components/ai/ConfigReviewDraft'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -150,6 +151,12 @@ export const ConfigCenterPage: React.FC = () => {
       </div>
 
       <StatusMessageView statusMsg={statusMsg} />
+      <ConfigReviewDraft
+        beforeYaml={diffBaselineYaml}
+        afterYaml={applyDialogProps.afterYaml}
+        open={openApplyDialog}
+        editorDirty={editorDirty}
+      />
       <ConfigReceiptPanel />
       {staleDraft && (
         <p role="alert" className="text-sm text-status-warning">

@@ -14,7 +14,7 @@
  */
 import { create } from 'zustand'
 import { configEqual, setNestedPath } from '@/lib/configHelpers'
-import { applyProposalChanges } from '@/lib/configPatch'
+import { applyProposalChanges, type ProjectionProof } from '@/lib/configPatch'
 import { parseConfigYaml } from '@/lib/configYaml'
 import { createCrudSlice } from '@/stores/slices/configCrudSlice'
 import { createGetterSlice } from '@/stores/slices/configGetterSlice'
@@ -86,6 +86,7 @@ export interface ConfigStoreState {
   stageProposal: (
     proposal: ConfigProposal,
     expectedTarget: ConfigProposal['target'],
+    proof?: ProjectionProof,
   ) => { applied: number; skipped: PatchOutcome[] } | null
   /** Seed the store from the live server config (auto-load on admin mount).
    *  If workingConfig is null, seeds both workingConfig and savedConfig.
@@ -223,14 +224,18 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
       }
     },
 
-    stageProposal: (proposal, expectedTarget) => {
-      // Both the proposal and its caller-supplied target binding must validate;
-      // otherwise a model could redirect a draft to a different entity.
+    stageProposal: (proposal, expectedTarget, proof) => {
       const parsed = configProposalSchema.safeParse(proposal)
-      const working = get().workingConfig
+      const { workingConfig: working, savedConfig: saved, workingETag, savedETag } = get()
       if (
         !parsed.success ||
         !working ||
+        !saved ||
+        workingETag !== savedETag ||
+        !proof?.source ||
+        !proof.current ||
+        parsed.data.config_digest !== proof.source.config_digest ||
+        parsed.data.config_digest !== proof.current.config_digest ||
         parsed.data.target.kind !== expectedTarget.kind ||
         parsed.data.target.name !== expectedTarget.name
       )
@@ -240,6 +245,7 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => {
         working,
         parsed.data.target,
         parsed.data.changes,
+        { ...proof, saved },
       )
       if (!config) return null
       const skipped = outcomes.filter((outcome) => !outcome.applied)

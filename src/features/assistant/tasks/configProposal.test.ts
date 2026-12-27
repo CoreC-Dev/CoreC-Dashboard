@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import i18n from '@/i18n'
 import type { AiTaskRequest } from '@/types/aiTask'
 import type { AssistantProvider } from '@/types/assistant'
 
@@ -21,7 +22,14 @@ const projection = {
   config_digest: 'sha256:abc',
   scope: 'drivers',
   redacted: ['drivers[plc1].settings.password'],
-  drivers: [{ name: 'plc1', type: 'modbus', tags: [{ name: 'temp', address: '1' }] }],
+  drivers: [
+    {
+      name: 'plc1',
+      type: 'modbus',
+      settings: { timeout: '5s' },
+      tags: [{ name: 'temp', address: '1' }],
+    },
+  ],
 }
 const allProjection = {
   ...projection,
@@ -36,6 +44,10 @@ const allProjection = {
 
 function request(): AiTaskRequest {
   return {
+    instruction: JSON.stringify({
+      goal: 'Reduce timeouts',
+      constraints: 'Keep interval unchanged',
+    }),
     taskId: 't1',
     kind: 'config-proposal',
     instanceId: 'i1',
@@ -98,9 +110,18 @@ describe('runConfigProposal', () => {
     expect(result.proposal.changes[0].after).toBe('10s')
     expect(result.impacted.some((i) => i.kind === 'driver' && i.name === 'plc1')).toBe(true)
     expect(result.impacted.some((i) => i.kind === 'rule' && i.name === 'hot-temp')).toBe(true)
-    expect(result.projection.rules?.[0]?.name).toBe('hot-temp')
+    expect(result.projection).toEqual(projection)
+    expect(vi.mocked(streamChat).mock.calls[0][5]).toMatchObject({
+      kind: 'config-proposal',
+      taskId: 't1',
+      categories: expect.arrayContaining(['instruction', 'impact_context']),
+    })
+    expect(vi.mocked(streamChat).mock.calls[0][5]).not.toHaveProperty('audit')
     const prompt = vi.mocked(streamChat).mock.calls[0][1][1].content
     expect(prompt).toContain('impact_context')
+    expect(prompt).toContain('Reduce timeouts')
+    expect(prompt).toContain('Keep interval unchanged')
+    expect(prompt).not.toContain('driver_observation')
     expect(prompt).toContain('hot-temp')
     expect(prompt).not.toContain('unrelated-global-secret')
     expect(prompt).not.toContain('unrelated-global-node')
@@ -117,7 +138,7 @@ describe('runConfigProposal', () => {
 
     await expect(
       runConfigProposal(request(), provider, { signal: new AbortController().signal }),
-    ).rejects.toThrow(/configuration changed/)
+    ).rejects.toThrow(i18n.t('configReview.stale'))
   })
 
   it('rejects a shape that does not match the proposal schema', async () => {
@@ -133,6 +154,98 @@ describe('runConfigProposal', () => {
     ).rejects.toThrow()
   })
 
+  it('requires a goal before making any request', async () => {
+    const { runConfigProposal } = await import('@/features/assistant/tasks/configProposal')
+    const { getConfigProjection } = await import('@/api/endpoints')
+    await expect(
+      runConfigProposal({ ...request(), instruction: ' ' }, provider, {
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow()
+    expect(getConfigProjection).not.toHaveBeenCalled()
+  })
+
+  it('sends only opted-in, fresh, direct driver status and declares the extra data category', async () => {
+    const { useAiTaskStore } = await import('@/stores/aiTaskStore')
+    const { streamChat } = await import('@/features/assistant/provider')
+    const { runConfigProposal } = await import('@/features/assistant/tasks/configProposal')
+    const capturedAt = new Date().toISOString()
+    const diagnosis = { taskId: 'diag', capturedAt }
+    useAiTaskStore.getState().create({ ...request(), taskId: diagnosis.taskId, kind: 'diagnose' })
+    useAiTaskStore.getState().finish(diagnosis.taskId, {
+      diagnosis: { summary: 'untrusted explanation' },
+      snapshot: {
+        schema_version: '1',
+        captured_at: capturedAt,
+        truncated: false,
+        unavailable: [],
+        subjects: [],
+        evidence: [
+          {
+            kind: 'driver_status',
+            subject: 'plc1',
+            id: 'd',
+            captured_at: capturedAt,
+            values: {
+              state: 'connected',
+              paused: true,
+              error_count: 0,
+              details: 'private details',
+            },
+          },
+          {
+            kind: 'driver_status',
+            subject: 'other',
+            id: 'x',
+            captured_at: capturedAt,
+            values: { state: 'offline' },
+          },
+        ],
+      },
+    })
+    vi.mocked(streamChat).mockResolvedValue({
+      content: JSON.stringify(validProposal),
+      toolCalls: [],
+    })
+    const withStatus = {
+      ...request(),
+      instruction: JSON.stringify({ goal: 'Improve', constraints: '', diagnosis }),
+    }
+    await runConfigProposal(withStatus, provider, { signal: new AbortController().signal })
+    const call = vi.mocked(streamChat).mock.calls[0]
+    expect(call[5]?.categories).toContain('diagnostic_evidence')
+    const payload = JSON.parse(call[1][1].content!)
+    expect(payload.driver_observation).toEqual({
+      subject: 'plc1',
+      captured_at: capturedAt,
+      values: { state: 'connected', paused: true, error_count: 0 },
+    })
+    expect(JSON.stringify(payload)).not.toMatch(/untrusted explanation|private details|offline/)
+    await expect(
+      runConfigProposal({ ...withStatus, instanceId: 'other' }, provider, {
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow()
+    useAiTaskStore.getState().markStale('diag')
+    await expect(
+      runConfigProposal(withStatus, provider, { signal: new AbortController().signal }),
+    ).rejects.toThrow()
+    expect(streamChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses missing or ambiguous targets before calling the model', async () => {
+    const { getConfigProjection } = await import('@/api/endpoints')
+    const { streamChat } = await import('@/features/assistant/provider')
+    const { runConfigProposal } = await import('@/features/assistant/tasks/configProposal')
+    for (const drivers of [[], [...projection.drivers, ...projection.drivers]]) {
+      vi.mocked(getConfigProjection).mockResolvedValue({ ...projection, drivers })
+      await expect(
+        runConfigProposal(request(), provider, { signal: new AbortController().signal }),
+      ).rejects.toThrow()
+    }
+    expect(streamChat).not.toHaveBeenCalled()
+  })
+
   it('refuses mixed config digests before asking the model', async () => {
     const { getConfigProjection } = await import('@/api/endpoints')
     vi.mocked(getConfigProjection).mockImplementation(
@@ -145,7 +258,7 @@ describe('runConfigProposal', () => {
     const { runConfigProposal } = await import('@/features/assistant/tasks/configProposal')
     await expect(
       runConfigProposal(request(), provider, { signal: new AbortController().signal }),
-    ).rejects.toThrow(/dependency references/)
+    ).rejects.toThrow(i18n.t('configReview.mixed'))
     expect(streamChat).not.toHaveBeenCalled()
   })
 })

@@ -214,6 +214,14 @@ describe('config snapshot concurrency', () => {
     const { server, puts } = versionedServer()
     const { result } = await mountSeeded()
     const target = { kind: 'driver', name: 'd1' } as const
+    const source = {
+      schema_version: '1',
+      scope: 'drivers',
+      captured_at: 't',
+      config_digest: 'sha256:x',
+      redacted: [],
+      drivers: [{ name: 'd1', type: 'modbus-tcp', settings: { host: '10.0.0.1' } }],
+    }
     act(() => {
       const staged = useConfigStore.getState().stageProposal(
         {
@@ -232,6 +240,7 @@ describe('config snapshot concurrency', () => {
           risks: [],
         },
         target,
+        { source, current: source },
       )
       expect(staged?.applied).toBe(1)
     })

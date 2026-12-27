@@ -163,6 +163,26 @@ describe('computeImpact', () => {
     ])
   })
 
+  it('distinguishes plc10 from plc1, includes ALL and preserves chain reachability', () => {
+    const impact = computeImpact(
+      {
+        ...projection,
+        rules: [
+          { name: 'wrong-line', match: 'driver == "plc10"', action: 'drop' },
+          { name: 'all-lines', match: 'ALL', action: 'drop' },
+          { name: 'blocked', match: 'ALL', action: 'forward', target: 'mqtt2' },
+        ],
+      },
+      proposal(['drivers.plc1.tags[0].interval']),
+    )
+    expect(
+      impact.filter((item) => item.kind === 'rule').map(({ name, relation }) => [name, relation]),
+    ).toEqual([
+      ['all-lines', 'required'],
+      ['blocked', 'shadowed'],
+    ])
+  })
+
   it('returns a stable, duplicate-free list', () => {
     const impact = computeImpact(
       projection,

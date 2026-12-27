@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { applyProposalChanges, isSecretPath } from '@/lib/configPatch'
+import { applyProposalChanges as applyBoundChanges, isSecretPath } from '@/lib/configPatch'
+
+function applyProposalChanges(
+  root: unknown,
+  target: Parameters<typeof applyBoundChanges>[1],
+  changes: Parameters<typeof applyBoundChanges>[2],
+) {
+  return applyBoundChanges(root, target, changes, { source: root, current: root, saved: root })
+}
 
 const target = { kind: 'driver', name: 'plc1' } as const
 
 const base = {
   drivers: {
-    plc1: { type: 'modbus', settings: { timeout: '5s' }, tags: [{ name: 'temp', address: '1' }] },
+    plc1: {
+      type: 'modbus',
+      settings: { timeout: '5s' },
+      tags: [{ name: 'temp', type: 'float32', address: '1' }],
+    },
   },
 }
 
@@ -80,7 +92,7 @@ describe('applyProposalChanges', () => {
   it('rejects prototype paths and never creates missing fields', () => {
     const { config, outcomes } = applyProposalChanges(base, target, [
       { path: 'drivers.plc1.settings.__proto__.polluted', before: null, after: true },
-      { path: 'drivers.plc1.settings.newField', before: null, after: true },
+      { path: 'drivers.plc1.settings.newField', before: false, after: true },
     ])
     expect(outcomes.map((outcome) => outcome.applied)).toEqual([false, false])
     expect(outcomes[1].why).toContain('does not exist')
@@ -108,9 +120,9 @@ describe('applyProposalChanges', () => {
       { path: 'drivers.plc1.settings.timeout', before: '5s', after: '20s' },
       { path: 'transports.mqtt.settings.timeout', before: '5s', after: '1s' },
     ])
-    expect(outcomes.map((outcome) => outcome.applied)).toEqual([true, false, false])
+    expect(outcomes.map((outcome) => outcome.applied)).toEqual([false, false, false])
     expect(outcomes[2].why).toContain('outside the proposal target')
-    expect((config as typeof base).drivers.plc1.settings.timeout).toBe('10s')
+    expect(config).toEqual(base)
   })
 
   it('resolves a target by name when the working config uses arrays', () => {

@@ -5,14 +5,11 @@
  * proposal's change paths it derives which entities are touched, so the UI can
  * show "what else this touches" without trusting the model's own list.
  */
+import { driverRelations, type Relation, ruleOutlets } from '@/lib/ruleDependencies'
 import type { ConfigProjection } from '@/types/api'
-import type { ConfigProposal } from '@/types/configProposal'
+import type { ConfigProposal, ImpactedEntity } from '@/types/configProposal'
 
-export interface ImpactedEntity {
-  kind: 'driver' | 'transport' | 'rule' | 'global'
-  name: string
-  why: string
-}
+export type { ImpactedEntity } from '@/types/configProposal'
 
 type NamedEntity = { name: string }
 
@@ -44,9 +41,9 @@ export function computeImpact(
 ): ImpactedEntity[] {
   const out = new Map<string, ImpactedEntity>()
 
-  const add = (kind: ImpactedEntity['kind'], name: string, why: string) => {
+  const add = (kind: ImpactedEntity['kind'], name: string, why: string, relation?: Relation) => {
     const key = `${kind}:${name}`
-    if (!out.has(key)) out.set(key, { kind, name, why })
+    if (!out.has(key)) out.set(key, { kind, name, why, relation })
   }
 
   for (const change of proposal.changes) {
@@ -65,23 +62,18 @@ export function computeImpact(
     .filter((name): name is string => name !== undefined)
   if (projection) {
     for (const driver of new Set(changedDrivers)) {
-      const tagNames = new Set(
-        (projection.drivers ?? []).find((d) => d.name === driver)?.tags?.map((t) => t.name) ?? [],
-      )
-      for (const rule of projection.rules ?? []) {
-        const matchExpr = rule.match ?? ''
-        const referenced =
-          matchExpr.includes(driver) || [...tagNames].some((tag) => matchExpr.includes(tag))
-        const targetsDriver = [rule.target ?? '', ...(rule.targets ?? [])].some((t) =>
-          t.includes(driver),
-        )
-        if (referenced || targetsDriver) {
-          add(
-            'rule',
-            rule.name,
-            `may reference driver ${driver}, its tags or targets; not a production simulation`,
-          )
-        }
+      const source = projection.drivers?.find((d) => d.name === driver)
+      if (!source) continue
+      for (const edge of driverRelations({
+        driver: source,
+        rules: projection.rules ?? [],
+        transports: projection.transports,
+      })) {
+        add('rule', edge.rule.name, `reference to ${driver}: ${edge.relation}`, edge.relation)
+        for (const name of edge.targets)
+          add('transport', name, `outlet of ${edge.rule.name}`, edge.relation)
+        for (const name of edge.fallbacks)
+          add('transport', name, `fallback for ${edge.rule.name}`, edge.relation)
       }
     }
     const changedTransports = new Set(
@@ -97,7 +89,7 @@ export function computeImpact(
       )
       for (const changedName of changedTransports) {
         for (const rule of projection.rules ?? []) {
-          if ([rule.target ?? '', ...(rule.targets ?? [])].includes(changedName)) {
+          if (ruleOutlets(rule).includes(changedName)) {
             add('rule', rule.name, `targets transport ${changedName}`)
           }
         }
