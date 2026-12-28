@@ -23,6 +23,7 @@ import { CountUpNumber } from '@/components/ui/count-up-number'
 import { EmptyState } from '@/components/ui/empty-state'
 import { DashboardCharts } from '@/features/monitor/DashboardCharts'
 import { DashboardDeadLetterCard } from '@/features/monitor/DashboardDeadLetterCard'
+import { DashboardDrivers } from '@/features/monitor/DashboardDrivers'
 import {
   DashboardReadiness,
   monitoringReady,
@@ -30,9 +31,12 @@ import {
 } from '@/features/monitor/DashboardReadiness'
 import { DashboardSkeleton } from '@/features/monitor/DashboardSkeleton'
 import { DashboardTransports } from '@/features/monitor/DashboardTransports'
-import { ConnStateLabel } from '@/lib/constants'
 import { instancePaths } from '@/lib/instancePaths'
 import { formatNumber, formatUptime } from '@/lib/utils'
+import type { DriverStatus } from '@/types/models'
+
+const NO_DRIVERS: readonly DriverStatus[] = []
+const formatRate = (rate: number) => rate.toFixed(1)
 
 /**
  * Monitor dashboard — fixed 5-row layout.
@@ -76,31 +80,22 @@ export const DashboardPage: React.FC = () => {
     Array.isArray(transportsData?.transports) && !isUnauthorized(transportQuery.error)
   const driversVerified = hasDrivers && driverQuery.isSuccess && !driverQuery.isPaused
   const transportsVerified = hasTransports && transportQuery.isSuccess && !transportQuery.isPaused
-  const drivers = hasDrivers ? (driversData?.drivers ?? []) : []
+  const drivers = hasDrivers && driversData ? driversData.drivers : NO_DRIVERS
+  const transportList = hasTransports ? transportsData?.transports : undefined
+  const byName = statsError || transportQuery.isError ? undefined : stats?.transport_stats
+  const preferStats = statsUpdatedAt >= transportsUpdatedAt
   // Use the fresher poll, keeping each route's counters and events together.
   const transports = useMemo(() => {
-    if (!hasTransports || !transportsData) return []
-    const byName = statsError || transportQuery.isError ? undefined : stats?.transport_stats
-    const list = transportsData.transports
-    if (!byName) return list
-    return list.map((row) => {
+    if (!transportList) return []
+    if (!byName) return transportList
+    return transportList.map((row) => {
       const sample = byName[row.name]
       if (!sample || (!sample.delivery && row.delivery)) return row
-      return statsUpdatedAt >= transportsUpdatedAt || (sample.delivery && !row.delivery)
-        ? sample
-        : row
+      return preferStats || (sample.delivery && !row.delivery) ? sample : row
     })
-  }, [
-    stats?.transport_stats,
-    statsUpdatedAt,
-    transportsData,
-    transportsUpdatedAt,
-    hasTransports,
-    statsError,
-    transportQuery.isError,
-  ])
+  }, [transportList, byName, preferStats])
 
-  const connectedDrivers = drivers.filter((d) => d.state === 2).length
+  const connectedDrivers = useMemo(() => drivers.filter((d) => d.state === 2).length, [drivers])
   const connectedTransports = useMemo(
     () => transports.filter((tr) => tr.state === 2).length,
     [transports],
@@ -298,7 +293,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </div>
           <div className="mt-3 text-[22px] font-semibold leading-none tracking-tight tnum">
-            <CountUpNumber value={stats.points_per_sec} format={(rate) => rate.toFixed(1)} />
+            <CountUpNumber value={stats.points_per_sec} format={formatRate} />
           </div>
           <div className="mt-2 text-xs text-muted-foreground">
             {t('dashboard.pointsPerSecond', { defaultValue: 'points / second' })}
@@ -407,40 +402,7 @@ export const DashboardPage: React.FC = () => {
               compact
             />
           ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
-              {drivers.map((drv) => {
-                const st = ConnStateLabel[drv.state] || ConnStateLabel[0]
-                return (
-                  <div
-                    key={drv.name}
-                    className="min-w-0 rounded-2xl border border-border/70 bg-background/60 p-3 transition-colors hover:border-primary/30 hover:bg-muted/40"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${st.dotColor}`} />
-                      <span className="truncate text-sm font-semibold">{drv.name}</span>
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                      {drv.type}
-                    </div>
-                    <div className="mt-2.5 flex items-center justify-between text-[11px] tnum">
-                      <span className="text-muted-foreground">
-                        R:
-                        <span className="ml-1 font-medium text-foreground/80">
-                          {formatNumber(drv.read_count)}
-                        </span>
-                      </span>
-                      <span
-                        className={
-                          drv.error_count > 0 ? 'text-status-error' : 'text-muted-foreground/70'
-                        }
-                      >
-                        E:{drv.error_count}
-                      </span>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+            <DashboardDrivers drivers={drivers} />
           )}
         </CardContent>
       </Card>

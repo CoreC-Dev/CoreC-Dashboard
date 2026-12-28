@@ -1,5 +1,5 @@
 import { Sparkles } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getActiveConnection } from '@/api/activeConnection'
 import { AiTaskPanel } from '@/components/ai/AiTaskPanel'
@@ -21,14 +21,52 @@ const counters = [
   'dropped',
 ] as const
 
-function DeliveryDetails({ delivery }: { delivery: Delivery }) {
+function useTransportFormat() {
   const { t, i18n } = useTranslation()
-  const { since, fallback, events } = delivery
-  const time = (at: string) => (
-    <time dateTime={at} title={at} className="tnum">
-      {new Date(at).toLocaleString(i18n.language)}
-    </time>
+  const language = i18n.language
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return useMemo(
+    () => ({
+      t,
+      number: new Intl.NumberFormat(language).format,
+      time: (at: string) => (
+        <time dateTime={at} title={at} className="tnum">
+          {new Date(at).toLocaleString(language, { timeZone })}
+        </time>
+      ),
+    }),
+    [language, timeZone, t],
   )
+}
+
+type TransportFormat = ReturnType<typeof useTransportFormat>
+type DeliveryEventProps = NonNullable<Delivery['events']>[number] & { format: TransportFormat }
+
+const DeliveryEvent = memo(function DeliveryEvent({
+  at,
+  kind,
+  points,
+  format,
+}: DeliveryEventProps) {
+  const { t, time } = format
+  return (
+    <li className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5">
+      {time(at)}
+      <span className="font-medium">{t(`dashboard.delivery.events.${kind}`)}</span>
+      <span className="tnum">{t('dashboard.delivery.points', { count: points })}</span>
+    </li>
+  )
+})
+
+const DeliveryDetails = memo(function DeliveryDetails({
+  delivery,
+  format,
+}: {
+  delivery: Delivery
+  format: TransportFormat
+}) {
+  const { t, time, number } = format
+  const { since, fallback, events } = delivery
   return (
     <div className="mt-3 border-t pt-3 text-xs">
       <div className="flex flex-wrap justify-between gap-1 text-muted-foreground">
@@ -46,7 +84,7 @@ function DeliveryDetails({ delivery }: { delivery: Delivery }) {
             <dd
               className={`mt-1 break-all text-sm font-semibold tnum ${key === 'dropped' && delivery.dropped > 0 ? 'text-status-error' : ''}`}
             >
-              {delivery[key].toLocaleString(i18n.language)}
+              {number(delivery[key])}
             </dd>
           </div>
         ))}
@@ -60,14 +98,13 @@ function DeliveryDetails({ delivery }: { delivery: Delivery }) {
           <p className="mb-2 text-muted-foreground">{t('dashboard.delivery.historyHint')}</p>
           <ol className="border-l pl-3">
             {events.map(({ at, kind, points }) => (
-              <li
+              <DeliveryEvent
                 key={`${at}-${kind}`}
-                className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5"
-              >
-                {time(at)}
-                <span className="font-medium">{t(`dashboard.delivery.events.${kind}`)}</span>
-                <span className="tnum">{t('dashboard.delivery.points', { count: points })}</span>
-              </li>
+                at={at}
+                kind={kind}
+                points={points}
+                format={format}
+              />
             ))}
           </ol>
         </details>
@@ -76,7 +113,7 @@ function DeliveryDetails({ delivery }: { delivery: Delivery }) {
       )}
     </div>
   )
-}
+})
 
 function DiagnoseDelivery({ name }: { name: string }) {
   const { t } = useTranslation()
@@ -137,54 +174,87 @@ function DiagnoseDelivery({ name }: { name: string }) {
   )
 }
 
-export function DashboardTransports({ transports }: { transports: TransportStatus[] }) {
-  const { t, i18n } = useTranslation()
+type TransportCardProps = Pick<
+  TransportStatus,
+  'name' | 'type' | 'state' | 'published' | 'failed' | 'queue_size' | 'delivery'
+> & { format: TransportFormat }
+
+const TransportCard = memo(function TransportCard({
+  name,
+  type,
+  state,
+  published,
+  failed,
+  queue_size,
+  delivery,
+  format,
+}: TransportCardProps) {
+  const { t, number } = format
+  const status = ConnStateLabel[state]
+  return (
+    <li className="min-w-0 rounded-2xl border border-border/70 bg-background/60 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="break-all text-sm font-semibold">{name}</h3>
+        <span className="font-mono text-xs text-muted-foreground">{type}</span>
+        <span className="mr-auto inline-flex items-center gap-1.5 text-xs">
+          <span className={`size-2 rounded-full ${status?.dotColor ?? 'bg-muted'}`} />
+          {t(status?.key ?? 'common.unknown')}
+        </span>
+        <DiagnoseDelivery name={name} />
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-muted-foreground tnum">
+        <span>
+          {t('transports.published')}: {number(published)}
+        </span>
+        <span>
+          {t('transports.failed')}: {number(failed)}
+        </span>
+        <span>
+          {t('transports.queueSize')}: {number(queue_size)}
+        </span>
+      </div>
+      {delivery ? (
+        <DeliveryDetails delivery={delivery} format={format} />
+      ) : (
+        <p className="mt-3 text-xs text-muted-foreground">{t('dashboard.delivery.unavailable')}</p>
+      )}
+    </li>
+  )
+})
+
+type TransportListProps = { transports: readonly TransportStatus[] }
+
+const TransportList = memo(function TransportList({
+  transports,
+  format,
+}: TransportListProps & { format: TransportFormat }) {
   return (
     <>
       {transports.some((row) => row.delivery) && (
         <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-          {t('dashboard.delivery.hint')}
+          {format.t('dashboard.delivery.hint')}
         </p>
       )}
       <ul className="grid items-start gap-3 xl:grid-cols-2">
-        {transports.map((row) => {
-          const status = ConnStateLabel[row.state]
-          return (
-            <li
-              key={row.name}
-              className="min-w-0 rounded-2xl border border-border/70 bg-background/60 p-4"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="break-all text-sm font-semibold">{row.name}</h3>
-                <span className="font-mono text-xs text-muted-foreground">{row.type}</span>
-                <span className="mr-auto inline-flex items-center gap-1.5 text-xs">
-                  <span className={`size-2 rounded-full ${status?.dotColor ?? 'bg-muted'}`} />
-                  {t(status?.key ?? 'common.unknown')}
-                </span>
-                <DiagnoseDelivery name={row.name} />
-              </div>
-              <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-muted-foreground tnum">
-                <span>
-                  {t('transports.published')}: {row.published.toLocaleString(i18n.language)}
-                </span>
-                <span>
-                  {t('transports.failed')}: {row.failed.toLocaleString(i18n.language)}
-                </span>
-                <span>
-                  {t('transports.queueSize')}: {row.queue_size.toLocaleString(i18n.language)}
-                </span>
-              </div>
-              {row.delivery ? (
-                <DeliveryDetails delivery={row.delivery} />
-              ) : (
-                <p className="mt-3 text-xs text-muted-foreground">
-                  {t('dashboard.delivery.unavailable')}
-                </p>
-              )}
-            </li>
-          )
-        })}
+        {transports.map((row) => (
+          <TransportCard
+            key={row.name}
+            name={row.name}
+            type={row.type}
+            state={row.state}
+            published={row.published}
+            failed={row.failed}
+            queue_size={row.queue_size}
+            delivery={row.delivery}
+            format={format}
+          />
+        ))}
       </ul>
     </>
   )
+})
+
+export function DashboardTransports({ transports }: TransportListProps) {
+  const format = useTransportFormat()
+  return <TransportList transports={transports} format={format} />
 }
