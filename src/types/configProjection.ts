@@ -66,6 +66,8 @@ export const configProjectionSchema = z.object({
       engine: z
         .object({
           data_bus_size: z.number().optional(),
+          spread_reads: z.boolean().optional(),
+          priority_reserve: z.number().int().nonnegative().optional(),
           workers: z.number().optional(),
           default_tag_interval: z.string().optional(),
           stale_threshold: z.string().optional(),

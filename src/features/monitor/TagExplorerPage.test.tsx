@@ -172,6 +172,60 @@ describe('TagExplorerPage — problem-point filters', () => {
     expect(screen.queryByText('No tags match your filters')).toBeNull()
   })
 
+  it('keeps a focused disclosure by tuple across live virtual reordering and releases it on blur', async () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(300)
+    const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(96)
+    try {
+      const points = Array.from({ length: 80 }, (_, i) =>
+        point({
+          tag: 'pressure',
+          device: `pump-${i}`,
+          timestamp: new Date(1800000000000 + i).toISOString(),
+          value: i,
+        }),
+      )
+      vi.mocked(api.getTagSnapshot).mockResolvedValueOnce({ ...seed, points })
+      const { container } = renderPage()
+      await screen.findByText('Points: 80')
+      const sort = screen.getByRole('button', { name: 'Timestamp' })
+      act(() => sort.focus())
+      fireEvent.click(sort)
+      expect(sort).toHaveFocus()
+      expect(sort.closest('th')).toHaveAttribute('aria-sort', 'ascending')
+      const toggle = await screen.findByRole('button', { name: /Details.*pump-0 .*pressure/ })
+      act(() => toggle.focus())
+      fireEvent.click(toggle)
+      const body = toggle.closest('tbody')
+      expect(body).toHaveAttribute('data-index', '0')
+      expect(screen.getByRole('option', { name: 'pump-70' })).toBeTruthy()
+      expect(container.querySelector('tbody[data-index="70"]')).toBeNull()
+      const receive = socketArgs[0][2] as (frame: DataPoint) => void
+      act(() => receive({ ...points[0], value: 123456, timestamp: '2030-01-01T00:00:00Z' }))
+      await screen.findByText('123456')
+      expect(toggle).toHaveFocus()
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(toggle.closest('tbody')).toBe(body)
+      expect(body).toHaveAttribute('data-index', '79')
+      expect(container.querySelectorAll('tbody[data-index]').length).toBeLessThan(20)
+      act(() => sort.focus())
+      expect(screen.queryByText('123456')).toBeNull()
+      fireEvent.click(sort)
+      expect(sort).toHaveFocus()
+      expect(sort.closest('th')).toHaveAttribute('aria-sort', 'descending')
+      expect(screen.getByText('123456').closest('tbody')).toHaveAttribute('data-index', '0')
+      act(() => receive({ ...points[15], value: 222333, timestamp: '2030-01-01T00:00:01Z' }))
+      const latest = await screen.findByText('222333')
+      expect(latest.closest('tbody')).toHaveAttribute('data-index', '0')
+      expect(latest.closest('tbody')).toHaveTextContent('pump-15')
+      expect(screen.getByText('123456').closest('tbody')).toHaveAttribute('data-index', '1')
+      expect(socketArgs).toHaveLength(1)
+      expect(api.getTagSnapshot).toHaveBeenCalledTimes(1)
+    } finally {
+      height.mockRestore()
+      rowHeight.mockRestore()
+    }
+  })
+
   it('opens its /tags/stream socket exactly once for the unfiltered view', async () => {
     renderPage()
     expect(await screen.findByText('Points: 3')).toBeTruthy()

@@ -11,6 +11,7 @@ import { setActiveConnection } from '@/api/activeConnection'
 import { ApiError } from '@/api/client'
 import { DashboardPage } from '@/features/monitor/DashboardPage'
 import i18n from '@/i18n'
+import * as utils from '@/lib/utils'
 import { useAlertStore } from '@/stores/alertStore'
 import { useConnectionStore } from '@/stores/connectionStore'
 import type { AiTaskRequest } from '@/types/aiTask'
@@ -193,6 +194,154 @@ describe('DashboardPage — route delivery', () => {
     )
     expect(summary.closest('details')?.open).toBe(true)
     expect(screen.getByText('Error')).toBeTruthy()
+  })
+
+  it('updates only the rate without reformatting drivers or mounted, collapsed histories', async () => {
+    const sample = (rate: number): EngineStats => ({
+      ...STATS,
+      points_per_sec: rate,
+      transport_stats: {
+        mqtt1: {
+          ...transport(2),
+          delivery: { ...delivery, events: delivery.events?.map((event) => ({ ...event })) },
+        },
+        unlisted: transport(2, 'unlisted'),
+      },
+    })
+    vi.mocked(api.getStats).mockResolvedValue(sample(12.4))
+    vi.mocked(api.getDrivers).mockResolvedValue({
+      drivers: [{ ...driver(2), read_count: 2345 }],
+    })
+    const dates = vi.spyOn(Date.prototype, 'toLocaleString')
+    const numbers = vi.spyOn(utils, 'formatNumber')
+    try {
+      const { qc } = renderPage()
+      const summary = await screen.findByText(/Recent events/)
+      const details = summary.closest('details')
+      expect(details?.firstElementChild).toBe(summary)
+      expect(details?.open).toBe(false)
+      expect(details?.querySelectorAll('ol li')).toHaveLength(3)
+      expect(screen.queryByText('unlisted')).toBeNull()
+      expect(numbers).toHaveBeenCalledWith(2345)
+      expect(dates.mock.contexts).toContainEqual(new Date(delivery.since))
+      numbers.mockClear()
+      dates.mockClear()
+      summary.focus()
+      vi.mocked(api.getStats).mockResolvedValue(sample(51.6))
+      await act(async () => {
+        await qc.invalidateQueries({ queryKey: ['stats'] })
+      })
+      expect(await screen.findByText('51.6')).toBeTruthy()
+      expect(numbers).not.toHaveBeenCalledWith(2345)
+      for (const time of document.querySelectorAll<HTMLTimeElement>('fieldset time')) {
+        expect(dates.mock.contexts).not.toContainEqual(new Date(time.dateTime))
+      }
+      expect(summary).toHaveFocus()
+      expect(details?.open).toBe(false)
+      expect(details).toHaveTextContent('Primary failed')
+      expect(api.getDrivers).toHaveBeenCalledOnce()
+      expect(api.getTransports).toHaveBeenCalledOnce()
+    } finally {
+      dates.mockRestore()
+      numbers.mockRestore()
+    }
+  })
+
+  it('keeps open history attached to its route as refresh changes order, data and locale', async () => {
+    const route = { ...transport(2), delivery }
+    const other = transport(2, 'http1')
+    vi.mocked(api.getTransports).mockResolvedValue({ transports: [route, other] })
+    renderPage()
+    const summary = await screen.findByText(/Recent events/)
+    fireEvent.click(summary)
+    const details = summary.closest('details')
+    const at = '2026-02-03T22:10:21+08:00'
+    vi.mocked(api.getTransports).mockResolvedValue({
+      transports: [
+        other,
+        {
+          ...route,
+          published: 3456,
+          delivery: { ...delivery, events: [{ at, kind: 'buffered', points: 77 }] },
+        },
+      ],
+    })
+    vi.mocked(api.getDrivers).mockResolvedValue({
+      drivers: [{ ...driver(3), read_count: 4567, error_count: 2 }],
+    })
+    const refresh = screen.getByRole('button', { name: 'Refresh' })
+    fireEvent.click(refresh)
+    expect(await screen.findByText('Published: 3,456')).toBeTruthy()
+    expect(await screen.findByText('4,567')).toBeTruthy()
+    expect(screen.getByText('E:2')).toBeTruthy()
+    expect(screen.getByText('All offline')).toBeTruthy()
+    expect(screen.queryByText('plc2')).toBeNull()
+    await waitFor(() => expect(refresh).toBeEnabled())
+    expect(details?.open).toBe(true)
+    expect(details).toHaveTextContent('77 points')
+    expect(details).not.toHaveTextContent('Primary failed')
+    const time = details?.querySelector('time')
+    expect(time).toHaveAttribute('datetime', at)
+    expect(time).toHaveAttribute('title', at)
+    expect(time?.textContent).toBe(new Date(at).toLocaleString('en'))
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('zh-CN')
+      })
+      expect(summary).toHaveTextContent('近期事件')
+      expect(details?.open).toBe(true)
+      expect(time?.textContent).toBe(new Date(at).toLocaleString('zh-CN'))
+      expect(details).toHaveTextContent('77 个点')
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    }
+  })
+
+  it('uses one whole route at the freshness boundary and drops unauthorized cached rows', async () => {
+    const list = { transports: [{ ...transport(2), delivery }] }
+    const stats = {
+      ...STATS,
+      transport_stats: {
+        mqtt1: { ...transport(3), published: 66, delivery: { ...delivery, dropped: 9 } },
+      },
+    }
+    vi.mocked(api.getTransports).mockResolvedValue(list)
+    const { qc } = renderPage()
+    const diagnose = await screen.findByRole('button', { name: 'Diagnose delivery: mqtt1' })
+    const updatedAt = Date.now()
+    act(() => {
+      qc.setQueryData(['transports'], list, { updatedAt })
+      qc.setQueryData(['stats'], stats, { updatedAt })
+    })
+    expect(await screen.findByText('Published: 66')).toBeTruthy()
+    expect(screen.getByText('Final drops').nextElementSibling).toHaveTextContent('9')
+    act(() => {
+      qc.setQueryData(['transports'], list, { updatedAt: updatedAt + 1 })
+    })
+    expect(await screen.findByText('Published: 5')).toBeTruthy()
+    expect(screen.getByText('Final drops').nextElementSibling).toHaveTextContent('1')
+    vi.mocked(api.getTransports).mockRejectedValueOnce(new Error('timeout'))
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ['transports'] })
+    })
+    expect(await screen.findByText(/Last successful snapshot:/)).toBeTruthy()
+    expect(diagnose).toBeDisabled()
+    vi.mocked(api.getTransports).mockRejectedValueOnce(new ApiError(403, 'denied'))
+    vi.mocked(api.getDrivers).mockRejectedValueOnce(new ApiError(403, 'denied'))
+    await act(async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['transports'] }),
+        qc.invalidateQueries({ queryKey: ['drivers'] }),
+      ])
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('mqtt1')).toBeNull()
+      expect(screen.queryByText('plc1')).toBeNull()
+    })
+    expect(screen.queryByText(/Recent events/)).toBeNull()
+    expect(screen.queryByText(/Last successful snapshot:/)).toBeNull()
   })
 
   it('does not infer delivery from legacy publish counts and opens diagnosis for the selected transport', async () => {

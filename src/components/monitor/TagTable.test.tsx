@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TagTable } from '@/components/monitor/TagTable'
 import i18n from '@/i18n'
 import { tagKey } from '@/lib/tagExplorer'
+import { emptyTagInventory, updateTags } from '@/lib/tagInventory'
 import type { DataPoint } from '@/types/models'
 
 const noop = () => {}
@@ -22,11 +23,18 @@ beforeAll(async () => {
 })
 afterEach(cleanup)
 
-function renderTable(over: Partial<Parameters<typeof TagTable>[0]> = {}) {
+function renderTable({
+  filteredTags = [],
+  ...over
+}: Partial<Parameters<typeof TagTable>[0]> & { filteredTags?: DataPoint[] } = {}) {
+  const tags = updateTags(
+    emptyTagInventory(),
+    new Map(filteredTags.map((point) => [tagKey(point), { point, flashTick: 0 }])),
+  )
   return render(
     <TagTable
-      filteredTags={[]}
-      flashTick={{}}
+      tags={tags}
+      order={filteredTags.map((_, i) => i)}
       expandedKey={null}
       details={null}
       onToggleDetails={noop}

@@ -1,6 +1,7 @@
+import type { TFunction } from 'i18next'
 import { Plus, Trash2 } from 'lucide-react'
 import type React from 'react'
-import { useId, useState } from 'react'
+import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,14 +29,14 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
   const [notice, setNotice] = useState('')
   const current = draft.some((p) => p.id === selected) ? selected : null
 
-  const edit = (next: typeof draft) => {
+  const edit = (next: React.SetStateAction<typeof draft>) => {
     setDraft(next)
     setError('')
     setNotice('')
   }
 
   const update = (id: string, patch: Partial<AssistantProvider>) => {
-    edit(draft.map((p) => (p.id === id ? { ...p, ...patch } : p)))
+    edit((rows) => rows.map((p) => (p.id === id ? { ...p, ...patch } : p)))
   }
 
   const add = () => edit([...draft, { id: createRequestId(), name: '', baseUrl: '', model: '' }])
@@ -67,9 +68,15 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
         return
       }
     }
-    edit(draft.filter((p) => p.id !== id))
+    edit((rows) => rows.filter((p) => p.id !== id))
     setNotice('modelPolicy.removed')
   }
+
+  // Even an unchanged row must save the latest committed drafts and selection.
+  const actions = useRef({ update, save, remove })
+  useLayoutEffect(() => {
+    actions.current = { update, save, remove }
+  })
 
   return (
     <section className="rounded-3xl squircle border border-border bg-card p-6 space-y-4">
@@ -98,95 +105,17 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
         </>
       )}
 
-      {draft.map((p, idx) => {
-        const row = `${prefix}-${idx}`
-        return (
-          <fieldset key={p.id} className="min-w-0 rounded-2xl border border-border p-4 space-y-3">
-            <legend className="sr-only">
-              {p.name || t('assistant.settings.add')} · {idx + 1}
-            </legend>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor={`${row}-name`}>{t('assistant.settings.name')}</Label>
-                <Input
-                  id={`${row}-name`}
-                  required
-                  value={p.name}
-                  onChange={(e) => update(p.id, { name: e.target.value })}
-                  placeholder="our-vllm"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`${row}-model`}>{t('assistant.settings.model')}</Label>
-                <Input
-                  id={`${row}-model`}
-                  required
-                  value={p.model}
-                  onChange={(e) => update(p.id, { model: e.target.value })}
-                  placeholder="qwen2.5-72b-instruct"
-                />
-              </div>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${row}-url`}>{t('assistant.settings.baseUrl')}</Label>
-              <Input
-                id={`${row}-url`}
-                type="url"
-                required
-                aria-describedby={`${row}-url-help`}
-                value={p.baseUrl}
-                onChange={(e) => update(p.id, { baseUrl: e.target.value })}
-                placeholder="http://10.0.0.7:8000/v1"
-                className="font-mono text-xs"
-              />
-              <p id={`${row}-url-help`} className="text-xs text-muted-foreground">
-                {t('assistant.settings.baseUrlHelp')}
-              </p>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${row}-key`}>{t('assistant.settings.apiKey')}</Label>
-              <Input
-                id={`${row}-key`}
-                type="password"
-                autoComplete="off"
-                aria-describedby={`${prefix}-notice`}
-                value={p.apiKey ?? ''}
-                onChange={(e) => update(p.id, { apiKey: e.target.value || undefined })}
-                placeholder={t('assistant.settings.apiKeyOptional')}
-                className="font-mono text-xs"
-              />
-            </div>
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                aria-describedby={`${prefix}-notice`}
-                checked={p.persistSecrets === true}
-                onChange={(e) => update(p.id, { persistSecrets: e.target.checked })}
-              />
-              {t('modelPolicy.remember')}
-            </label>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <Button
-                type="button"
-                variant={current === p.id ? 'default' : 'outline'}
-                size="sm"
-                disabled={!isComplete(p)}
-                aria-pressed={current === p.id}
-                onClick={() => save(p.id)}
-              >
-                {current === p.id
-                  ? t('assistant.settings.selected')
-                  : t('assistant.settings.select')}
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => remove(p.id)}>
-                <Trash2 className="w-3.5 h-3.5 mr-1" />
-                {t('assistant.settings.remove')}
-              </Button>
-            </div>
-          </fieldset>
-        )
-      })}
+      {draft.map((p, idx) => (
+        <ProviderRow
+          key={p.id}
+          provider={p}
+          index={idx}
+          prefix={prefix}
+          selected={current === p.id}
+          actions={actions}
+          t={t}
+        />
+      ))}
       {draft.length > 0 && (
         <Button type="button" size="sm" onClick={() => save(current)}>
           {t('assistant.settings.save')}
@@ -207,7 +136,121 @@ export const ProviderSettings: React.FC<Props> = ({ providers, selected, onChang
   )
 }
 
-function ModelPermissions() {
+interface ProviderRowProps {
+  provider: AssistantProvider & { id: string }
+  index: number
+  prefix: string
+  selected: boolean
+  actions: React.RefObject<{
+    update: (id: string, patch: Partial<AssistantProvider>) => void
+    save: (id: string) => void
+    remove: (id: string) => void
+  }>
+  t: TFunction
+}
+
+const ProviderRow = memo(function ProviderRow({
+  provider: p,
+  index,
+  prefix,
+  selected,
+  actions,
+  t,
+}: ProviderRowProps) {
+  const row = `${prefix}-${index}`
+  const update = (patch: Partial<AssistantProvider>) => actions.current.update(p.id, patch)
+  return (
+    <fieldset className="min-w-0 rounded-2xl border border-border p-4 space-y-3">
+      <legend className="sr-only">
+        {p.name || t('assistant.settings.add')} · {index + 1}
+      </legend>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor={`${row}-name`}>{t('assistant.settings.name')}</Label>
+          <Input
+            id={`${row}-name`}
+            required
+            value={p.name}
+            onChange={(e) => update({ name: e.target.value })}
+            placeholder="our-vllm"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${row}-model`}>{t('assistant.settings.model')}</Label>
+          <Input
+            id={`${row}-model`}
+            required
+            value={p.model}
+            onChange={(e) => update({ model: e.target.value })}
+            placeholder="qwen2.5-72b-instruct"
+          />
+        </div>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${row}-url`}>{t('assistant.settings.baseUrl')}</Label>
+        <Input
+          id={`${row}-url`}
+          type="url"
+          required
+          aria-describedby={`${row}-url-help`}
+          value={p.baseUrl}
+          onChange={(e) => update({ baseUrl: e.target.value })}
+          placeholder="http://10.0.0.7:8000/v1"
+          className="font-mono text-xs"
+        />
+        <p id={`${row}-url-help`} className="text-xs text-muted-foreground">
+          {t('assistant.settings.baseUrlHelp')}
+        </p>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${row}-key`}>{t('assistant.settings.apiKey')}</Label>
+        <Input
+          id={`${row}-key`}
+          type="password"
+          autoComplete="off"
+          aria-describedby={`${prefix}-notice`}
+          value={p.apiKey ?? ''}
+          onChange={(e) => update({ apiKey: e.target.value || undefined })}
+          placeholder={t('assistant.settings.apiKeyOptional')}
+          className="font-mono text-xs"
+        />
+      </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1"
+          aria-describedby={`${prefix}-notice`}
+          checked={p.persistSecrets === true}
+          onChange={(e) => update({ persistSecrets: e.target.checked })}
+        />
+        {t('modelPolicy.remember')}
+      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <Button
+          type="button"
+          variant={selected ? 'default' : 'outline'}
+          size="sm"
+          disabled={!isComplete(p)}
+          aria-pressed={selected}
+          onClick={() => actions.current.save(p.id)}
+        >
+          {selected ? t('assistant.settings.selected') : t('assistant.settings.select')}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => actions.current.remove(p.id)}
+        >
+          <Trash2 className="w-3.5 h-3.5 mr-1" />
+          {t('assistant.settings.remove')}
+        </Button>
+      </div>
+    </fieldset>
+  )
+})
+
+const ModelPermissions = memo(function ModelPermissions() {
   const { t } = useTranslation()
   const [log, setLog] = useState(loadEgressLog)
   const [feedback, setFeedback] = useState('')
@@ -262,7 +305,7 @@ function ModelPermissions() {
       )}
     </div>
   )
-}
+})
 
 function RequestRecord({ entry }: { entry: EgressEntry }) {
   const { t, i18n } = useTranslation()

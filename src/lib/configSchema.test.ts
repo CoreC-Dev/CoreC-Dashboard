@@ -14,6 +14,24 @@ function failIssues(res: ReturnType<typeof coreCConfigSchema.safeParse>): string
   return JSON.stringify(res.error.issues)
 }
 
+describe('engine queue budget', () => {
+  it('accepts explicit staggering and rejects excess or fractional transfers', () => {
+    const check = (reserve: number, size?: number) =>
+      coreCConfigSchema.safeParse({
+        ...validConfig,
+        global: {
+          ...validConfig.global,
+          engine: { 'spread-reads': true, 'priority-reserve': reserve, 'data-bus-size': size },
+        },
+      })
+    expect(check(4096).success).toBe(true)
+    expect(check(3, 7).success).toBe(true)
+    for (const reserve of [4, -1, 1.5])
+      expect(failIssues(check(reserve, 7))).toContain('priority-reserve')
+    expect(failIssues(check(4097))).toContain('priority-reserve')
+  })
+})
+
 // A minimal valid config (mirrors config.example.yaml's active entries).
 // `satisfies` keeps the literal type so drivers/transports/rules are
 // non-optional arrays (CoreCConfig marks them optional), enabling direct

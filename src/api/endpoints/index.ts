@@ -206,7 +206,7 @@ export const testTransport = async (name: string, targetId?: string) => {
   return transportTestSchema.parse(await apiRequest<unknown>(path, { method: 'POST' }))
 }
 
-export { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
+export { getPointList, getTagSnapshot } from '@/api/endpoints/tagSnapshot'
 
 export const getTags = () => apiRequest<GlobalTagsResponse>('/tags')
 export { writeTag } from '@/api/endpoints/writeTag'

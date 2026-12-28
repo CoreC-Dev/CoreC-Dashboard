@@ -17,6 +17,7 @@ import { useTagWrite } from '@/hooks/useTagWrite'
 import { useTagWriteAccess } from '@/hooks/useTagWriteAccess'
 import { instancePaths } from '@/lib/instancePaths'
 import { isNumericType, TAG_SNAPSHOT_POLL_MS, tagKey, trendSample } from '@/lib/tagExplorer'
+import { readingFor } from '@/lib/tagInventory'
 import { useConnectionStore } from '@/stores/connectionStore'
 import { useInstanceStore } from '@/stores/instanceStore'
 import type { DataPoint, DriverStatus } from '@/types/models'
@@ -38,6 +39,9 @@ export function TagExplorerPage() {
     isError,
     error,
   } = useTagSnapshot()
+  const refresh = useCallback(() => {
+    void refetch()
+  }, [refetch])
   const driverQuery = useDrivers()
   const drivers = driverQuery.data?.drivers ?? noDrivers
   const filters = useTagFilters()
@@ -49,8 +53,7 @@ export function TagExplorerPage() {
   }, [discoveryNotice])
 
   const {
-    tagMap,
-    flashTick,
+    tags,
     stream,
     trendSamples,
     setTrendSamples,
@@ -76,13 +79,13 @@ export function TagExplorerPage() {
     return () => window.clearInterval(timer)
   }, [connected, refetch])
 
-  const { choices, ...table } = useFilteredTags(tagMap, drivers, filters)
+  const { choices, ...table } = useFilteredTags(tags, drivers, filters)
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const toggleDetails = useCallback(
     (key: string) => setExpandedKey((prev) => (prev === key ? null : key)),
     [],
   )
-  const selected = expandedKey ? tagMap[expandedKey] : undefined
+  const selected = expandedKey ? readingFor(tags, expandedKey)?.point : undefined
   const blocked = useTagWriteAccess(
     id,
     selected,
@@ -90,7 +93,7 @@ export function TagExplorerPage() {
     !!snapshot?.complete && !isError && !driverQuery.isError,
   )
   const write = useTagWrite(id)
-  const noData = Object.keys(tagMap).length === 0
+  const noData = tags.readings.length === 0
   const showError = noData && (isError || (!connected && !snapshot))
   const countUnknown = noData && (!snapshot?.complete || isError)
   const openTrend = (point: DataPoint) => {
@@ -124,11 +127,9 @@ export function TagExplorerPage() {
       <TagToolbar
         {...filters}
         {...choices}
-        filteredCount={countUnknown ? null : table.filteredTags.length}
+        filteredCount={countUnknown ? null : table.order.length}
         isFetching={isFetching}
-        onRefresh={() => {
-          void refetch()
-        }}
+        onRefresh={refresh}
       />
       {discoveryNotice !== null && (
         <div
@@ -148,7 +149,7 @@ export function TagExplorerPage() {
       )}
       <TagTable
         {...table}
-        flashTick={flashTick}
+        tags={tags}
         expandedKey={expandedKey}
         onToggleDetails={toggleDetails}
         showLoading={isLoading && noData}
@@ -156,7 +157,7 @@ export function TagExplorerPage() {
         showError={showError}
         error={error}
         isFetching={isFetching}
-        onRetry={() => refetch()}
+        onRetry={refresh}
         onClearFilters={filters.onClearFilters}
         details={
           selected && (
@@ -207,7 +208,7 @@ export function TagExplorerPage() {
         <TagTrendPanel
           instanceId={id}
           trendTag={trendTag}
-          trendLivePoint={tagMap[tagKey(trendTag)] ?? null}
+          trendLivePoint={readingFor(tags, tagKey(trendTag))?.point ?? null}
           trendSamples={trendSamples}
           trendPaused={trendPaused}
           onTogglePause={() => setTrendPaused((p) => !p)}

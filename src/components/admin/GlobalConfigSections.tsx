@@ -211,6 +211,10 @@ export const EngineSection: React.FC<{
 }> = ({ engine, update }) => {
   const { t } = useTranslation()
   const policyId = useId()
+  const reserveLimit = Math.floor((engine['data-bus-size'] ?? 8192) / 2)
+  const reserve = engine['priority-reserve']
+  const invalidReserve =
+    reserve !== undefined && (!Number.isInteger(reserve) || reserve < 0 || reserve > reserveLimit)
   return (
     <div className="space-y-3">
       <SectionHeader
@@ -435,6 +439,52 @@ export const EngineSection: React.FC<{
           />
         </FieldRow>
       </div>
+      <details>
+        <summary className="cursor-pointer text-xs font-medium">
+          {t('globalConfig.collectionBursts')}
+        </summary>
+        <div className={`${sectionGridCls} mt-2`}>
+          <FieldRow
+            label={t('globalConfig.spreadReads')}
+            help={t('globalConfig.spreadReadsHelp')}
+            restartRequired
+          >
+            <Checkbox
+              checked={engine['spread-reads'] ?? false}
+              onCheckedChange={(checked) =>
+                update('engine.spread-reads', checked === true ? true : undefined)
+              }
+            />
+          </FieldRow>
+          <FieldRow
+            label={t('globalConfig.priorityReserve')}
+            help={t('globalConfig.priorityReserveHelp', { limit: reserveLimit })}
+            restartRequired
+          >
+            <Input
+              type="number"
+              value={reserve ?? ''}
+              min={0}
+              max={reserveLimit}
+              step={1}
+              aria-invalid={invalidReserve}
+              placeholder="0"
+              onChange={(e) =>
+                update(
+                  'engine.priority-reserve',
+                  e.target.value ? Number(e.target.value) : undefined,
+                )
+              }
+              className="h-8 text-xs font-mono w-28"
+            />
+          </FieldRow>
+          {invalidReserve && (
+            <p role="alert" className="text-destructive text-xs sm:col-span-2">
+              {t('globalConfig.invalidReserve', { limit: reserveLimit })}
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   )
 }
