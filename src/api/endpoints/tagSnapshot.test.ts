@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveConnection } from '@/api/activeConnection'
-import { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
+import { getPointList, getTagSnapshot } from '@/api/endpoints/tagSnapshot'
 import { tagKey } from '@/lib/tagExplorer'
 
 const conn = {
@@ -30,6 +30,65 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('bounded point listing', () => {
+  const listing = { scope: body.scope, matched: 1, truncated: false, items: [point] }
+  it('negotiates only on a listing request and never accepts it for reconciliation', async () => {
+    request.mockImplementation(async () => Response.json(listing))
+    await expect(getPointList('')).resolves.toEqual({ items: [point], matched: 1, complete: true })
+    expect(new Headers(request.mock.calls[0][1]?.headers).get('Accept')).toBe(
+      'application/json; profile=corec-point-list',
+    )
+    await expect(getTagSnapshot()).rejects.toThrow()
+    expect(new Headers(request.mock.calls[1][1]?.headers).has('Accept')).toBe(false)
+  })
+
+  it('rejects a hybrid envelope even when both the snapshot and listing look complete', async () => {
+    request.mockImplementation(async () => Response.json({ ...body, ...listing }))
+    await expect(getTagSnapshot()).rejects.toThrow()
+    await expect(getPointList('')).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { driver: undefined },
+    { driver: '' },
+    { driver: '  ' },
+    { device: '\t' },
+    { tag: undefined },
+    { tag: '' },
+    { tag: '  ' },
+    { value: undefined },
+  ])('rejects a malformed point in either envelope %#', async (change) => {
+    const invalid = { ...point, ...change }
+    request.mockResolvedValueOnce(Response.json({ ...body, points: [invalid] }))
+    request.mockResolvedValueOnce(Response.json({ ...listing, items: [invalid] }))
+    await expect(getTagSnapshot()).rejects.toThrow()
+    await expect(getPointList('')).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves a null value and empty device in either envelope', async () => {
+    const nullable = { ...point, value: null }
+    request.mockResolvedValueOnce(Response.json({ ...body, points: [nullable] }))
+    request.mockResolvedValueOnce(Response.json({ ...listing, items: [nullable] }))
+    expect((await getTagSnapshot()).points).toEqual([nullable])
+    expect((await getPointList('')).items).toEqual([nullable])
+  })
+
+  it.each([
+    { matched: 2 },
+    { truncated: true },
+    { matched: 100, truncated: true },
+    { scope: { driver: 'another' } },
+    { matched: 2, items: [point, point] },
+    { items: null, points: [point], complete: true },
+  ])('does not downgrade malformed coverage or scope %#', async (change) => {
+    request.mockResolvedValueOnce(Response.json({ ...listing, ...change }))
+    await expect(getPointList('')).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('GET /tags/snapshot', () => {
   it('encodes a single driver and preserves its scope', async () => {
     const scope = { driver: point.driver }
@@ -53,7 +112,6 @@ describe('GET /tags/snapshot', () => {
     { ...body, scope: { driver: '', tag: 'temperature' } },
     { ...body, complete: 'yes' },
     { ...body, points: null },
-    { ...body, points: [{ ...point, tag: '' }] },
     { ...body, points: [{ ...point, timestamp: 'invalid' }] },
     { ...body, points: [point, { ...point, device: undefined }] },
   ])('rejects malformed or ambiguous snapshot %# without a fallback', async (response) => {

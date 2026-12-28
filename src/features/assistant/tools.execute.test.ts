@@ -120,15 +120,98 @@ describe('tool execution: reads', () => {
     expect(String(body(res).note)).toContain('ghost')
   })
 
+  it('rejects invalid list limits and any read_tag limit before requesting points', async () => {
+    const invalid = [0, -1, 51, 1.5, NaN, Infinity, null, undefined, true, false, '2', [], {}]
+    for (const limit of invalid) {
+      expect((await spec('list_tags').execute({ limit })).failed).toBe(true)
+    }
+    for (const limit of [1, null, undefined]) {
+      const res = await spec('read_tag').execute({ driver: 'plc1', tag: 'sp', limit })
+      expect(res.failed).toBe(true)
+    }
+    expect(apiRequestMock).not.toHaveBeenCalled()
+  })
+
+  it('applies the local limit without changing the negotiated listing profile', async () => {
+    const items = [point('a'), point('b')]
+    apiRequestMock.mockResolvedValue({
+      scope: { driver: 'plc1' },
+      matched: 2,
+      truncated: false,
+      items,
+    })
+    const res = await spec('list_tags').execute({ driver: 'plc1', limit: 1 })
+    expect(apiRequestMock).toHaveBeenCalledWith('/tags/snapshot?driver=plc1', {
+      headers: { Accept: 'application/json; profile=corec-point-list' },
+    })
+    expect(body(res)).toMatchObject({ matched: 2, returned: 1, complete: false })
+    expect(body(res).tags).toEqual({ a: items[0] })
+    expect(String(body(res).note)).toContain('1 of 2')
+    expect(res.evidence).toBe(false)
+    const all = await spec('list_tags').execute({ driver: 'plc1', limit: 50 })
+    expect(body(all)).toMatchObject({ matched: 2, returned: 2, complete: true })
+    expect(all.evidence).toBe(true)
+  })
+
+  it('filters the entire snapshot before applying the list limit', async () => {
+    const points = [
+      { ...point('temp0'), device: 'other' },
+      { ...point('speed'), device: 'pump' },
+      { ...point('temp1'), device: 'pump' },
+      { ...point('temp2'), device: 'pump' },
+    ]
+    apiRequestMock.mockResolvedValue({ scope: { driver: '' }, complete: true, points })
+    const res = await spec('list_tags').execute({ device: 'pump', tag: 'temp', limit: 1 })
+    expect(apiRequestMock).toHaveBeenCalledWith('/tags/snapshot', undefined)
+    expect(body(res)).toMatchObject({ matched: 2, returned: 1, complete: false })
+    expect(body(res).tags).toEqual({ temp1: points[2] })
+    expect(String(body(res).note)).toContain('1 of 2')
+    expect(res.evidence).toBe(false)
+  })
+
+  it('keeps the exact match count for a truncated list; never uses its prefix for a search', async () => {
+    const items = Array.from({ length: 50 }, (_, i) => point(`t${i}`, i))
+    apiRequestMock.mockResolvedValue({
+      scope: { driver: 'plc1' },
+      matched: 30000,
+      truncated: true,
+      items,
+    })
+    const list = await spec('list_tags').execute({ driver: 'plc1' })
+    expect(body(list)).toMatchObject({ matched: 30000, returned: 50, complete: false })
+    expect(list.evidence).toBe(false)
+    expect(String(body(list).note)).toContain('50 of 30000')
+    const limited = await spec('list_tags').execute({ driver: 'plc1', limit: 3 })
+    expect(body(limited)).toMatchObject({ matched: 30000, returned: 3, complete: false })
+    expect(String(body(limited).note)).toContain('3 of 30000')
+    expect(limited.evidence).toBe(false)
+    for (const name of ['list_tags', 'read_tag']) {
+      const result = await spec(name).execute({ driver: 'plc1', tag: 't999' })
+      expect(result.failed).toBe(true)
+      expect(apiRequestMock.mock.calls.at(-1)?.[1]).toBeUndefined()
+    }
+  })
+
+  it('limits legacy tags without losing the partial snapshot warning', async () => {
+    apiRequestMock
+      .mockRejectedValueOnce(new ApiErrorCtor(404, 'Not Found'))
+      .mockResolvedValueOnce({ tags: { a: point('a'), b: point('b') } })
+    const res = await spec('list_tags').execute({ limit: 1 })
+    expect(body(res)).toMatchObject({ matched: 2, returned: 1, complete: false })
+    expect(String(body(res).note)).toContain('partial snapshot')
+    expect(String(body(res).note)).toContain('1 of 2')
+    expect(res.evidence).toBe(false)
+  })
+
   it('list_tags caps a large snapshot and says how many it hid', async () => {
     const points = Array.from({ length: 60 }, (_, i) => point(`t${i}`, i))
     apiRequestMock.mockResolvedValue({ scope: { driver: '' }, complete: true, points })
     const res = await spec('list_tags').execute({})
     // matched counts the filter hits; returned counts the tags in this object.
-    expect(body(res).matched).toBe(60)
-    expect(body(res).returned).toBe(50)
+    expect(body(res)).toMatchObject({ matched: 60, returned: 50, complete: false })
     expect(Object.keys(body(res).tags as object)).toHaveLength(50)
-    expect(String(body(res).note)).toContain('50')
+    expect(String(body(res).note)).toContain('50 of 60')
+    expect(res.evidence).toBe(false)
   })
 
   it('read_tag returns exactly the named point, never the prefix neighbour', async () => {
