@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProviderSettings } from '@/components/admin/AssistantSettingsSection'
 import i18n from '@/i18n'
 import { type EgressEntry, loadEgressLog, modelGrantEpoch, recordEgress } from '@/lib/aiEgress'
+import * as storage from '@/lib/assistantStorage'
 import type { AssistantProvider } from '@/types/assistant'
 
 const t = (key: string) => i18n.t(key)
@@ -48,6 +49,72 @@ describe('ProviderSettings', () => {
     expect(selection).toBeNull()
     fireEvent.click(button('assistant.settings.select'))
     expect(onChange).toHaveBeenLastCalledWith(list, list[0].id)
+  })
+
+  it('validates only the edited row while typing, then checks every draft before selection', () => {
+    const onChange = setup([full, second], full.id)
+    const name = screen.getAllByLabelText<HTMLInputElement>(t('assistant.settings.name'))[0]
+    const validate = vi.spyOn(storage, 'isProviderUrl')
+    name.focus()
+    fireEvent.change(name, { target: { value: 'alpha', selectionStart: 2, selectionEnd: 2 } })
+    expect(name).toHaveFocus()
+    expect(name.selectionStart).toBe(2)
+    expect(validate).toHaveBeenCalledExactlyOnceWith(full.baseUrl)
+    expect(onChange).not.toHaveBeenCalled()
+
+    const selectOther = button('assistant.settings.select')
+    fireEvent.change(name, { target: { value: '' } })
+    fireEvent.click(selectOther)
+    expect(screen.getByRole('alert')).toHaveTextContent(t('modelPolicy.invalidProvider'))
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.change(name, { target: { value: 'renamed' } })
+    fireEvent.click(selectOther)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      [{ ...full, name: 'renamed' }, second],
+      second.id,
+    )
+  })
+
+  it('keeps focus and selection through edits, locale changes and a preceding removal', async () => {
+    const onChange = setup([full, second], second.id)
+    const original = i18n.language
+    const model = screen.getAllByLabelText<HTMLInputElement>(t('assistant.settings.model'))[1]
+    model.focus()
+    model.setSelectionRange(0, 1)
+    fireEvent.change(screen.getAllByLabelText(t('assistant.settings.name'))[0], {
+      target: { value: 'other draft' },
+    })
+    try {
+      await act(async () => {
+        await i18n.changeLanguage(original === 'en' ? 'zh-CN' : 'en')
+      })
+      expect(screen.getAllByLabelText(t('assistant.settings.model'))[1]).toBe(model)
+      fireEvent.click(screen.getAllByRole('button', { name: t('assistant.settings.remove') })[0])
+      expect(onChange).toHaveBeenCalledExactlyOnceWith([second], second.id)
+      expect(screen.getByLabelText(t('assistant.settings.model'))).toBe(model)
+      expect(model).toHaveFocus()
+      expect([model.selectionStart, model.selectionEnd]).toEqual([0, 1])
+      expect(button('assistant.settings.selected')).toHaveAttribute('aria-pressed', 'true')
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage(original)
+      })
+    }
+  })
+
+  it('uses the latest saved providers, selection and callback when removing an unchanged row', () => {
+    const firstSave = vi.fn()
+    const nextSave = vi.fn()
+    const { rerender } = render(
+      <ProviderSettings providers={[full, second]} selected={null} onChange={firstSave} />,
+    )
+    const saved = { ...second, name: 'saved' }
+    rerender(
+      <ProviderSettings providers={[full, saved]} selected={second.id} onChange={nextSave} />,
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: t('assistant.settings.remove') })[0])
+    expect(firstSave).not.toHaveBeenCalled()
+    expect(nextSave).toHaveBeenCalledExactlyOnceWith([saved], second.id)
   })
 
   it('keeps a selected ID on rename and preserves both credentials and opt-in on that row', () => {
