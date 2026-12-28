@@ -207,6 +207,8 @@ interface APIConfig {
 
 interface EngineConfig {
   'data-bus-size'?: number
+  'spread-reads'?: boolean
+  'priority-reserve'?: number
   /** 0 = runtime.NumCPU(). */
   workers?: number
   'shutdown-timeout'?: string

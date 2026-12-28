@@ -200,6 +200,7 @@ export function checkTagCollectionRules(
     deadband?: number
     'enforce-interval'?: string
     'trigger-group'?: string
+    protect?: string
     triggers?: string
   }[],
   pathFor: (tagName: string) => string,
@@ -208,7 +209,7 @@ export function checkTagCollectionRules(
 
   const conditions = new Set<string>()
   for (const t of tags) {
-    if (t['trigger-group']) conditions.add(t.name)
+    if (t['trigger-group'] && t.protect !== 'write-only') conditions.add(t.name)
   }
 
   for (const t of tags) {
@@ -244,7 +245,7 @@ export function checkTagCollectionRules(
     if (t.triggers && !conditions.has(t.triggers)) {
       errors.push({
         path: `${base}.triggers`,
-        message: `triggers "${t.triggers}" is not a trigger-group condition on this driver — the group would never fire`,
+        message: `triggers "${t.triggers}" is not a trigger-group condition that can be read on this driver`,
       })
     }
   }

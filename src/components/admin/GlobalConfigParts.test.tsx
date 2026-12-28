@@ -74,6 +74,29 @@ it('associates labels and help with the real controls across repeated sections',
   expect(new Set(ids).size).toBe(ids.length)
 })
 
+it('keeps fast collection tuning optional, budgeted and marked for restart', () => {
+  const update = vi.fn()
+  const { rerender } = render(<EngineSection engine={{ 'data-bus-size': 17 }} update={update} />)
+  fireEvent.click(screen.getByText(t('globalConfig.collectionBursts')))
+  const spread = screen.getByRole('checkbox', { name: t('globalConfig.spreadReads') })
+  const transfer = screen.getByRole('spinbutton', { name: t('globalConfig.priorityReserve') })
+  expect(spread).not.toBeChecked()
+  expect(transfer).toHaveAttribute('max', '8')
+  expect(badgeCountIn(rowOf(t('globalConfig.priorityReserve')))).toBeGreaterThan(0)
+  expect(update).not.toHaveBeenCalled()
+  fireEvent.click(spread)
+  expect(update).toHaveBeenCalledWith('engine.spread-reads', true)
+  fireEvent.change(transfer, { target: { value: '8' } })
+  expect(update).toHaveBeenCalledWith('engine.priority-reserve', 8)
+  rerender(
+    <EngineSection engine={{ 'data-bus-size': 15, 'priority-reserve': 8 }} update={update} />,
+  )
+  expect(transfer).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByRole('alert')).toHaveTextContent('7')
+  fireEvent.change(transfer, { target: { value: '' } })
+  expect(update).toHaveBeenCalledWith('engine.priority-reserve', undefined)
+})
+
 describe('restart badges on hot-patchable global fields', () => {
   it('log-format row carries no restart badge', () => {
     render(<LoggingSection global={{}} update={() => {}} />)

@@ -383,6 +383,8 @@ const apiConfigSchema = z
 const engineConfigSchema = z
   .object({
     'data-bus-size': z.number().int().positive().optional(),
+    'spread-reads': z.boolean().optional(),
+    'priority-reserve': z.number().int().nonnegative().optional(),
     workers: z.number().int().nonnegative().optional(),
     'shutdown-timeout': durationString,
     'error-throttle-window': durationString,
@@ -399,6 +401,10 @@ const engineConfigSchema = z
     'alert-active-window': durationString,
   })
   .passthrough()
+  .refine((e) => (e['priority-reserve'] ?? 0) <= (e['data-bus-size'] ?? 8192) / 2, {
+    path: ['priority-reserve'],
+    message: 'engine.priority-reserve cannot exceed half the data-bus-size',
+  })
 
 const bufferConfigSchema = z
   .object({
