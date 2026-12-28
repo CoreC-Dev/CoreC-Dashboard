@@ -1,12 +1,18 @@
 import { useDeferredValue, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { matchesQualityFilter, type QualityFilter } from '@/lib/tagExplorer'
-import type { DataPoint, DriverStatus } from '@/types/models'
+import { type SetURLSearchParams, useSearchParams } from 'react-router-dom'
+import type { QualityFilter } from '@/lib/tagExplorer'
+import type { TagInventory } from '@/lib/tagInventory'
+import { createTagChoices, createTagOrder, type TagSort } from '@/lib/tagOrder'
+import type { DriverStatus } from '@/types/models'
 
 const filterKeys = ['driver', 'device', 'group', 'tag', 'q', 'quality', 'stale']
 
 export function useTagFilters() {
   const [params, setParams] = useSearchParams()
+  return useMemo(() => tagFilters(params, setParams), [params, setParams])
+}
+
+function tagFilters(params: URLSearchParams, setParams: SetURLSearchParams) {
   const update = (changes: Record<string, string | null>) => {
     const next = new URLSearchParams(params)
     for (const [key, value] of Object.entries(changes)) {
@@ -44,7 +50,7 @@ export function useTagFilters() {
 }
 
 export function useFilteredTags(
-  tagMap: Record<string, DataPoint>,
+  tags: TagInventory,
   drivers: DriverStatus[],
   filters: ReturnType<typeof useTagFilters>,
 ) {
@@ -57,64 +63,38 @@ export function useFilteredTags(
     selectedQuality,
     staleOnly,
   } = filters
-  const [sort, setSort] = useState<{ key: 'tag' | 'timestamp' | null; dir: 'asc' | 'desc' }>({
-    key: null,
-    dir: 'asc',
-  })
-  const deferredMap = useDeferredValue(tagMap)
+  const [sort, setSort] = useState<TagSort>({ key: null, dir: 'asc' })
   const search = useDeferredValue(searchTerm)
-  const list = useMemo(() => Object.values(deferredMap), [deferredMap])
-  const choices = useMemo(() => {
-    const names = new Set(drivers.map((d) => d.name))
-    const devices = new Set<string>()
-    const groups = new Set<string>()
-    for (const point of list) {
-      names.add(point.driver)
-      if (selectedDriver && selectedDriver !== point.driver) continue
-      devices.add(point.device ?? '')
-      if (point.group) groups.add(point.group)
-    }
-    return {
-      drivers: [...names].sort(),
-      devices: [...devices].sort(),
-      uniqueGroups: [...groups].sort(),
-    }
-  }, [list, drivers, selectedDriver])
-  const filteredTags = useMemo(() => {
-    const term = search.toLowerCase()
-    const filtered = list.filter((pt) => {
-      if (selectedDriver && pt.driver !== selectedDriver) return false
-      if (selectedDevice !== null && (pt.device ?? '') !== selectedDevice) return false
-      if (selectedGroup && pt.group !== selectedGroup) return false
-      if (!matchesQualityFilter(pt, selectedQuality, staleOnly)) return false
-      if (exactTag) return pt.tag === search
-      return (
-        !term ||
-        [pt.tag, pt.driver, pt.device, pt.group].some((name) => name?.toLowerCase().includes(term))
-      )
-    })
-    if (!sort.key) return filtered
-    return filtered.sort((a, b) => {
-      const cmp =
-        sort.key === 'tag'
-          ? a.tag.localeCompare(b.tag)
-          : Date.parse(a.timestamp) - Date.parse(b.timestamp)
-      return sort.dir === 'asc' ? cmp : -cmp
-    })
-  }, [
-    list,
-    search,
-    exactTag,
-    selectedDriver,
-    selectedDevice,
-    selectedGroup,
-    selectedQuality,
-    staleOnly,
-    sort,
-  ])
+  const choicesFor = useMemo(
+    () => createTagChoices(drivers, selectedDriver),
+    [drivers, selectedDriver],
+  )
+  const orderFor = useMemo(
+    () =>
+      createTagOrder({
+        search,
+        exactTag,
+        selectedDriver,
+        selectedDevice,
+        selectedGroup,
+        selectedQuality,
+        staleOnly,
+        sort,
+      }),
+    [
+      search,
+      exactTag,
+      selectedDriver,
+      selectedDevice,
+      selectedGroup,
+      selectedQuality,
+      staleOnly,
+      sort,
+    ],
+  )
   return {
-    choices,
-    filteredTags,
+    choices: choicesFor(tags),
+    order: orderFor(tags),
     hasActiveFilters:
       !!searchTerm ||
       !!selectedDriver ||

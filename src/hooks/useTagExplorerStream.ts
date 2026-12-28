@@ -8,6 +8,16 @@ import {
   tagKey,
   trendSample,
 } from '@/lib/tagExplorer'
+import {
+  createTagWatermarks,
+  emptyTagInventory,
+  readingFor,
+  reconcileTags,
+  type TagInventory,
+  type TagReading,
+  updateTags,
+} from '@/lib/tagInventory'
+import { compareTagTimestamps } from '@/lib/tagTime'
 import type { DataPoint, WSStatus } from '@/types/models'
 import { dataPointSchema, type TagSnapshot } from '@/types/tagSnapshot'
 
@@ -38,10 +48,7 @@ const initialStream: TagStreamState = {
 
 interface UseTagExplorerStreamResult {
   stream: TagStreamState
-  /** Live tag map keyed by the same tuple as the snapshot. */
-  tagMap: Record<string, DataPoint>
-  /** Per-row flash tick; bumping retriggers the row's flash animation. */
-  flashTick: Record<string, number>
+  tags: TagInventory
   /** Buffered trend samples for the open drawer's chart. */
   trendSamples: TrendSample[]
   /** Direct setter for seeding/resetting trend samples on open/close. */
@@ -82,10 +89,11 @@ export function useTagExplorerStream({
   useEffect(() => {
     reconnectRef.current = onReconnect
   }, [onReconnect])
-  const [tagMap, setTagMap] = useState<Record<string, DataPoint>>({})
-  const currentTags = useRef(tagMap)
+  const [tags, setTags] = useState(emptyTagInventory)
+  const currentTags = useRef(tags)
   const streamTimes = useRef(new Map<string, number>())
-  const [flashTick, setFlashTick] = useState<Record<string, number>>({})
+  // Station sessions remount the explorer; driver changes and reconnects keep its inventory.
+  const [watermarks] = useState(createTagWatermarks)
   const [trendSamples, setTrendSamples] = useState<TrendSample[]>([])
 
   // The trend tag and a ref mirror. The WS onmessage callback (bound once per
@@ -120,13 +128,10 @@ export function useTagExplorerStream({
     })
   }, [trendPaused])
 
-  const pendingTagsRef = useRef<Map<string, DataPoint>>(new Map())
-  const pendingFlashRef = useRef<Map<string, number>>(new Map())
-  // Both the animation frame and the REST effect drain the same pending points.
-  // A response between two frames must not lose or resurrect a staged update.
-  const takeLiveMap = useCallback(() => {
-    const next = { ...currentTags.current }
-    for (const [k, point] of pendingTagsRef.current) next[k] = point
+  const pendingTagsRef = useRef(new Map<string, TagReading>())
+  // A snapshot arriving between frames must include staged data and its flash count.
+  const takeLiveTags = useCallback(() => {
+    const next = updateTags(currentTags.current, pendingTagsRef.current)
     pendingTagsRef.current.clear()
     return next
   }, [])
@@ -135,48 +140,12 @@ export function useTagExplorerStream({
     if (!snapshot || snapshot === lastSnapshot.current) return
     const first = !lastSnapshot.current
     lastSnapshot.current = snapshot
-    const next = takeLiveMap()
-    const seen = new Set<string>()
-    let discovered = 0
-    const updatedDuringFetch = (key: string) =>
-      (streamTimes.current.get(key) ?? -1) >= snapshot.startedAt
-    for (const point of snapshot.points) {
-      const key = tagKey(point)
-      seen.add(key)
-      const live = next[key]
-      if (!live) {
-        next[key] = point
-        discovered++
-      } else if (!updatedDuringFetch(key)) {
-        if (Date.parse(point.timestamp) > Date.parse(live.timestamp)) next[key] = point
-        else if (point.timestamp === live.timestamp && point.is_stale !== live.is_stale) {
-          next[key] = { ...live, is_stale: point.is_stale }
-        }
-      }
-    }
-    if (snapshot.complete) {
-      const driver = snapshot.scope.driver
-      const removed: string[] = []
-      for (const key of Object.keys(next)) {
-        if (driver && next[key].driver !== driver) continue
-        if (seen.has(key) || updatedDuringFetch(key)) continue
-        delete next[key]
-        streamTimes.current.delete(key)
-        pendingFlashRef.current.delete(key)
-        removed.push(key)
-      }
-      if (removed.length) {
-        setFlashTick((prev) => {
-          const ticks = { ...prev }
-          for (const key of removed) delete ticks[key]
-          return ticks
-        })
-      }
-    }
-    currentTags.current = next
-    setTagMap(next)
-    if (!first && discovered > 0) onTagsDiscovered?.(discovered)
-  }, [snapshot, onTagsDiscovered, takeLiveMap])
+    const next = reconcileTags(takeLiveTags(), snapshot, streamTimes.current, watermarks)
+    for (const key of next.removed) streamTimes.current.delete(key)
+    currentTags.current = next.tags
+    setTags(next.tags)
+    if (!first && next.discovered > 0) onTagsDiscovered?.(next.discovered)
+  }, [snapshot, onTagsDiscovered, takeLiveTags, watermarks])
   // Trend samples flush in the same RAF as the tag/flash updates.
   const pendingTrendRef = useRef<TrendSample[]>([])
   const flushRef = useRef<number | null>(null)
@@ -194,18 +163,9 @@ export function useTagExplorerStream({
       flushRef.current = null
       // Snapshot then clear outside the updater so the updater stays pure.
       if (pendingTagsRef.current.size > 0) {
-        const next = takeLiveMap()
+        const next = takeLiveTags()
         currentTags.current = next
-        setTagMap(next)
-      }
-      if (pendingFlashRef.current.size > 0) {
-        const entries = Array.from(pendingFlashRef.current)
-        pendingFlashRef.current.clear()
-        setFlashTick((prev) => {
-          const next = { ...prev }
-          for (const [k, v] of entries) next[k] = (prev[k] ?? 0) + v
-          return next
-        })
+        setTags(next)
       }
       if (pendingTrendRef.current.length > 0) {
         const staged = pendingTrendRef.current
@@ -215,7 +175,7 @@ export function useTagExplorerStream({
         setTrendSamples((prev) => appendTrendSamples(prev, staged))
       }
     })
-  }, [takeLiveMap])
+  }, [takeLiveTags])
 
   // Subscribe to real-time /tags/stream. The stream pushes ONE DataPoint per
   // message; merge by composite key so same-name tags across drivers/devices
@@ -235,6 +195,8 @@ export function useTagExplorerStream({
     let lastFrameAt: number | null = null
     let receivedSinceOpen = false
     setStream(initialStream)
+    // A driver switch changes the subscription, not the all-driver inventory.
+    if (pendingTagsRef.current.size) scheduleFlush()
     statusStore.attachReconnect(id, () => ws?.reconnect())
     ws = new CoreCWebSocket<unknown>(
       '/tags/stream',
@@ -245,6 +207,10 @@ export function useTagExplorerStream({
         if (!parsed.success) return
         const point = parsed.data
         if (!allDrivers && point.driver !== selectedDriver) return
+        const key = tagKey(point)
+        const previous = pendingTagsRef.current.get(key) ?? readingFor(currentTags.current, key)
+        const receivedAt = performance.now()
+        if (!previous && !watermarks.accept(key, point.timestamp, receivedAt)) return
         statusStore.touchStream(id)
         const now = Date.now()
         if (
@@ -255,12 +221,9 @@ export function useTagExplorerStream({
         }
         receivedSinceOpen = true
         lastFrameAt = now
-        const key = tagKey(point)
-        const previous = pendingTagsRef.current.get(key) ?? currentTags.current[key]
-        if (previous && Date.parse(point.timestamp) < Date.parse(previous.timestamp)) return
-        streamTimes.current.set(key, performance.now())
-        pendingTagsRef.current.set(key, point)
-        pendingFlashRef.current.set(key, (pendingFlashRef.current.get(key) ?? 0) + 1)
+        if (previous && compareTagTimestamps(point.timestamp, previous.point.timestamp) < 0) return
+        streamTimes.current.set(key, receivedAt)
+        pendingTagsRef.current.set(key, { point, flashTick: (previous?.flashTick ?? 0) + 1 })
         scheduleFlush()
 
         const sel = trendTagRef.current
@@ -296,12 +259,11 @@ export function useTagExplorerStream({
       // leak into the new driver's trend session.
       discardPendingTrend()
     }
-  }, [allDrivers, selectedDriver, scheduleFlush, discardPendingTrend])
+  }, [allDrivers, selectedDriver, scheduleFlush, discardPendingTrend, watermarks])
 
   return {
     stream,
-    tagMap,
-    flashTick,
+    tags,
     trendSamples,
     setTrendSamples,
     discardPendingTrend,

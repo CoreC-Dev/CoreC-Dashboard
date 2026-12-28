@@ -10,6 +10,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTagExplorerStream } from '@/hooks/useTagExplorerStream'
 import { tagKey } from '@/lib/tagExplorer'
+import { readingFor } from '@/lib/tagInventory'
 import type { DataPoint } from '@/types/models'
 import type { TagSnapshot } from '@/types/tagSnapshot'
 
@@ -171,7 +172,7 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     const onTagsDiscovered = vi.fn()
     const { result, rerender } = renderReconcile(onTagsDiscovered)
     rerender(snapshot(pt('a', 1), pt('b', 2)))
-    expect(Object.keys(result.current.tagMap)).toHaveLength(2)
+    expect(result.current.tags.keys).toHaveLength(2)
     expect(onTagsDiscovered).not.toHaveBeenCalled()
   })
 
@@ -182,7 +183,7 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     const second = snapshot(pt('b', 2), pt('c', 3))
     rerender(second)
     rerender(second)
-    expect(Object.values(result.current.tagMap)).toEqual(second.points)
+    expect(result.current.tags.readings.map(({ point }) => point)).toEqual(second.points)
     expect(discovered).toHaveBeenCalledExactlyOnceWith(1)
   })
 
@@ -193,11 +194,11 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     const c = { ...b, device: 'meter' }
     rerender(snapshot(a, b, c))
     rerender({ ...snapshot(a), complete: false })
-    expect(Object.values(result.current.tagMap)).toEqual([a, b, c])
+    expect(result.current.tags.readings.map(({ point }) => point)).toEqual([a, b, c])
     rerender({ ...snapshot(c), scope: { driver: 'plc2' } })
-    expect(Object.values(result.current.tagMap)).toEqual([a, c])
+    expect(result.current.tags.readings.map(({ point }) => point)).toEqual([a, c])
     rerender(snapshot())
-    expect(result.current.tagMap).toEqual({})
+    expect(result.current.tags.keys).toEqual([])
   })
 
   it('protects staged WS updates during fetch but allows the next snapshot to remove them', async () => {
@@ -212,13 +213,13 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
       send({ ...b, tag: 'bad', quality: -1 })
     })
     rerender(fetching)
-    expect(result.current.tagMap[tagKey(a)]?.value).toBe(42)
-    expect(result.current.tagMap[tagKey(b)]).toEqual(b)
-    expect(Object.keys(result.current.tagMap)).toHaveLength(2)
+    expect(readingFor(result.current.tags, tagKey(a))?.point.value).toBe(42)
+    expect(readingFor(result.current.tags, tagKey(b))?.point).toEqual(b)
+    expect(result.current.tags.keys).toHaveLength(2)
     rerender({ ...snapshot(), startedAt: performance.now() + 1 })
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
-    expect(result.current.tagMap).toEqual({})
-    expect(result.current.flashTick).toEqual({})
+    expect(result.current.tags.readings).toEqual([])
+    expect(result.current.tags.positions.size).toBe(0)
   })
 
   it('ignores late and off-scope frames, retaining the newest reading across a subscription change', async () => {
@@ -234,11 +235,159 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
       first(TREND_POINT)
     })
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
-    expect(result.current.tagMap[tagKey(TREND_POINT)]?.value).toBe(222)
+    const latest = () => readingFor(result.current.tags, tagKey(TREND_POINT))
+    expect(latest()?.point.value).toBe(222)
+    expect(latest()?.flashTick).toBe(1)
     rerender('plc2')
     act(() => first({ ...TREND_POINT, value: 111, timestamp: '2026-01-01T12:00:03Z' }))
     expect(result.current.stream.lastFrameAt).toBeNull()
-    expect(result.current.tagMap[tagKey(TREND_POINT)]?.value).toBe(222)
+    expect(latest()?.point.value).toBe(222)
+  })
+
+  it('compares queued and flushed frames to the nanosecond, accepting equal-instant updates', async () => {
+    const { result, rerender } = renderReconcile()
+    const send = socketArgs[0][2] as (point: DataPoint) => void
+    const first = { ...pt('temp', 1), timestamp: '2026-01-01T12:00:00.123456789Z' }
+    const fresh = { ...first, value: 2, timestamp: '2026-01-01T07:00:00.12345679-05:00' }
+    const equal = { ...first, value: 3, timestamp: '2026-01-01T17:30:00.123456790+05:30' }
+    rerender(snapshot(first))
+    act(() => {
+      result.current.setTrendTag(first)
+      send(fresh)
+      send(first)
+      send(equal)
+      send(first)
+    })
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    const live = result.current.tags
+    expect(live.readings).toEqual([{ point: equal, flashTick: 2 }])
+    expect(result.current.trendSamples).toEqual([
+      { time: Math.floor(Date.parse(first.timestamp) / 1000), value: 3 },
+    ])
+    act(() => send(first))
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.tags).toBe(live)
+    expect(result.current.trendSamples[0].value).toBe(3)
+  })
+
+  it('guards the last staged instant through driver changes and reconnects until a newer frame', async () => {
+    const onReconnect = vi.fn()
+    const seed = pt('temp', 1)
+    const other = { ...seed, driver: 'plc2' }
+    const latest = { ...seed, value: 2, timestamp: '2026-01-01T12:00:00.000000002Z' }
+    const newer = { ...seed, value: 3, timestamp: '2026-01-01T12:00:00.000000003Z' }
+    const { result, rerender } = renderHook(
+      ({ data, driver }) =>
+        useTagExplorerStream({ snapshot: data, selectedDriver: driver, onReconnect }),
+      { initialProps: { data: snapshot(seed, other), driver: 'all' } },
+    )
+    const initial = socketArgs[0][2] as (point: DataPoint) => void
+    act(() => initial(latest))
+    const removed = { ...snapshot(), scope: { driver: 'plc1' }, startedAt: performance.now() + 1 }
+    rerender({ data: removed, driver: 'plc1' })
+    expect(result.current.tags.keys).toEqual([tagKey(other)])
+    const send = socketArgs[1][2] as (point: DataPoint) => void
+    const status = socketArgs[1][3] as (state: string) => void
+    act(() => {
+      result.current.setTrendTag(seed)
+      status('closed')
+      status('connecting')
+      status('open')
+      initial(newer)
+      send({ ...newer, driver: 'plc2' })
+      send({ ...seed, timestamp: '2026-01-01T12:00:00.000000001Z' })
+      send({ ...seed, timestamp: '2026-01-01T13:00:00.000000002+01:00' })
+    })
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(result.current.stream.receivedSinceOpen).toBe(false)
+    expect(result.current.tags.readings).toEqual([{ point: other, flashTick: 0 }])
+    expect(result.current.trendSamples).toEqual([])
+    act(() => {
+      send(newer)
+      send(latest)
+      send({ ...seed, device: 'another' })
+    })
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.stream.receivedSinceOpen).toBe(true)
+    expect(result.current.tags.readings).toEqual([
+      { point: other, flashTick: 0 },
+      { point: newer, flashTick: 1 },
+      { point: { ...seed, device: 'another' }, flashTick: 1 },
+    ])
+    expect(result.current.trendSamples.map((s) => s.value)).toEqual([3])
+  })
+
+  it('allows an authoritative re-add with a reset clock but not an older partial seed', async () => {
+    const discovered = vi.fn()
+    const { result, rerender } = renderReconcile(discovered)
+    const a = pt('temp', 1)
+    const reset = { ...a, timestamp: '2025-01-01T00:00:00Z' }
+    rerender(snapshot(a))
+    rerender(snapshot())
+    rerender({ ...snapshot(reset), complete: false })
+    expect(result.current.tags.keys).toEqual([])
+    expect(discovered).not.toHaveBeenCalled()
+    rerender(snapshot(reset))
+    expect(result.current.tags.readings).toEqual([{ point: reset, flashTick: 0 }])
+    expect(discovered).toHaveBeenCalledExactlyOnceWith(1)
+    const send = socketArgs[0][2] as (point: DataPoint) => void
+    const next = { ...reset, value: 2, timestamp: '2025-01-01T00:00:00.000000001Z' }
+    act(() => send(next))
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.tags.readings).toEqual([{ point: next, flashTick: 1 }])
+  })
+
+  it('starts a remounted station without the prior station’s removal watermarks', async () => {
+    const a = pt('temp', 1)
+    const first = renderReconcile()
+    first.rerender(snapshot(a))
+    first.rerender(snapshot())
+    first.unmount()
+    const { result } = renderReconcile()
+    const send = socketArgs[1][2] as (point: DataPoint) => void
+    act(() => send(a))
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(result.current.tags.readings).toEqual([{ point: a, flashTick: 1 }])
+  })
+
+  it('keeps pending readings and ticks but not pending trend samples across a driver change', async () => {
+    const { result, rerender } = renderHook(
+      (driver: string) => useTagExplorerStream({ snapshot: undefined, selectedDriver: driver }),
+      { initialProps: 'plc1' },
+    )
+    const send = socketArgs[0][2] as (point: DataPoint) => void
+    act(() => {
+      result.current.setTrendTag(TREND_POINT)
+      send({ ...TREND_POINT, value: 3 })
+      send({ ...TREND_POINT, value: 7 })
+    })
+    rerender('plc2')
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(readingFor(result.current.tags, tagKey(TREND_POINT))).toEqual({
+      point: { ...TREND_POINT, value: 7 },
+      flashTick: 2,
+    })
+    expect(result.current.stream.lastFrameAt).toBeNull()
+    expect(result.current.trendSamples).toEqual([])
+  })
+
+  it('reuses unchanged snapshots, keeping ticks and the live payload on a staleness-only refresh', async () => {
+    const { result, rerender } = renderReconcile()
+    const send = socketArgs[0][2] as (point: DataPoint) => void
+    const a = pt('a', 1)
+    rerender(snapshot(a))
+    act(() => send({ ...a, value: 22, quality: 1 }))
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    const live = result.current.tags
+    rerender(snapshot(a))
+    expect(result.current.tags).toBe(live)
+    rerender(snapshot({ ...a, is_stale: true }))
+    expect(readingFor(result.current.tags, tagKey(a))).toEqual({
+      point: { ...a, value: 22, quality: 1, is_stale: true },
+      flashTick: 1,
+    })
+    expect(readingFor(live, tagKey(a))?.point.is_stale).toBeUndefined()
   })
 
   it('accepts newer samples and refreshed staleness but not an older value', () => {
@@ -248,8 +397,8 @@ describe('useTagExplorerStream — snapshot reconcile', () => {
     rerender(snapshot(a))
     rerender(snapshot(fresh))
     rerender(snapshot(a))
-    expect(result.current.tagMap[tagKey(a)]).toEqual(fresh)
+    expect(readingFor(result.current.tags, tagKey(a))?.point).toEqual(fresh)
     rerender(snapshot({ ...fresh, is_stale: true }))
-    expect(result.current.tagMap[tagKey(a)].is_stale).toBe(true)
+    expect(readingFor(result.current.tags, tagKey(a))?.point.is_stale).toBe(true)
   })
 })

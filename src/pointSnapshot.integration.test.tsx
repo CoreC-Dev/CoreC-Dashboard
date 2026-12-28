@@ -6,6 +6,7 @@ import { setActiveConnection } from '@/api/activeConnection'
 import { getTagSnapshot } from '@/api/endpoints/tagSnapshot'
 import { useTagExplorerStream } from '@/hooks/useTagExplorerStream'
 import { tagKey } from '@/lib/tagExplorer'
+import { readingFor } from '@/lib/tagInventory'
 import { dataPointSchema } from '@/types/tagSnapshot'
 
 const dir = import.meta.env.COREC_DATA_FIXTURES
@@ -44,12 +45,12 @@ it.skipIf(!dir)('reconciles CoreC same-name points across REST and WebSocket', a
     (snapshot) => useTagExplorerStream({ snapshot, selectedDriver: 'all' }),
     { initialProps: first },
   )
-  const points = () => Object.values(result.current.tagMap)
+  const points = () => result.current.tags.readings.map(({ point }) => point)
   expect(points()).toEqual(first.points)
   const update = dataPointSchema.parse(JSON.parse(raw('point-update')))
   expect(update).toMatchObject({ driver: 'plc-b', tag: 'temp' })
   act(() => receive(update))
-  await vi.waitFor(() => expect(result.current.flashTick[tagKey(update)]).toBe(1))
+  await vi.waitFor(() => expect(readingFor(result.current.tags, tagKey(update))?.flashTick).toBe(1))
   rerender(await getTagSnapshot())
   expect(points()).toEqual([first.points[0], update])
   file = 'points-removed'
@@ -58,5 +59,5 @@ it.skipIf(!dir)('reconciles CoreC same-name points across REST and WebSocket', a
   expect(removed.points.map((p) => p.driver)).toEqual(['plc-a'])
   rerender(removed)
   expect(points()).toEqual(removed.points)
-  expect(result.current.flashTick[tagKey(update)]).toBeUndefined()
+  expect(readingFor(result.current.tags, tagKey(update))).toBeUndefined()
 })

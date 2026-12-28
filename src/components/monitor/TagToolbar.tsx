@@ -1,5 +1,5 @@
 import { RefreshCw, Search, X } from 'lucide-react'
-import { useId } from 'react'
+import { memo, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -65,7 +65,7 @@ function NameFilter({
   )
 }
 
-export function TagToolbar({
+export const TagToolbar = memo(function TagToolbar({
   searchTerm,
   exactTag,
   onSearchChange,
@@ -230,4 +230,4 @@ export function TagToolbar({
       </CardContent>
     </Card>
   )
-}
+})

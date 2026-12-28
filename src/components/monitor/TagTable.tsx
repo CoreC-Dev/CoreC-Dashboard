@@ -1,17 +1,16 @@
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, type Range, useVirtualizer } from '@tanstack/react-virtual'
 import { AlertCircle, ArrowDown, ArrowUp, ChevronsUpDown, FilterX, RefreshCw } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TAG_GRID, TagRow } from '@/components/monitor/TagRow'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { TableSkeleton } from '@/components/ui/page-skeleton'
-import { tagKey } from '@/lib/tagExplorer'
-import type { DataPoint } from '@/types/models'
+import type { TagInventory } from '@/lib/tagInventory'
 
 interface TagTableProps {
-  filteredTags: DataPoint[]
-  flashTick: Record<string, number>
+  tags: TagInventory
+  order: readonly number[]
   expandedKey: string | null
   onToggleDetails: (key: string) => void
   details: ReactNode
@@ -29,8 +28,8 @@ interface TagTableProps {
 }
 
 export function TagTable({
-  filteredTags,
-  flashTick,
+  tags,
+  order,
   expandedKey,
   onToggleDetails,
   details,
@@ -56,38 +55,77 @@ export function TagTable({
 
   // Measure each point together with its disclosure. Normal flow between the
   // spacers keeps wrapped readings from overlapping, even before measurement.
-  const virtual = filteredTags.length > 60
-  const getItemKey = useCallback((index: number) => tagKey(filteredTags[index]), [filteredTags])
+  const virtual = order.length > 60
+  const { keys, positions, readings } = tags
+  const getItemKey = useCallback((index: number) => keys[order[index]], [keys, order])
+  // A live sort can move the focused disclosure outside the viewport in a single frame.
+  const [focusedKey, setFocusedKey] = useState<string | null>(null)
+  const focusedIndex = useMemo(() => {
+    const position = focusedKey === null ? undefined : positions.get(focusedKey)
+    return position === undefined ? -1 : order.indexOf(position)
+  }, [focusedKey, positions, order])
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const indexes = defaultRangeExtractor(range)
+      if (focusedIndex >= 0 && focusedIndex < indexes[0]) indexes.unshift(focusedIndex)
+      else if (focusedIndex > indexes[indexes.length - 1]) indexes.push(focusedIndex)
+      return indexes
+    },
+    [focusedIndex],
+  )
   const rows = useVirtualizer<HTMLElement, HTMLTableSectionElement>({
     enabled: virtual,
-    count: filteredTags.length,
+    count: order.length,
     getScrollElement: () => scrollEl,
     getItemKey,
+    rangeExtractor,
     estimateSize: () => 96,
     overscan: 8,
   })
-  const items = rows.getVirtualItems()
-  const above = items[0]?.start ?? 0
-  const below = virtual ? Math.max(0, rows.getTotalSize() - (items.at(-1)?.end ?? 0)) : 0
   const renderRow = (index: number) => {
-    const point = filteredTags[index]
-    const key = tagKey(point)
+    const { point, flashTick } = readings[order[index]]
+    const key = getItemKey(index)
     return (
       <tbody
         key={key}
         data-index={index}
+        onFocus={() => setFocusedKey(key)}
+        onBlur={() => setFocusedKey(null)}
         ref={virtual ? rows.measureElement : undefined}
         className="block"
       >
         <TagRow
           point={point}
           now={now}
-          flashTick={flashTick[key] ?? 0}
+          flashTick={flashTick}
           details={expandedKey === key ? details : null}
           onToggle={onToggleDetails}
         />
       </tbody>
     )
+  }
+  const renderRows = () => {
+    if (!virtual) return order.map((_, index) => renderRow(index))
+    const bodies: ReactNode[] = []
+    let end = 0
+    const gapTo = (start: number) => {
+      if (start > end)
+        bodies.push(
+          <tbody
+            key={`gap-${end}`}
+            aria-hidden
+            className="block"
+            style={{ height: start - end }}
+          />,
+        )
+    }
+    for (const item of rows.getVirtualItems()) {
+      gapTo(item.start)
+      bodies.push(renderRow(item.index))
+      end = item.end
+    }
+    gapTo(rows.getTotalSize())
+    return bodies
   }
   const sortHeader = (key: 'tag' | 'timestamp', label: string) => {
     const active = sortKey === key
@@ -152,7 +190,7 @@ export function TagTable({
                 </th>
               </tr>
             </thead>
-            {filteredTags.length === 0 && (
+            {order.length === 0 && (
               <tbody className="block">
                 <tr className="block">
                   <td colSpan={5} className="block py-10 text-center text-muted-foreground">
@@ -173,11 +211,7 @@ export function TagTable({
                 </tr>
               </tbody>
             )}
-            {above > 0 && <tbody aria-hidden className="block" style={{ height: above }} />}
-            {virtual
-              ? items.map(({ index }) => renderRow(index))
-              : filteredTags.map((_, index) => renderRow(index))}
-            {below > 0 && <tbody aria-hidden className="block" style={{ height: below }} />}
+            {renderRows()}
           </table>
         </section>
       )}
