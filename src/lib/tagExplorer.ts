@@ -75,16 +75,16 @@ export const insertPauseGap = (samples: TrendSample[]): TrendSample[] => {
 export const appendTrendSamples = (prev: TrendSample[], staged: TrendSample[]): TrendSample[] => {
   const next = [...prev]
   for (const s of staged) {
-    const last = next[next.length - 1]
-    if (!last || s.time > last.time) {
-      next.push({ time: s.time, value: s.value })
-    } else if (s.time === last.time) {
-      // Same second — keep the freshest value under its REAL timestamp.
-      // (Also overwrites a pause-gap marker: a pause shorter than one
-      // second has no gap to blank out.)
-      next[next.length - 1] = { time: last.time, value: s.value }
-    }
-    // s.time < last.time — out of order: dropped, never re-dated.
+    // Resume markers can run ahead of the next reading. Only real samples establish order.
+    let end = next.length
+    while (end > 0 && next[end - 1].time > s.time && next[end - 1].value === undefined) end--
+    const last = next[end - 1]
+    if (last && s.time < last.time) continue
+
+    // Keep the gap intact until the reading has passed the ordering check.
+    if (end < next.length) next.length = end
+    const index = last?.time === s.time ? end - 1 : end
+    next[index] = { time: s.time, value: s.value }
   }
   return next.length > MAX_TREND_SAMPLES ? next.slice(next.length - MAX_TREND_SAMPLES) : next
 }
