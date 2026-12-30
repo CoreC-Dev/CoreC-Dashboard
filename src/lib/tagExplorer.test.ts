@@ -195,10 +195,7 @@ describe('appendTrendSamples', () => {
     const paused = insertPauseGap([{ time: 400, value: 1 }])
     const out = appendTrendSamples(paused, [{ time: 400, value: 2 }])
     expect(out).toEqual([{ time: 400, value: 2 }])
-    expect(paused).toEqual([
-      { time: 400, value: 1 },
-      { time: 401 },
-    ])
+    expect(paused).toEqual([{ time: 400, value: 1 }, { time: 401 }])
   })
 
   it('discards only overlapping gap markers after repeated pauses', () => {
@@ -222,11 +219,7 @@ describe('appendTrendSamples', () => {
       { time: 399, value: 2 },
       { time: 405, value: 3 },
     ])
-    expect(out).toEqual([
-      { time: 400, value: 1 },
-      { time: 401 },
-      { time: 405, value: 3 },
-    ])
+    expect(out).toEqual([{ time: 400, value: 1 }, { time: 401 }, { time: 405, value: 3 }])
   })
 
   it('keeps the sliding window trimmed to MAX_TREND_SAMPLES', () => {
